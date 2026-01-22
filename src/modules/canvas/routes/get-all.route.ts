@@ -21,7 +21,8 @@ export const getAll: RouteOptions = {
             .withExif({
                 IFD0: {
                     Copyright: "Pixelate It!",
-                    Software: "Bun + Sharp"
+                    Software:
+                        "https://github.com/pixelate-it/pixelbattle-backend"
                 }
             })
             .toFormat("png", { compressionLevel: 9, adaptiveFiltering: false })

@@ -1,10 +1,10 @@
 import type { OperationOptions } from "@core/app";
 import { EntityNotFoundError } from "@core/errors/api";
 import { UserNotFoundError, UserCooldownError } from "@core/errors/websocket";
+import { PixelOutOfBoundsError } from "@core/errors/websocket";
 import { UserRole } from "@models";
 import { Envelope } from "@proto";
-import { Cooldown } from "@utils";
-import { PixelOutOfBoundsError } from "@core/errors/websocket";
+import { Cooldown, getIpAddress, logger, translate } from "@utils";
 
 const cooldown = new Cooldown<bigint>(60000);
 
@@ -41,6 +41,18 @@ export const pixel: OperationOptions = {
             color,
             tag,
             author: request.user._id
+        });
+
+        const { x, y } = request.server.canvas.startPointXY(id);
+
+        logger.pixelPlace({
+            x,
+            y,
+            id: request.user._id.toString(),
+            nickname: request.user.username,
+            tag: tag?.toString() ?? "-",
+            color: translate.string(color),
+            ip: getIpAddress(request)
         });
 
         for (const client of request.server.websocketServer.clients) {

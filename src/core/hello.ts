@@ -29,6 +29,7 @@ export default (function () {
         "    - https://github.com/pixelate-it/",
         "    mirdukkkkk",
         "    - https://github.com/mirdukkkkk/",
+        "    and contributors!",
         ""
     ].map((str) => console.log(str));
 })();

@@ -55,7 +55,7 @@ export abstract class BaseOAuthHandler<
         });
 
         logger.loginComplete({
-            _id: _id.toString(),
+            id: _id.toString(),
             nickname: username,
             method: this.providerName,
             ip: getIpAddress(request)

@@ -100,6 +100,13 @@ export class CanvasService {
         return x + y * this.width;
     }
 
+    public startPointXY(point: number) {
+        return {
+            x: point % this.width,
+            y: Math.floor(point / this.width)
+        } as Point;
+    }
+
     private startIndex(point: number) {
         return point * this.bitPP;
     }

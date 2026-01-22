@@ -1,25 +1,15 @@
 import type { PixelInfo, LoginInfo } from "./types";
 
-export const pixelPlace = ({
-    _id,
-    nickname,
-    color,
-    x,
-    y,
-    tag,
-    ip
-}: PixelInfo) =>
+export const pixelPlace = ({ id, nickname, color, x, y, tag, ip }: PixelInfo) =>
     console.log(
-        `* [PIXEL] ${_id} - ${nickname}; ` +
+        `* [PIXEL] ${id} - ${nickname}; ` +
             `Coordinates: X${x} Y${y}; ` +
             `Color: ${color}; ` +
             `Tag: ${tag}; ` +
             `IP: ${ip}; `
     );
 
-export const loginComplete = ({ _id, nickname, method, ip }: LoginInfo) =>
+export const loginComplete = ({ id, nickname, method, ip }: LoginInfo) =>
     console.log(
-        `* [LOGIN] ${_id} - ${nickname}; ` +
-            `Method: ${method}; ` +
-            `IP: ${ip};`
+        `* [LOGIN] ${id} - ${nickname}; ` + `Method: ${method}; ` + `IP: ${ip};`
     );

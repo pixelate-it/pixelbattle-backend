@@ -22,8 +22,8 @@ export const database = fp(
         await mongoose.connect(config.database, {
             retryWrites: true,
             readPreference: "primaryPreferred",
-            compressors: ["zlib"],
-            zlibCompressionLevel: 4,
+            compressors: ["zstd"],
+            zlibCompressionLevel: 3,
             minPoolSize: 5,
             maxPoolSize: 10,
             writeConcern: { w: "majority" }

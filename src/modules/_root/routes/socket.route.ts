@@ -10,8 +10,6 @@ declare module "fastify" {
     }
 }
 
-const isDevelopment = import.meta.env.NODE_ENV === "development";
-
 export const socket: RouteOptions<
     Server,
     IncomingMessage,

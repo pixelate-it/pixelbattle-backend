@@ -41,7 +41,7 @@ export const discordCallback: RouteOptions<
             return {
                 id: userInfo.id,
                 email: userInfo.email,
-                username: userInfo.global_name || userInfo.username,
+                username: userInfo.username,
                 verified: userInfo.verified
             };
         };

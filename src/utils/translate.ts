@@ -14,3 +14,7 @@ export function RGB(RGB: Uint8ClampedArray | number[]): number {
     const [R, G, B] = RGB;
     return (R << 16) | (G << 8) | B;
 }
+
+export function string(hex: number): string {
+    return `#${hex.toString(16).padStart(6, "0")}`;
+}
