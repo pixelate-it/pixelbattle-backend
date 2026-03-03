@@ -1,6 +1,5 @@
 import { config } from "@core/config";
 import type { CookieSerializeOptions } from "@fastify/cookie";
-import { threadCpuUsage } from "process";
 
 const isProd = process.env.NODE_ENV === "production";
 

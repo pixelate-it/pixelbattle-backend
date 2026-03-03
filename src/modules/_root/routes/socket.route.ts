@@ -41,10 +41,14 @@ export const socket: RouteOptions<
     async wsHandler(socket, request) {
         socket.binaryType = "arraybuffer";
 
-        const { sid } = await request.jwtDecode<{ sid: string }>();
+        let sessionId: bigint | null = null;
+        try {
+            const decoded = await request.jwtDecode<{ sid: string }>();
+            if (decoded?.sid) sessionId = BigInt(decoded.sid);
+        } catch {}
 
         request.temporaryid = new TemporaryId();
-        request.sid = BigInt(sid) ?? null;
+        request.sid = sessionId;
 
         socket.on("message", (data: Uint8Array, isBinary) => {
             try {

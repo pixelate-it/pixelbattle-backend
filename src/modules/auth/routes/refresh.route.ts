@@ -16,10 +16,8 @@ export const refreshToken: RouteOptions = {
         const token = request.cookies.refresh_token;
         if (!token) throw new NotAuthorizedError();
 
-        console.log(token);
         const session =
             await request.server.repository.sessions.findByToken(token);
-        console.log(session);
         if (!session) throw new NotAuthorizedError();
 
         await request.server.repository.sessions.updateActivity(session._id);
