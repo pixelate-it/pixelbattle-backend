@@ -11,7 +11,16 @@ const cooldown = new Cooldown<bigint>(60000);
 export const pixel: OperationOptions = {
     payload: "pixel",
     async handler(data, socket, request) {
+        if (!request.sid) throw new UserNotFoundError();
         if (!request.user) throw new UserNotFoundError();
+
+        const session = await request.server.repository.sessions.findById(
+            request.sid
+        );
+
+        if (!session)
+            throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
+
         if (cooldown.has(request.user._id))
             throw new UserCooldownError(cooldown.get(request.user._id)!);
 

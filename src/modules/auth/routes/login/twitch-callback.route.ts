@@ -1,18 +1,17 @@
 import type { FastifyRequest, RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { DiscordAuthHelper } from "../helpers/discord.helper";
+import { TwitchAuthHelper } from "../../helpers/twitch.helper";
 import { BaseOAuthHandler } from "./base-callback";
-import { NotVerifiedEmailError } from "@core/errors/api";
-import type { DiscordUser } from "@types";
+import type { TwitchUser } from "@types";
 
-export const discordCallback: RouteOptions<
+export const twitchCallback: RouteOptions<
     Server,
     IncomingMessage,
     ServerResponse,
     { Querystring: { code: string } }
 > = {
     method: "GET",
-    url: "/discord/callback",
+    url: "/twitch/callback",
     schema: {
         querystring: {
             type: "object",
@@ -25,31 +24,25 @@ export const discordCallback: RouteOptions<
         }
     },
     config: { rateLimit: { max: 3, timeWindow: 10000 } },
-    handler: new (class extends BaseOAuthHandler<DiscordUser> {
-        providerName = "discord" as const;
-        authHelper = DiscordAuthHelper;
+    handler: new (class extends BaseOAuthHandler<TwitchUser> {
+        providerName = "twitch" as const;
+        authHelper = TwitchAuthHelper;
 
         getOAuthToken = async (request: FastifyRequest) => {
             const { token } =
-                await request.server.discordOauth2.getAccessTokenFromAuthorizationCodeFlow(
+                await request.server.twitchOauth2.getAccessTokenFromAuthorizationCodeFlow(
                     request
                 );
             return token;
         };
 
-        extractUserData = (userInfo: DiscordUser) => {
+        extractUserData = (userInfo: TwitchUser) => {
             return {
                 id: userInfo.id,
                 email: userInfo.email,
-                username: userInfo.username,
-                verified: userInfo.verified
+                username: userInfo.display_name || userInfo.login,
+                verified: true
             };
-        };
-
-        protected checkEmailVerification = (userInfo: DiscordUser): void => {
-            if (!userInfo.email || !userInfo.verified) {
-                throw new NotVerifiedEmailError();
-            }
         };
     })().handle
 };

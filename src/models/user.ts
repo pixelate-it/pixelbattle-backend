@@ -70,12 +70,6 @@ const userSchema = new Schema<MongoUser>(
             trim: true,
             lowercase: true
         },
-        token: {
-            type: Schema.Types.String,
-            required: true,
-            unique: true,
-            default: generator.generateToken
-        },
         username: {
             type: Schema.Types.String,
             required: true,

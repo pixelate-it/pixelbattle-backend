@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { UserRole, type MongoUser, type UserAuthKey } from "@models";
 import { AuthLoginError, NotVerifiedEmailError } from "@core/errors/api";
 import { generator, getIpAddress, logger, snowflake } from "@utils";
-import { idCookieParameters, tokenCookieParameters } from "../constants";
+import { accessTokenParameters, refreshTokenParameters } from "../../constants";
 import { config } from "@core/config";
 
 export abstract class BaseOAuthHandler<
@@ -45,14 +45,29 @@ export abstract class BaseOAuthHandler<
         const { id, email, username } = this.extractUserData(userInfo);
 
         const user = await this.findUser(id, email);
-        const { token: authToken, _id } = this.prepareUserData(user);
+        const _id = user?._id ?? BigInt(snowflake.generate());
 
         await this.updateUser(_id, user, {
             id,
             email: email!,
-            username,
-            authToken
+            username
         });
+
+        const refreshToken = generator.generateToken();
+        const sid =snowflake.generate();
+
+        await this.server.repository.sessions.createWithLimit({
+            _id: sid,
+            token: refreshToken,
+            userId: _id,
+            ip: getIpAddress(request),
+            ua: request.headers["user-agent"] || "unknown"
+        });
+
+        const accessToken = this.server.jwt.sign(
+            { sub: _id.toString(), sid: sid.toString()  },
+            { expiresIn: "15m" }
+        );
 
         logger.loginComplete({
             id: _id.toString(),
@@ -66,8 +81,8 @@ export abstract class BaseOAuthHandler<
         }
 
         return response
-            .cookie("next_token", authToken, tokenCookieParameters)
-            .cookie("next_id", _id.toString(), idCookieParameters)
+            .cookie("access_token", accessToken, accessTokenParameters)
+            .cookie("refresh_token", refreshToken, refreshTokenParameters)
             .redirect(config.frontend.href);
     };
 
@@ -77,20 +92,12 @@ export abstract class BaseOAuthHandler<
         });
     }
 
-    private prepareUserData(user: MongoUser | null) {
-        return {
-            token: user?.token ?? generator.generateToken(),
-            _id: user?._id ?? BigInt(snowflake.generate())
-        };
-    }
-
     private async updateUser(
         _id: bigint,
         existingUser: MongoUser | null,
-        data: { id: string; email: string; username: string; authToken: string }
+        data: { id: string; email: string; username: string }
     ) {
         const updateData = {
-            token: data.authToken,
             email: existingUser?.email ?? data.email,
             username: existingUser?.username ?? data.username,
             tag: existingUser?.tag ?? null,

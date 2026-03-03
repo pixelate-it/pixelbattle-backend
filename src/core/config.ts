@@ -1,3 +1,5 @@
+import type { Algorithm } from "fast-jwt";
+
 export const config = {
     database: import.meta.env.DATABASE!,
     cloudflare: {
@@ -32,6 +34,11 @@ export const config = {
         cooldown: 500,
         height: 100,
         width: 100
+    },
+    jwt: {
+        privateKey: import.meta.env.JWT_PRIVATE_KEY!,
+        publicKey: import.meta.env.JWT_PUBLIC_KEY!,
+        algorithm: import.meta.env.JWT_ALGORITHM! as Algorithm
     },
     expiresIn: 30000,
     syncTime: 15000,

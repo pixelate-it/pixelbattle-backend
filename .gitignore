@@ -16,3 +16,5 @@ old/
 script.js
 id.js
 generate.js
+
+*.pem

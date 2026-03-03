@@ -1,7 +1,9 @@
 import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
+import { join } from "path";
 import fastifyCors from "@fastify/cors";
 import fastifyFormbody from "@fastify/formbody";
+import fastifyJwt from "@fastify/jwt";
 import fastifyRateLimit from "@fastify/rate-limit";
 import fastifyCookie from "@fastify/cookie";
 import { getIpAddress } from "@utils";
@@ -21,6 +23,25 @@ export const plugins = fp(
         });
 
         await app.register(fastifyFormbody);
+
+        await app.register(fastifyJwt, {
+            secret: {
+                private: await Bun.file(
+                    join(process.cwd(), config.jwt.privateKey)
+                ).text(),
+                public: await Bun.file(
+                    join(process.cwd(), config.jwt.publicKey)
+                ).text()
+            },
+            decoratorName: "token",
+            sign: {
+                algorithm: config.jwt.algorithm
+            },
+            cookie: {
+                cookieName: "access_token",
+                signed: false
+            }
+        });
 
         await app.register(fastifyRateLimit, {
             keyGenerator: (request) => getIpAddress(request),

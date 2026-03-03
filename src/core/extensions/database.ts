@@ -1,7 +1,7 @@
 import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
 import mongoose from "mongoose";
-import { Ban, Game, Tag, Pixel, User } from "@models";
+import { Ban, Game, Tag, Pixel, User, Session } from "@models";
 import { config } from "../config";
 
 declare module "fastify" {
@@ -13,6 +13,7 @@ declare module "fastify" {
             Tag: typeof Tag;
             Pixel: typeof Pixel;
             User: typeof User;
+            Session: typeof Session;
         };
     }
 }
@@ -39,7 +40,8 @@ export const database = fp(
             Game,
             Tag,
             Pixel,
-            User
+            User,
+            Session
         });
     },
     { name: "database", dependencies: [] }

@@ -1,6 +1,6 @@
 import type { FastifyRequest, RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { GoogleAuthHelper } from "../helpers/google.helper";
+import { GoogleAuthHelper } from "../../helpers/google.helper";
 import { NotVerifiedEmailError } from "@core/errors/api";
 import { BaseOAuthHandler } from "./base-callback";
 import { type MongoUser } from "@models";

@@ -18,7 +18,4 @@ export function loginRoutes(
     done();
 }
 
-export * from "./discord-callback.route";
-export * from "./github-callback.route";
-export * from "./google-callback.route";
-export * from "./twitch-callback.route";
+export { discordCallback, githubCallback, googleCallback, twitchCallback };

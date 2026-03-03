@@ -1,6 +1,6 @@
 import type { FastifyRequest, RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { GithubAuthHelper } from "../helpers/github.helper";
+import { GithubAuthHelper } from "../../helpers/github.helper";
 import { BaseOAuthHandler } from "./base-callback";
 import { type MongoUser } from "@models";
 import type { GithubUser } from "@types";

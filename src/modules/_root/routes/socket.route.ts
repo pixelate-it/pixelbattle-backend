@@ -7,6 +7,7 @@ import { WebSocketError } from "@core/errors";
 declare module "fastify" {
     interface FastifyRequest {
         temporaryid: TemporaryId;
+        sid: bigint | null;
     }
 }
 
@@ -37,10 +38,13 @@ export const socket: RouteOptions<
     handler(_request, response) {
         return response.send();
     },
-    wsHandler(socket, request) {
-        request.temporaryid = new TemporaryId();
-
+    async wsHandler(socket, request) {
         socket.binaryType = "arraybuffer";
+
+        const { sid } = await request.jwtDecode<{ sid: string }>();
+
+        request.temporaryid = new TemporaryId();
+        request.sid = BigInt(sid) ?? null;
 
         socket.on("message", (data: Uint8Array, isBinary) => {
             try {

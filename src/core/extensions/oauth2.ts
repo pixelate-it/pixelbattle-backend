@@ -7,7 +7,7 @@ import {
     googleCallback,
     twitchCallback,
     githubCallback
-} from "@modules/login";
+} from "@modules/auth/routes/login";
 
 declare module "fastify" {
     interface FastifyInstance {
@@ -35,9 +35,9 @@ export const oauth2 = fp(
                     secure: true,
                     sameSite: "lax"
                 },*/
-                startRedirectPath: "/login/discord",
+                startRedirectPath: "/auth/login/discord",
                 callbackUri: new URL(
-                    "/login" + discordCallback.url,
+                    "/auth/login" + discordCallback.url,
                     config.backend
                 ).href
             });
@@ -56,9 +56,9 @@ export const oauth2 = fp(
                 /*cookie: {
                     secure: true
                 },*/
-                startRedirectPath: "/login/google",
+                startRedirectPath: "/auth/login/google",
                 callbackUri: new URL(
-                    "/login" + googleCallback.url,
+                    "/auth/login" + googleCallback.url,
                     config.backend
                 ).href
             });
@@ -77,9 +77,9 @@ export const oauth2 = fp(
                 /*cookie: {
                     secure: true
                 },*/
-                startRedirectPath: "/login/twitch",
+                startRedirectPath: "/auth/login/twitch",
                 callbackUri: new URL(
-                    "/login" + twitchCallback.url,
+                    "/auth/login" + twitchCallback.url,
                     config.backend
                 ).href,
                 tokenRequestParams: {
@@ -102,9 +102,9 @@ export const oauth2 = fp(
                 /*cookie: {
                     secure: true
                 },*/
-                startRedirectPath: "/login/github",
+                startRedirectPath: "/auth/login/github",
                 callbackUri: new URL(
-                    "/login" + githubCallback.url,
+                    "/auth/login" + githubCallback.url,
                     config.backend
                 ).href
             });

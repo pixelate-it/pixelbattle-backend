@@ -45,8 +45,8 @@ export const change: RouteOptions<
         body: {
             type: "object",
             properties: {
-                username: { type: "string", minLength: 3, maxLength: 20 },
-                tag: {
+                username: { type: "string", minLength: 3, maxLength: 20 }
+                /*tag: {
                     oneOf: [
                         {
                             type: "string",
@@ -61,7 +61,7 @@ export const change: RouteOptions<
                             pattern: "^[a-zA-Z0-9._-]+$"
                         }
                     ]
-                }
+                }*/
             },
             additionalProperties: false,
             minProperties: 1
