@@ -21,16 +21,6 @@ export const socket: RouteOptions<
 > = {
     method: "GET",
     url: "/socket",
-    schema: {
-        querystring: {
-            type: "object",
-            properties: {
-                z: { type: "string", minLength: 12, maxLength: 12 }
-            },
-            required: ["z"],
-            additionalProperties: false
-        }
-    },
     config: {
         rateLimit: {
             max: 3,
