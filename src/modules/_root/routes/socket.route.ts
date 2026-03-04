@@ -1,5 +1,6 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
+import type { MongoUser } from "@models";
 import { Envelope } from "@proto";
 import { TemporaryId } from "@utils";
 import { WebSocketError } from "@core/errors";
@@ -8,6 +9,7 @@ declare module "fastify" {
     interface FastifyRequest {
         temporaryid: TemporaryId;
         sid: bigint | null;
+        user: MongoUser | null;
     }
 }
 
@@ -41,14 +43,32 @@ export const socket: RouteOptions<
     async wsHandler(socket, request) {
         socket.binaryType = "arraybuffer";
 
-        let sessionId: bigint | null = null;
+        request.user = null;
+        request.sid = null;
+
         try {
-            const decoded = await request.jwtDecode<{ sid: string }>();
-            if (decoded?.sid) sessionId = BigInt(decoded.sid);
-        } catch {}
+            const payload = await request.jwtVerify<{
+                sub: string;
+                sid: string;
+            }>();
+
+            const sid = BigInt(payload.sid);
+            const session =
+                await request.server.repository.sessions.findById(sid);
+
+            if (session) {
+                const user = await request.server.repository.users.findById(
+                    BigInt(payload.sub)
+                );
+
+                if (user) {
+                    request.user = user;
+                    request.sid = sid;
+                }
+            }
+        } catch (e) {}
 
         request.temporaryid = new TemporaryId();
-        request.sid = sessionId;
 
         socket.on("message", (data: Uint8Array, isBinary) => {
             try {

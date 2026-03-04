@@ -1,5 +1,4 @@
 import fp from "fastify-plugin";
-import { Long } from "mongodb";
 import type { MongoUser } from "@models";
 
 declare module "fastify" {
@@ -18,9 +17,9 @@ export const bindUser = fp(async function bindUser(app) {
 
         try {
             const payload = await request.jwtVerify<{
-                sub: Long;
+                sub: string;
             }>();
-            const id = Long.fromValue(payload.sub).toBigInt();
+            const id = BigInt(payload.sub);
 
             const user = await request.server.repository.users.findById(id);
 

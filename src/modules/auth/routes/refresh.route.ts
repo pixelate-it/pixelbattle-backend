@@ -23,7 +23,7 @@ export const refreshToken: RouteOptions = {
         await request.server.repository.sessions.updateActivity(session._id);
 
         const accessToken = request.server.jwt.sign(
-            { sub: session.userId, sid: session._id.toString() },
+            { sub: session.userId.toString(), sid: session._id.toString() },
             { expiresIn: "15m" }
         );
 
