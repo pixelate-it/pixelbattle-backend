@@ -1,4 +1,3 @@
-import { Long } from "mongodb";
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import type { AuthInfo } from "@models";
@@ -44,7 +43,6 @@ export const getById: RouteOptions<
 
         return response.code(200).send({
             ...normalize(user, ["_id", "tag"]),
-            token: undefined,
             email: undefined,
             connections: Object.fromEntries(
                 Object.entries<PossibleConnectionData>(

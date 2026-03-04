@@ -20,7 +20,6 @@ export const getMe: RouteOptions = {
             normalize(
                 {
                     ...user,
-                    token: undefined,
                     connections: Object.fromEntries(
                         Object.entries<PossibleConnectionData>(
                             user.connections as unknown as Record<

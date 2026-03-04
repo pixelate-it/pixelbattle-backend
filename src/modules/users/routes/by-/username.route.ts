@@ -44,7 +44,6 @@ export const getByUsername: RouteOptions<
 
         return response.code(200).send({
             ...normalize(user, ["_id", "tag"]),
-            token: undefined,
             email: undefined,
             connections: Object.fromEntries(
                 Object.entries<PossibleConnectionData>(

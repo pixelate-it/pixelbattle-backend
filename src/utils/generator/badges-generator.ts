@@ -5,27 +5,30 @@ export type BadgeIdentificatior =
     | "ACTIVE";
 
 export class BadgesGenerator {
-    public static readonly badges = new Map<BadgeIdentificatior, number>([
-        ["DEVELOPER", 1],
-        ["MODERATOR", 2],
-        ["SPONSOR", 4],
-        ["ACTIVE", 8]
+    public static readonly badges = new Map<BadgeIdentificatior, bigint>([
+        ["DEVELOPER", 1n << 0n], // 1
+        ["MODERATOR", 1n << 1n], // 2
+        ["SPONSOR", 1n << 2n], // 4
+        ["ACTIVE", 1n << 3n] // 8
+        // etc...
     ]);
 
-    public static encodeUserBadges(userBadges: BadgeIdentificatior[]) {
-        let encodedValue = 0;
+    public static encodeUserBadges(userBadges: BadgeIdentificatior[]): string {
+        let encodedValue = 0n;
 
         userBadges.forEach((badge) => {
             const badgeValue = BadgesGenerator.badges.get(badge);
-            if (badgeValue) encodedValue |= badgeValue;
+            if (badgeValue !== undefined) encodedValue |= badgeValue;
         });
 
         return encodedValue.toString();
     }
 
-    public static decodeUserBadges(encodedValue: string) {
-        const decodedBadges: string[] = [];
-        const value = parseInt(encodedValue, 10);
+    public static decodeUserBadges(
+        encodedValue: string
+    ): BadgeIdentificatior[] {
+        const decodedBadges: BadgeIdentificatior[] = [];
+        const value = BigInt(encodedValue || "0");
 
         BadgesGenerator.badges.forEach((badgeValue, badgeName) => {
             if ((value & badgeValue) === badgeValue)
@@ -38,8 +41,8 @@ export class BadgesGenerator {
     public static hasBadgeInString(
         encodedValue: string,
         badgeName: BadgeIdentificatior
-    ) {
-        const value = parseInt(encodedValue, 10);
+    ): boolean {
+        const value = BigInt(encodedValue || "0");
         const badgeValue = BadgesGenerator.badges.get(badgeName);
 
         return badgeValue ? (value & badgeValue) === badgeValue : false;
@@ -48,10 +51,25 @@ export class BadgesGenerator {
     public static addBadgeToString(
         encodedValue: string,
         badgeName: BadgeIdentificatior
-    ) {
-        const badgeValue = BadgesGenerator.badges.get(badgeName)!;
-        const value = parseInt(encodedValue, 10);
+    ): string {
+        const badgeValue = BadgesGenerator.badges.get(badgeName);
+        if (badgeValue === undefined) return encodedValue;
+
+        const value = BigInt(encodedValue || "0");
         const updatedValue = value | badgeValue;
+
+        return updatedValue.toString();
+    }
+
+    public static removeBadgeFromString(
+        encodedValue: string,
+        badgeName: BadgeIdentificatior
+    ): string {
+        const badgeValue = BadgesGenerator.badges.get(badgeName);
+        if (badgeValue === undefined) return encodedValue;
+
+        const value = BigInt(encodedValue || "0");
+        const updatedValue = value & ~badgeValue;
 
         return updatedValue.toString();
     }

@@ -1,4 +1,5 @@
 export * from "./auth";
+export * from "./bans";
 export * from "./entities";
 export * from "./game";
 export * from "./game";

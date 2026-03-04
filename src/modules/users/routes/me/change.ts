@@ -104,7 +104,6 @@ export const change: RouteOptions<
             normalize(
                 {
                     ...updated,
-                    token: undefined,
                     connections: Object.fromEntries(
                         Object.entries<PossibleConnectionData>(
                             updated!.connections as unknown as Record<
