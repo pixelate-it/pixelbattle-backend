@@ -10,13 +10,13 @@ import (
 type Config struct {
 	Port        string
 	DatabaseURL string
-	FrontendURL	string
-	SyncTime	time.Duration
+	FrontendURL string
+	SyncTime    time.Duration
 
-	Discord		DiscordConfig
+	Discord DiscordConfig
 
-	JWT         JWTConfig
-	Game        GameConfig
+	JWT  JWTConfig
+	Game GameConfig
 }
 
 type DiscordConfig struct {
@@ -32,9 +32,10 @@ type JWTConfig struct {
 
 type GameConfig struct {
 	Name     string
+	Cooldown int32
+	Ended    bool
 	Width    int
 	Height   int
-	Cooldown int
 }
 
 func Load() *Config {
@@ -44,7 +45,7 @@ func Load() *Config {
 		Port:        getEnv("LISTEN_PORT", "8080"),
 		DatabaseURL: os.Getenv("DATABASE"),
 		FrontendURL: os.Getenv("FRONTEND_URL"),
-		SyncTime: 15 * time.Second,
+		SyncTime:    15 * time.Second,
 		JWT: JWTConfig{
 			Secret: os.Getenv("JWT_SECRET"),
 		},

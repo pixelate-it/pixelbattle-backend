@@ -27,16 +27,6 @@
 *.gz
 *.bz2
 
-# Go build binaries
-xray
-xray_softfloat
-mockgen
-vprotogen
-!infra/vprotogen/
-errorgen
-!common/errors/errorgen/
-*.dat
-
 # Build assets
 /build_assets/
 
@@ -70,3 +60,6 @@ ehthumbs.db
 # Configurations
 /.env
 /*.pem
+
+# Protobuf
+internal/generated

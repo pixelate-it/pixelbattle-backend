@@ -1,4 +1,4 @@
-package bootstrap
+package app
 
 import (
 	"time"
@@ -20,8 +20,8 @@ func SetupMiddlewares(app *fiber.App, cfg *config.Config) {
 	app.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{cfg.FrontendURL},
 		AllowCredentials: true,
-		AllowMethods:     []string{"GET","PUT","POST","PATCH","OPTIONS"},
-		AllowHeaders:     []string{"Content-Type","Authorization"},
+		AllowMethods:     []string{"GET", "PUT", "POST", "PATCH", "OPTIONS"},
+		AllowHeaders:     []string{"Content-Type", "Authorization"},
 	}))
 
 	app.Use(helmet.New())
@@ -37,7 +37,7 @@ func SetupMiddlewares(app *fiber.App, cfg *config.Config) {
 		},
 		LimitReached: func(c fiber.Ctx) error {
 			return c.Status(429).JSON(fiber.Map{
-				"error": "Too many requests",
+				"error":       "Too many requests",
 				"retry_after": "60s",
 			})
 		},
