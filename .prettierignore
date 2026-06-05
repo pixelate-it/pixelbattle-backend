@@ -1,2 +1,2 @@
-src/proto/
-src/anticheat/
+src/proto/**/*
+!src/proto/index.ts

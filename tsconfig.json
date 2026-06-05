@@ -23,18 +23,17 @@
         "noUnusedParameters": false,
         "noPropertyAccessFromIndexSignature": false,
 
-        "baseUrl": "./",
         "types": ["bun", "node", "ws", "uuid"],
 
         "paths": {
-            "@core/*": ["src/core/*"],
-            "@models": ["src/models"],
-            "@types": ["src/types"],
-            "@modules/*": ["src/modules/*"],
-            "@proto": ["src/proto/generated/js"],
-            "@utils": ["src/utils"]
+            "@core/*": ["./src/core/*"],
+            "@models": ["./src/models"],
+            "@types": ["./src/types"],
+            "@modules/*": ["./src/modules/*"],
+            "@proto": ["./src/proto"],
+            "@utils": ["./src/utils"]
         }
     },
-    "include": ["src/types/**/*.d.ts", "src/**/*.ts"],
+    "include": ["./src/types/**/*.d.ts", "./src/**/*.ts"],
     "exclude": ["node_modules"]
 }

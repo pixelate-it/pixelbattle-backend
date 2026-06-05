@@ -1,9 +1,10 @@
+import { toBinary, create } from "@bufbuild/protobuf";
 import type { OperationOptions } from "@core/app";
 import { EntityNotFoundError } from "@core/errors/api";
 import { UserNotFoundError, UserCooldownError } from "@core/errors/websocket";
 import { PixelOutOfBoundsError } from "@core/errors/websocket";
 import { UserRole } from "@models";
-import { Envelope } from "@proto";
+import { EnvelopeSchema } from "@proto";
 import { Cooldown, getIpAddress, logger, translate } from "@utils";
 
 const cooldown = new Cooldown<bigint>(60000);
@@ -24,7 +25,11 @@ export const pixel: OperationOptions = {
         if (cooldown.has(request.user._id))
             throw new UserCooldownError(cooldown.get(request.user._id)!);
 
-        const { id, color } = data.pixel!;
+        if (data.payload.case !== "client") return;
+        const clientMessage = data.payload.value;
+
+        if (clientMessage.msg.case !== "pixel") return;
+        const { id, color } = clientMessage.msg.value;
 
         if (typeof id !== "number" || typeof color !== "number")
             return console.error("Invalid pixel data");
@@ -64,18 +69,47 @@ export const pixel: OperationOptions = {
             ip: getIpAddress(request)
         });
 
+        const authorMessage = toBinary(
+            EnvelopeSchema,
+            create(EnvelopeSchema, {
+                id: request.temporaryid.nextId,
+                timestamp: BigInt(Date.now()),
+                correlationId: data.id,
+                payload: {
+                    case: "server",
+                    value: {
+                        msg: {
+                            case: "pixel",
+                            value: { id, color }
+                        }
+                    }
+                }
+            })
+        );
+
+        const broadcastMessage = toBinary(
+            EnvelopeSchema,
+            create(EnvelopeSchema, {
+                id: 0,
+                timestamp: BigInt(Date.now()),
+                payload: {
+                    case: "server",
+                    value: {
+                        msg: {
+                            case: "pixel",
+                            value: { id, color }
+                        }
+                    }
+                }
+            })
+        );
+
         for (const client of request.server.websocketServer.clients) {
             if (client.readyState !== client.OPEN) continue;
 
-            const message = Envelope.encode({
-                timestamp: Date.now(),
-                pixel: {
-                    id,
-                    color
-                }
-            }).finish();
-
-            client.send(message);
+            if (client === socket) {
+                client.send(authorMessage);
+            } else client.send(broadcastMessage);
         }
     }
 };

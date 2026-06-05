@@ -1,24 +1,39 @@
-import { Envelope } from "@proto";
+import { create, toBinary } from "@bufbuild/protobuf";
+import { EnvelopeSchema } from "@proto";
 import type { OperationOptions } from "@core/app";
 
 export const ping: OperationOptions = {
     payload: "ping",
     async handler(data, socket, request) {
-        const ping = data.ping;
-        if (!ping) return;
+        if (data.payload.case !== "client") return;
+        const clientMessage = data.payload.value;
 
-        const recieverReceiveTime = Date.now();
+        if (clientMessage.msg.case !== "ping") return;
+        const pingData = clientMessage.msg.value;
 
-        const message = Envelope.encode({
-            id: request.temporaryid.nextId,
-            timestamp: Date.now(),
-            correlationId: data.id,
-            pong: {
-                senderSendTime: ping.senderSendTime,
-                recieverReceiveTime,
-                recieverSendTime: Date.now()
-            }
-        }).finish();
+        const receiverReceiveTime = BigInt(Date.now());
+
+        const message = toBinary(
+            EnvelopeSchema,
+            create(EnvelopeSchema, {
+                id: request.temporaryid.nextId,
+                timestamp: BigInt(Date.now()),
+                correlationId: data.id,
+                payload: {
+                    case: "server",
+                    value: {
+                        msg: {
+                            case: "pong",
+                            value: {
+                                senderSendTime: pingData.senderSendTime,
+                                receiverReceiveTime,
+                                receiverSendTime: BigInt(Date.now())
+                            }
+                        }
+                    }
+                }
+            })
+        );
 
         socket.send(message);
     }
