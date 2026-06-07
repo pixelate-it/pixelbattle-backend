@@ -8,38 +8,36 @@
     "type": "module",
     "private": true,
     "scripts": {
-        "prod": "bun run src/core/index.ts",
-        "dev": "bun --watch run src/core/index.ts",
-        "id": "bun run scripts/id.js"
+        "api:prod": "bun run src/core/index.ts",
+        "api:dev": "bun --watch run src/core/index.ts",
+        "util:id": "bun run scripts/id.js",
+        "proto:generate": "pbjs -t static-module -w es6 -p proto -o src/proto/proto.js proto/canvas/v1/*.proto proto/common/v1/*.proto && pbts -o src/proto/proto.d.ts src/proto/proto.js"
     },
     "devDependencies": {
-        "@types/bun": "^1.3.6",
-        "@types/node": "~25.0.9",
-        "@types/uuid": "^11.0.0",
+        "@types/bun": "^1.3.14",
+        "@types/node": "~25.9.2",
         "@types/ws": "^8.18.1",
-        "prettier": "^3.8.0",
-        "protobufjs-cli": "^2.0.0"
+        "prettier": "^3.8.3",
+        "protobufjs-cli": "^2.5.2"
     },
     "peerDependencies": {
-        "typescript": "^5.9.3"
+        "typescript": "^6.0.3"
     },
     "dependencies": {
-        "@bufbuild/protobuf": "^2.12.0",
         "@fastify/cookie": "^11.0.2",
         "@fastify/cors": "^11.2.0",
         "@fastify/formbody": "^8.0.2",
-        "@fastify/jwt": "^10.0.0",
-        "@fastify/mongodb": "^9.0.2",
-        "@fastify/oauth2": "^8.1.2",
+        "@fastify/jwt": "^10.1.0",
+        "@fastify/mongodb": "^10.0.0",
+        "@fastify/oauth2": "^8.2.0",
         "@fastify/rate-limit": "^10.3.0",
         "@fastify/websocket": "^11.2.0",
-        "fastify": "^5.7.1",
+        "fastify": "^5.8.5",
         "fastify-plugin": "^5.1.0",
-        "mongodb": "6",
-        "mongoose": "8.24",
-        "protobufjs": "^8.0.0",
+        "mongodb": "^7.2.0",
+        "protobufjs": "^8.6.1",
         "sharp": "^0.34.5",
-        "uuid": "^13.0.0",
-        "ws": "^8.19.0"
+        "uuid": "^14.0.0",
+        "ws": "^8.21.0"
     }
 }

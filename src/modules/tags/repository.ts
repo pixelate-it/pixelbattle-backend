@@ -1,10 +1,10 @@
 import { BaseRepository } from "@core/database";
-import type { Model } from "mongoose";
-import type { MongoTag } from "@models";
+import type { Collection } from "mongodb";
+import type { MongoTag } from "./entity";
 
 export class TagRepository extends BaseRepository<MongoTag> {
-    constructor(model: Model<MongoTag>) {
-        super(model, ["_id", "name"]);
+    constructor(collection: Collection<MongoTag>) {
+        super(collection, ["_id", "name"]);
     }
 
     async findByName(name: string) {

@@ -1,48 +1,74 @@
 import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
-import mongoose from "mongoose";
-import { Ban, Game, Tag, Pixel, User, Session } from "@models";
+import fastifyMongodb from "@fastify/mongodb";
+import type { Collection } from "mongodb";
 import { config } from "../config";
+
+import type { MongoSession } from "@modules/auth";
+import type { MongoBan } from "@modules/bans";
+import type { MongoGame } from "@modules/game";
+import type { MongoTag } from "@modules/tags";
+import type { MongoPixel } from "@modules/canvas";
+import type { MongoUser } from "@modules/users";
+
+type DatabaseCollections = {
+    bans: Collection<MongoBan>;
+    games: Collection<MongoGame>;
+    tags: Collection<MongoTag>;
+    pixels: Collection<MongoPixel>;
+    users: Collection<MongoUser>;
+    sessions: Collection<MongoSession>;
+};
 
 declare module "fastify" {
     interface FastifyInstance {
-        mongo: mongoose.Connection;
-        models: {
-            Ban: typeof Ban;
-            Game: typeof Game;
-            Tag: typeof Tag;
-            Pixel: typeof Pixel;
-            User: typeof User;
-            Session: typeof Session;
-        };
+        database: DatabaseCollections;
     }
 }
 
 export const database = fp(
     async function database(app: FastifyInstance) {
-        await mongoose.connect(config.database, {
+        await app.register(fastifyMongodb, {
+            url: config.database,
             retryWrites: true,
             readPreference: "primaryPreferred",
             compressors: ["zstd"],
             zlibCompressionLevel: 3,
-            minPoolSize: 5,
-            maxPoolSize: 10,
-            writeConcern: { w: "majority" }
+            writeConcern: { w: "majority" },
+
+            useBigInt64: true
         });
 
-        if (!mongoose.connection.db) {
+        const database = app.mongo.db;
+        if (!database) {
             throw new Error("Can't connect to the database");
         }
 
-        app.decorate("mongo", mongoose.connection);
-        app.decorate("models", {
-            Ban,
-            Game,
-            Tag,
-            Pixel,
-            User,
-            Session
-        });
+        const collections: DatabaseCollections = {
+            bans: database.collection("bans"),
+            games: database.collection("games"),
+            tags: database.collection("tags"),
+            pixels: database.collection("pixels"),
+            users: database.collection("users"),
+            sessions: database.collection("sessions")
+        };
+        app.decorate("database", collections);
+
+        await Promise.all([
+            collections.sessions.createIndexes([
+                { key: { token: 1 }, unique: true },
+                { key: { userId: 1 } },
+                { key: { lastUsed: 1 }, expireAfterSeconds: 60 * 60 * 24 * 30 }
+            ]),
+
+            collections.tags.createIndex({ name: 1 }, { unique: true }),
+
+            collections.users.createIndexes([
+                { key: { tag: 1 } },
+                { key: { email: 1 }, unique: true },
+                { key: { username: 1 }, unique: true }
+            ])
+        ]);
     },
     { name: "database", dependencies: [] }
 );

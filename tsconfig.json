@@ -27,7 +27,6 @@
 
         "paths": {
             "@core/*": ["./src/core/*"],
-            "@models": ["./src/models"],
             "@types": ["./src/types"],
             "@modules/*": ["./src/modules/*"],
             "@proto": ["./src/proto"],

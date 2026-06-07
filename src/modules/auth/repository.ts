@@ -1,10 +1,10 @@
 import { BaseRepository } from "@core/database";
-import type { Model } from "mongoose";
-import type { MongoSession } from "@models";
+import type { Collection } from "mongodb";
+import type { MongoSession } from "./entity";
 
 export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
-    constructor(model: Model<MongoSession>) {
-        super(model, ["_id", "token"]);
+    constructor(collection: Collection<MongoSession>) {
+        super(collection, ["_id", "token"]);
     }
 
     async createWithLimit(
@@ -19,13 +19,13 @@ export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
     ) {
         const { _id, token, userId, ip, ua } = data;
 
-        const sessionCount = await this.model.countDocuments({ userId });
+        const sessionCount = await this.collection.countDocuments({ userId });
 
         if (sessionCount >= limit) {
-            const oldest = await this.model
-                .findOne({ userId })
-                .sort({ lastUsed: 1 })
-                .lean();
+            const oldest = await this.collection.findOne(
+                { userId },
+                { sort: { lastUsed: 1 } }
+            );
 
             if (oldest) {
                 await this.deleteOne({ _id: oldest._id });
@@ -36,8 +36,8 @@ export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
             _id,
             token,
             userId,
-            ip,
-            ua,
+            ip: ip ?? null,
+            ua: ua ?? null,
             lastUsed: new Date(),
             createdAt: new Date()
         });

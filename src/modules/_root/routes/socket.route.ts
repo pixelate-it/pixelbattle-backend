@@ -1,8 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { fromBinary, toBinary, create } from "@bufbuild/protobuf";
-import type { MongoUser } from "@models";
-import { EnvelopeSchema } from "@proto";
+import type { MongoUser } from "@modules/users";
+import { Envelope } from "@proto";
 import { TemporaryId } from "@utils";
 import { WebSocketError } from "@core/errors";
 
@@ -67,25 +66,19 @@ export const socket: RouteOptions<
                 if (data.byteLength > 256) return socket.close(1009);
                 if (data.byteLength < 8) return socket.close(1007);
 
-                const message = fromBinary(EnvelopeSchema, data);
+                const message = Envelope.decode(data);
 
                 if (!message.timestamp) return socket.close(1003);
 
-                if (message.payload.case !== "client")
-                    return socket.close(1003);
-                const clientMessage = message.payload.value;
+                if (message.payload !== "client") return socket.close(1003);
+                const clientMessage = message.client;
 
-                if (clientMessage.msg.case === undefined)
-                    return socket.close(1003);
-                if (!request.server.operations.has(clientMessage.msg.case))
-                    return socket.close(1003);
-
-                if (!message.payload) return socket.close(1003);
-                if (!request.server.operations.has(message.payload.case))
+                if (clientMessage.msg === undefined) return socket.close(1003);
+                if (!request.server.operations.has(clientMessage.msg))
                     return socket.close(1003);
 
                 request.server.operations
-                    .get(message.payload.case)!
+                    .get(clientMessage.msg)!
                     .handler(message, socket, request)
                     .catch((err) => {
                         if (!(err instanceof WebSocketError))
@@ -104,18 +97,12 @@ export const socket: RouteOptions<
                             payload.bounds = { max: err.data.max };
                         }
 
-                        const errorMessage = toBinary(
-                            EnvelopeSchema,
-                            create(EnvelopeSchema, {
-                                id: request.temporaryid.nextId,
-                                timestamp: BigInt(Date.now()),
-                                correlationId: message.id,
-                                payload: {
-                                    case: "error",
-                                    value: payload
-                                }
-                            })
-                        );
+                        const errorMessage = Envelope.encode({
+                            id: request.temporaryid.nextId,
+                            timestamp: Date.now(),
+                            correlationId: message.id,
+                            error: payload
+                        }).finish();
 
                         socket.send(errorMessage);
                     });

@@ -1,4 +1,9 @@
-export * from "./canvas/v1/pixel_pb.ts";
-export * from "./common/v1/envelope_pb.ts";
-export * from "./common/v1/error_pb.ts";
-export * from "./common/v1/ping_pong_pb.ts";
+import { canvas, common } from "./proto";
+
+export const Pixel = canvas.v1.Pixel;
+export const Envelope = common.v1.Envelope;
+export const ErrorMessage = common.v1.Error;
+
+export type Pixel = canvas.v1.Pixel.$Properties;
+export type Envelope = common.v1.Envelope.$Properties;
+export type ErrorMessage = common.v1.Error.$Properties;

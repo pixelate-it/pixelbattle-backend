@@ -1,7 +1,6 @@
 import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
-import { Long } from "mongodb";
-import type { MongoGame } from "@models";
+import type { MongoGame } from "@modules/game";
 import { config } from "@core/config";
 
 declare module "fastify" {
@@ -12,13 +11,19 @@ declare module "fastify" {
 
 export const game = fp(
     async function game(app: FastifyInstance) {
-        const _id = Long.fromString("433866403552854016");
+        const _id = BigInt("433866403552854016");
 
-        const game = (await app.models.Game.findOneAndUpdate(
+        const game = await app.database.games.findOneAndUpdate(
             { _id },
-            { $setOnInsert: { ...config.game } },
-            { upsert: true }
-        ).lean()) as MongoGame;
+            { $setOnInsert: { _id, ...config.game } },
+            { upsert: true, returnDocument: "after" }
+        );
+
+        if (!game) {
+            throw new Error(
+                "Failed to initialize or find the game configuration in database"
+            );
+        }
 
         app.decorate("game", game);
     },

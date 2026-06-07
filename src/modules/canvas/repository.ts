@@ -1,18 +1,18 @@
 import { BaseRepository } from "@core/database";
-import type { Model } from "mongoose";
-import type { MongoPixel } from "@models";
+import type { Collection } from "mongodb";
+import type { MongoPixel } from "./entity";
 
 export class CanvasRepository extends BaseRepository<MongoPixel> {
-    constructor(model: Model<MongoPixel>) {
-        super(model, ["_id"]);
+    constructor(collection: Collection<MongoPixel>) {
+        super(collection, ["_id"]);
     }
 
     async fetch() {
-        return this.findAll().sort({ _id: 1 }).lean();
+        return this.findAll({}, { sort: { _id: 1 } });
     }
 
     async bulkUpdate(updates: MongoPixel[]) {
-        await this.model.bulkWrite(
+        await this.collection.bulkWrite(
             updates.map((update) => {
                 const { _id, ...$set } = update;
 
@@ -22,13 +22,12 @@ export class CanvasRepository extends BaseRepository<MongoPixel> {
                         update: { $set }
                     }
                 };
-            }),
-            { retryWrites: true }
+            })
         );
     }
 
     async clear(width: number, height: number, color: number) {
-        await this.model.deleteMany({});
+        await this.collection.deleteMany({});
 
         const pixels = Array.from({ length: width * height }, (_, _id) => ({
             _id,
@@ -37,7 +36,7 @@ export class CanvasRepository extends BaseRepository<MongoPixel> {
             color
         }));
 
-        await this.model.insertMany(pixels);
+        await this.collection.insertMany(pixels);
 
         return pixels;
     }
