@@ -61,7 +61,7 @@ export const getByTag: RouteOptions<
                 tag: data._id
             });
 
-            list = await request.server.database.users
+            list = await request.server.repository.users.collection
                 .find(
                     {
                         tag: data._id

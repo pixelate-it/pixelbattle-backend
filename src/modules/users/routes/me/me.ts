@@ -1,7 +1,6 @@
 import type { RouteOptions } from "fastify";
 import type { AuthInfo } from "@modules/users";
 import type { PossibleConnectionData } from "../types";
-import { normalize } from "@utils";
 
 export const getMe: RouteOptions = {
     method: "GET",

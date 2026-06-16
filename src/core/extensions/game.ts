@@ -13,7 +13,7 @@ export const game = fp(
     async function game(app: FastifyInstance) {
         const _id = BigInt("433866403552854016");
 
-        const game = await app.database.games.findOneAndUpdate(
+        const game = await app.repository.games.collection.findOneAndUpdate(
             { _id },
             { $setOnInsert: { _id, ...config.game } },
             { upsert: true, returnDocument: "after" }
@@ -27,5 +27,5 @@ export const game = fp(
 
         app.decorate("game", game);
     },
-    { name: "game", dependencies: ["database"] }
+    { name: "game", dependencies: ["database", "repository"] }
 );

@@ -3,8 +3,18 @@ import type { Collection } from "mongodb";
 import type { MongoSession } from "./entity";
 
 export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
-    constructor(collection: Collection<MongoSession>) {
+    protected constructor(collection: Collection<MongoSession>) {
         super(collection, ["_id", "token"]);
+    }
+
+    static async init(collection: Collection<MongoSession>) {
+        await collection.createIndexes([
+            { key: { token: 1 }, unique: true },
+            { key: { userId: 1 } },
+            { key: { lastUsed: 1 }, expireAfterSeconds: 60 * 60 * 24 * 30 }
+        ]);
+
+        return new SessionRepository(collection);
     }
 
     async createWithLimit(

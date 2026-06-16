@@ -1,5 +1,6 @@
 import fp from "fastify-plugin";
 import { CanvasRepository } from "@modules/canvas";
+import { GameRepository } from "@modules/game";
 import { UserRepository } from "@modules/users";
 import { TagRepository } from "@modules/tags";
 import { BanRepository } from "@modules/bans";
@@ -9,6 +10,7 @@ declare module "fastify" {
     interface FastifyInstance {
         repository: {
             canvas: CanvasRepository;
+            games: GameRepository;
             users: UserRepository;
             tags: TagRepository;
             bans: BanRepository;
@@ -18,13 +20,23 @@ declare module "fastify" {
 }
 
 export const repository = fp(
-    async (app) => {
+    async function repository(app) {
+        const [canvas, games, users, tags, bans, sessions] = await Promise.all([
+            CanvasRepository.init(app.database.collection("pixels")),
+            GameRepository.init(app.database.collection("games")),
+            UserRepository.init(app.database.collection("users")),
+            TagRepository.init(app.database.collection("tags")),
+            BanRepository.init(app.database.collection("bans")),
+            SessionRepository.init(app.database.collection("sessions"))
+        ]);
+
         app.decorate("repository", {
-            canvas: new CanvasRepository(app.database.pixels),
-            users: new UserRepository(app.database.users),
-            tags: new TagRepository(app.database.tags),
-            bans: new BanRepository(app.database.bans),
-            sessions: new SessionRepository(app.database.sessions)
+            canvas,
+            games,
+            users,
+            tags,
+            bans,
+            sessions
         });
     },
     { name: "repository", dependencies: ["database"] }

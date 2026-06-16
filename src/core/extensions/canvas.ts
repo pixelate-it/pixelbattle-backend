@@ -10,24 +10,20 @@ declare module "fastify" {
 
 export const canvas = fp(
     async function canvas(app) {
-        const canvasService = new CanvasService(
+        const service = new CanvasService(
             app.repository.canvas,
             app.game.width,
             app.game.height
         );
 
-        function updateDatabase() {
-            canvasService.sync();
-        }
-
-        await canvasService.init();
+        await service.init();
         if (!app.game.ended)
-            canvasService.syncInterval = setInterval(
-                updateDatabase,
+            service.syncInterval = setInterval(
+                () => service.sync(),
                 config.syncTime
             );
 
-        app.decorate("canvas", canvasService);
+        app.decorate("canvas", service);
     },
     {
         name: "canvas",

@@ -1,3 +1,3 @@
-import type { AuthInfo } from "@models";
+import type { AuthInfo } from "../entity";
 
 export type PossibleConnectionData = AuthInfo | null;

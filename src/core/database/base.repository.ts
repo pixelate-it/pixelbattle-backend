@@ -14,7 +14,7 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
     private readonly secondaryKeys: Exclude<keyof T, K>[];
 
     constructor(
-        protected readonly collection: Collection<T>,
+        readonly collection: Collection<T>,
         cacheKeys: (keyof T)[] = ["_id" as any],
         protected readonly cacheTTL = 60000
     ) {

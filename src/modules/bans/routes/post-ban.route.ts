@@ -6,7 +6,6 @@ import {
     NotAllowedError,
     AlreadyBannedError
 } from "@core/errors/api";
-import { normalize } from "@utils";
 
 export const postBan: RouteOptions<
     Server,

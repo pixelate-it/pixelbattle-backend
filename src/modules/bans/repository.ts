@@ -4,8 +4,17 @@ import type { MongoBan } from "./entity";
 import { snowflake } from "@utils";
 
 export class BanRepository extends BaseRepository<MongoBan> {
-    constructor(collection: Collection<MongoBan>) {
+    protected constructor(collection: Collection<MongoBan>) {
         super(collection, ["_id", "player"]);
+    }
+
+    static async init(collection: Collection<MongoBan>) {
+        await collection.createIndexes([
+            { key: { player: 1 } },
+            { key: { createdAt: -1 } }
+        ]);
+
+        return new BanRepository(collection);
     }
 
     create({ player, moderator, reason, until }: Omit<MongoBan, "_id">) {

@@ -38,5 +38,5 @@ export const errorHandler = fp(
             response.status(statusCode).send(payload);
         });
     },
-    { name: "errorHandler", dependencies: [] }
+    { name: "errorhandler", dependencies: [] }
 );

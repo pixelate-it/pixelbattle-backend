@@ -1,7 +1,6 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
-import { normalize } from "@utils";
 
 export const getOne: RouteOptions<
     Server,

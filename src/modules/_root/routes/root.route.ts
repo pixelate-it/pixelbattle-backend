@@ -4,7 +4,7 @@ import { version } from "../../../../package.json";
 export const root: RouteOptions = {
     method: "GET",
     url: "/",
-    handler: (_request, response) =>
+    handler: (request, response) =>
         response
             .code(200)
             .type("text/plain; charset=utf-8")

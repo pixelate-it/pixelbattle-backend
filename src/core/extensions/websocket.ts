@@ -2,7 +2,7 @@ import fp from "fastify-plugin";
 import fastifyWebsocket from "@fastify/websocket";
 
 export const websocket = fp(
-    async (app) => {
+    async function websocket(app) {
         await app.register(fastifyWebsocket, {
             options: {
                 clientTracking: true,

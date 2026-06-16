@@ -3,7 +3,6 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import type { AuthInfo } from "@modules/users";
 import type { PossibleConnectionData } from "../types";
 import { EntityNotFoundError } from "@core/errors/api";
-import { normalize } from "@utils";
 
 export const getByUsername: RouteOptions<
     Server,

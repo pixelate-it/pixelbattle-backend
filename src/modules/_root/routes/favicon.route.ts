@@ -9,7 +9,7 @@ export const favicon: RouteOptions = {
             timeWindow: 3000
         }
     },
-    handler: (_request, response) => {
+    handler: (request, response) => {
         const icon = Bun.file(
             import.meta.dirname + "/../../../../assets/favicon.ico"
         );

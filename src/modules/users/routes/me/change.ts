@@ -2,7 +2,6 @@ import type { RouteOptions, FastifyRequest } from "fastify";
 import type { Server, IncomingMessage, ServerResponse } from "http";
 import type { AuthInfo, MongoUser } from "@modules/users";
 import type { PossibleConnectionData } from "../types";
-import { normalize } from "@utils";
 
 const editableFields = ["username", "tag"] as const;
 type EditableField = (typeof editableFields)[number];
@@ -67,12 +66,12 @@ export const change: RouteOptions<
             minProperties: 1
         }
     },
-    async handler(request, reply) {
+    async handler(request, response) {
         const userId = request.user!._id;
         const updates = request.body;
 
         if (!Object.keys(updates).length) {
-            return reply.code(400).send({ error: "Empty update body" });
+            return response.code(400).send({ error: "Empty update body" }); // change this
         }
 
         const validUpdates: Record<string, unknown> = {};
@@ -84,7 +83,7 @@ export const change: RouteOptions<
         }
 
         if (!Object.keys(validUpdates).length) {
-            return reply.code(400).send({ error: "No valid fields" });
+            return response.code(400).send({ error: "No valid fields" }); // change this
         }
 
         /*if (validUpdates.tag && typeof validUpdates.tag === "string") {
@@ -100,7 +99,7 @@ export const change: RouteOptions<
             { $set: validUpdates }
         );
 
-        return reply.code(200).send({
+        return response.code(200).send({
             ...updated,
             connections: Object.fromEntries(
                 Object.entries<PossibleConnectionData>(

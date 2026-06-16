@@ -3,8 +3,12 @@ import type { Collection } from "mongodb";
 import type { MongoPixel } from "./entity";
 
 export class CanvasRepository extends BaseRepository<MongoPixel> {
-    constructor(collection: Collection<MongoPixel>) {
+    protected constructor(collection: Collection<MongoPixel>) {
         super(collection, ["_id"]);
+    }
+
+    static async init(collection: Collection<MongoPixel>) {
+        return new CanvasRepository(collection);
     }
 
     async fetch() {
