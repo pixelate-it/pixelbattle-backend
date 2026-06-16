@@ -29,7 +29,8 @@ export const routes = fp(
             "errorHandler",
             "oauth2",
             "websocket",
-            "operations"
+            "operations",
+            "hooks"
         ]
     }
 );

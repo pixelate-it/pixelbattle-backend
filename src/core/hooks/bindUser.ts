@@ -1,5 +1,5 @@
 import fp from "fastify-plugin";
-import type { MongoUser } from "@models";
+import type { MongoUser } from "@modules/users";
 
 declare module "fastify" {
     interface FastifyRequest {

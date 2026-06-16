@@ -18,17 +18,24 @@ export const errorHandler = fp(
         });
 
         app.setErrorHandler<ApiError>(async (error, _request, response) => {
-            if (import.meta.env.NODE_ENV === "development")
-                console.error(error);
+            const isDev = process.env.NODE_ENV === "development";
+            if (isDev) console.error(error);
+
+            const statusCode = error.statusCode ?? 500;
 
             const payload: ApiErrorResponse = {
-                error: true,
-                message: error.message ?? "Internal error",
-                reason: error.constructor.name.slice(0, -"Error".length),
-                data: error.data
+                statusCode,
+                code: error.constructor.name.slice(0, -"Error".length),
+                message: error.message ?? "Internal Server Error",
+                details: error.data
             };
 
-            response.status(error.statusCode ?? 500).send(payload);
+            if (statusCode === 500 && !isDev) {
+                payload.code = "InternalServer";
+                payload.message = "Internal Server Error";
+            }
+
+            response.status(statusCode).send(payload);
         });
     },
     { name: "errorHandler", dependencies: [] }

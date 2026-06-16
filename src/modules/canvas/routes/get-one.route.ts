@@ -63,17 +63,12 @@ export const getOne: RouteOptions<
             ...(request.query.id === undefined
                 ? { x: request.query.x, y: request.query.y }
                 : { id: request.query.id }),
-            author:
-                author &&
-                normalize(
-                    {
-                        _id: author._id,
-                        username: author.username,
-                        role: author.role
-                    },
-                    ["_id"]
-                ),
-            tag: tag && normalize(tag, ["_id"]),
+            author: author && {
+                _id: author._id,
+                username: author.username,
+                role: author.role
+            },
+            tag,
             color: request.server.canvas.getColor(point)
         });
     }

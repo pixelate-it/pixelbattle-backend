@@ -1,6 +1,6 @@
 import type { PixelUpdate, Point } from "./types";
 import type { CanvasRepository } from "./repository";
-import type { MongoPixel } from "@models";
+import type { MongoPixel } from "./entity";
 import { translate } from "@utils";
 
 export class CanvasService {

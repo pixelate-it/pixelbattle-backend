@@ -1,6 +1,6 @@
 import type { RouteOptions, FastifyRequest } from "fastify";
 import type { Server, IncomingMessage, ServerResponse } from "http";
-import type { AuthInfo, MongoUser } from "@models";
+import type { AuthInfo, MongoUser } from "@modules/users";
 import type { PossibleConnectionData } from "../types";
 import { normalize } from "@utils";
 
@@ -9,7 +9,7 @@ type EditableField = (typeof editableFields)[number];
 
 type EditableFieldsBody = Partial<Pick<MongoUser, EditableField>>;
 
-async function resolveTag(
+/*async function resolveTag(
     request: FastifyRequest,
     tag: string
 ): Promise<bigint> {
@@ -31,7 +31,7 @@ async function resolveTag(
     }
 
     return existing._id;
-}
+}*/
 
 export const change: RouteOptions<
     Server,
@@ -40,7 +40,7 @@ export const change: RouteOptions<
     { Body: EditableFieldsBody }
 > = {
     method: "PATCH",
-    url: "/change",
+    url: "/",
     schema: {
         body: {
             type: "object",
@@ -87,34 +87,29 @@ export const change: RouteOptions<
             return reply.code(400).send({ error: "No valid fields" });
         }
 
-        if (validUpdates.tag && typeof validUpdates.tag === "string") {
+        /*if (validUpdates.tag && typeof validUpdates.tag === "string") {
             try {
                 validUpdates.tag = await resolveTag(request, validUpdates.tag);
             } catch (err) {
                 return reply.code(400).send({ error: (err as Error).message });
             }
-        }
+        }*/
 
         const updated = await request.server.repository.users.updateOne(
             { _id: userId },
             { $set: validUpdates }
         );
 
-        return reply.code(200).send(
-            normalize(
-                {
-                    ...updated,
-                    connections: Object.fromEntries(
-                        Object.entries<PossibleConnectionData>(
-                            updated!.connections as unknown as Record<
-                                keyof AuthInfo,
-                                PossibleConnectionData
-                            >
-                        ).filter(([_, value]) => value)
-                    )
-                },
-                ["_id", "tag"]
+        return reply.code(200).send({
+            ...updated,
+            connections: Object.fromEntries(
+                Object.entries<PossibleConnectionData>(
+                    updated!.connections as unknown as Record<
+                        keyof AuthInfo,
+                        PossibleConnectionData
+                    >
+                ).filter(([_, value]) => value)
             )
-        );
+        });
     }
 };

@@ -1,6 +1,6 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import type { AuthInfo } from "@models";
+import type { AuthInfo } from "@modules/users";
 import type { PossibleConnectionData } from "../types";
 import { EntityNotFoundError } from "@core/errors/api";
 import { normalize } from "@utils";
@@ -43,7 +43,7 @@ export const getByUsername: RouteOptions<
         }
 
         return response.code(200).send({
-            ...normalize(user, ["_id", "tag"]),
+            ...user,
             email: undefined,
             connections: Object.fromEntries(
                 Object.entries<PossibleConnectionData>(

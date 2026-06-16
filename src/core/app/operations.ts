@@ -11,7 +11,7 @@ declare module "fastify" {
 }
 
 export const operations = fp(
-    async function routes(app: FastifyInstance) {
+    async function operations(app: FastifyInstance) {
         const operations = new Map() as OperationsMap;
 
         [pixel, ping].map(({ payload, ...operation }: OperationOptions) =>

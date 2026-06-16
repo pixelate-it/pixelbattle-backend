@@ -1,5 +1,5 @@
 import fp from "fastify-plugin";
-import type { UserRole } from "@models";
+import type { UserRole } from "@modules/users";
 import { NotEnoughPrivilegesError } from "@core/errors/api";
 
 interface UserRoleOptions {

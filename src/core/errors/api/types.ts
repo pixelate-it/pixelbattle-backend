@@ -1,6 +1,6 @@
 export interface ApiErrorResponse<T = Record<string, unknown>> {
-    error: true;
+    statusCode: number;
+    code: string;
     message: string;
-    reason: string;
-    data?: T;
+    details?: T;
 }

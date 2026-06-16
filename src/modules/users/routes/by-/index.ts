@@ -12,7 +12,7 @@ export function byRoutes(app: FastifyInstance, _: unknown, done: () => void) {
         app.route(getByUsername);
     });
 
-    app.route(getByTag);
+    //app.route(getByTag);
 
     done();
 }

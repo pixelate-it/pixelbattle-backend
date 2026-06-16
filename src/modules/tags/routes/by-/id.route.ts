@@ -1,8 +1,6 @@
-import { Long } from "mongodb";
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
-import { normalize } from "@utils";
 
 export const getById: RouteOptions<
     Server,
@@ -40,6 +38,6 @@ export const getById: RouteOptions<
             throw new EntityNotFoundError("tag");
         }
 
-        return response.code(200).send(normalize(tag));
+        return response.code(200).send(tag);
     }
 };

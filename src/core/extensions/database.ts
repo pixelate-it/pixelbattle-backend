@@ -55,6 +55,11 @@ export const database = fp(
         app.decorate("database", collections);
 
         await Promise.all([
+            collections.bans.createIndexes([
+                { key: { player: 1 } },
+                { key: { createdAt: -1 } }
+            ]),
+
             collections.sessions.createIndexes([
                 { key: { token: 1 }, unique: true },
                 { key: { userId: 1 } },

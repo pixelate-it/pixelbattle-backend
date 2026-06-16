@@ -61,16 +61,16 @@ export const getByTag: RouteOptions<
                 tag: data._id
             });
 
-            list = await request.server.repository.users
-                .findAll(
+            list = await request.server.database.users
+                .find(
                     {
                         tag: data._id
                     },
-                    { _id: 1 }
+                    { projection: { _id: 1 } }
                 )
                 .skip((page - 1) * limit)
                 .limit(limit)
-                .lean();
+                .toArray();
         }
 
         return response.code(200).send({

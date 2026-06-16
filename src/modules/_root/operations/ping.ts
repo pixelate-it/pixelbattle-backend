@@ -1,39 +1,31 @@
-import { create, toBinary } from "@bufbuild/protobuf";
-import { EnvelopeSchema } from "@proto";
+import { Envelope } from "@proto";
 import type { OperationOptions } from "@core/app";
 
 export const ping: OperationOptions = {
     payload: "ping",
     async handler(data, socket, request) {
-        if (data.payload.case !== "client") return;
-        const clientMessage = data.payload.value;
+        if (data.payload !== "client") return;
+        if (!data.client) return;
+        const clientMessage = data.client;
 
-        if (clientMessage.msg.case !== "ping") return;
-        const pingData = clientMessage.msg.value;
+        if (clientMessage.msg !== "ping") return;
+        if (!clientMessage.ping) return;
+        const pingData = clientMessage.ping;
 
-        const receiverReceiveTime = BigInt(Date.now());
+        const receiverReceiveTime = Date.now();
 
-        const message = toBinary(
-            EnvelopeSchema,
-            create(EnvelopeSchema, {
-                id: request.temporaryid.nextId,
-                timestamp: BigInt(Date.now()),
-                correlationId: data.id,
-                payload: {
-                    case: "server",
-                    value: {
-                        msg: {
-                            case: "pong",
-                            value: {
-                                senderSendTime: pingData.senderSendTime,
-                                receiverReceiveTime,
-                                receiverSendTime: BigInt(Date.now())
-                            }
-                        }
-                    }
+        const message = Envelope.encode({
+            id: request.temporaryid.nextId,
+            timestamp: Date.now(),
+            correlationId: data.id,
+            server: {
+                pong: {
+                    senderSendTime: pingData.senderSendTime,
+                    receiverReceiveTime,
+                    receiverSendTime: Date.now()
                 }
-            })
-        );
+            }
+        }).finish();
 
         socket.send(message);
     }

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
-import { getAll } from "./get-all.route";
+import { getAll } from "./get-image.route";
 import { getOne } from "./get-one.route";
-import { getTags } from "./get-tags.route";
+//import { getTags } from "./get-tags.route";
 
 export function canvasRoutes(
     app: FastifyInstance,
@@ -10,7 +10,7 @@ export function canvasRoutes(
 ) {
     app.route(getAll);
     app.route(getOne);
-    app.route(getTags);
+    //app.route(getTags);
 
     done();
 }

@@ -1,6 +1,8 @@
+import "./extends";
+
 import fastify from "fastify";
 import { konsole } from "@utils";
-import { operations, plugins, routes } from "@core/app";
+import { hooks, operations, plugins, routes } from "@core/app";
 import {
     database,
     repository,
@@ -29,6 +31,7 @@ const app = fastify({
         oauth2,
         websocket,
         operations,
+        hooks,
         routes
     ]) {
         konsole.write(`Loading "${decorator.name}" plugin...`);

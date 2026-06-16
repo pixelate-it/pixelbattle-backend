@@ -69,7 +69,7 @@ export const postBan: RouteOptions<
             }
         }
 
-        const ban = await request.server.repository.bans.insertOne({
+        const ban = await request.server.repository.bans.create({
             player: player._id,
             moderator: request.user!._id,
             reason,
@@ -83,8 +83,6 @@ export const postBan: RouteOptions<
             }
         );
 
-        return response
-            .code(201)
-            .send(normalize(ban, ["_id", "player", "moderator"]));
+        return response.code(200).send(ban);
     }
 };

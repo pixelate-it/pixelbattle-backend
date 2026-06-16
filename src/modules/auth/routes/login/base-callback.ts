@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { UserRole, type MongoUser, type UserAuthKey } from "@models";
+import { UserRole, type MongoUser, type UserAuthKey } from "@modules/users";
 import { AuthLoginError, NotVerifiedEmailError } from "@core/errors/api";
 import { generator, getIpAddress, logger, snowflake } from "@utils";
 import { accessTokenParameters, refreshTokenParameters } from "../../constants";
@@ -54,7 +54,7 @@ export abstract class BaseOAuthHandler<
         });
 
         const refreshToken = generator.generateToken();
-        const sid =snowflake.generate();
+        const sid = snowflake.generate();
 
         await this.server.repository.sessions.createWithLimit({
             _id: sid,
@@ -65,7 +65,7 @@ export abstract class BaseOAuthHandler<
         });
 
         const accessToken = this.server.jwt.sign(
-            { sub: _id.toString(), sid: sid.toString()  },
+            { sub: _id.toString(), sid: sid.toString() },
             { expiresIn: "15m" }
         );
 

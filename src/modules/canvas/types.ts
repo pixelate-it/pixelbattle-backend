@@ -1,4 +1,4 @@
-import type { MongoPixel } from "@models";
+import type { MongoPixel } from "./entity";
 
 export interface Point {
     x: number;

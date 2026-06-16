@@ -1,6 +1,4 @@
 import type { RouteOptions } from "fastify";
-import type { Long } from "mongodb";
-import { normalize } from "@utils";
 
 interface GameInformation {
     _id: bigint;
@@ -29,7 +27,7 @@ export const get: RouteOptions = {
             websocketServer
         } = request.server;
 
-        const info: GameInformation = {
+        const game: GameInformation = {
             _id,
             name,
             cooldown,
@@ -38,6 +36,6 @@ export const get: RouteOptions = {
             online: websocketServer.clients.size
         };
 
-        return response.code(200).send(normalize(info));
+        return response.code(200).send(game);
     }
 };

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { bindUser, authRequired, minUserRole } from "@core/hooks";
-import { UserRole } from "@models";
+import { UserRole } from "@modules/users";
 import { postBan } from "./post-ban.route";
 import { deleteBan } from "./delete-ban.route";
 
