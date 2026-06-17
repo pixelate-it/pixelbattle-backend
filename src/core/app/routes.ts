@@ -1,13 +1,13 @@
 import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
-import { rootRoutes } from "@modules/_root";
+import { rootRoutes } from "@modules/root";
 import { canvasRoutes } from "@modules/canvas";
 import { gameRoutes } from "@modules/game";
-import { banRoutes } from "@modules/bans";
 import { authRoutes } from "@modules/auth";
-import { userRoutes } from "@modules/users";
+import { banRoutes } from "@modules/bans";
 import { moderatorsRoutes } from "@modules/moderators";
 //import { tagRoutes } from "@modules/tags";
+import { userRoutes } from "@modules/users";
 
 export const routes = fp(
     async function routes(app: FastifyInstance) {
@@ -24,14 +24,12 @@ export const routes = fp(
         name: "routes",
         dependencies: [
             "plugins",
-            "database",
             "repository",
             "canvas",
             "game",
             "errorhandler",
             "oauth2",
             "websocket",
-            "operations",
             "hooks"
         ]
     }

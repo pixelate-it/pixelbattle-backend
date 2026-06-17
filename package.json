@@ -10,7 +10,6 @@
     "scripts": {
         "api:prod": "bun run src/core/index.ts",
         "api:dev": "bun --watch run src/core/index.ts",
-        "util:id": "bun run scripts/id.js",
         "proto:generate": "pbjs -t static-module -w es6 -p proto -o src/proto/proto.js proto/canvas/v1/*.proto proto/common/v1/*.proto && pbts -o src/proto/proto.d.ts src/proto/proto.js"
     },
     "devDependencies": {
@@ -27,6 +26,7 @@
         "@fastify/cookie": "^11.0.2",
         "@fastify/cors": "^11.2.0",
         "@fastify/formbody": "^8.0.2",
+        "@fastify/helmet": "^13.0.2",
         "@fastify/jwt": "^10.1.0",
         "@fastify/mongodb": "^10.0.0",
         "@fastify/oauth2": "^8.2.0",

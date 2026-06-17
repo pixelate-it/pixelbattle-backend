@@ -9,6 +9,8 @@ export const websocket = fp(
                 maxPayload: 1024
             }
         });
+
+        app.get("/socket", { websocket: true }, (socket, request) => {});
     },
     { name: "websocket", dependencies: [] }
 );

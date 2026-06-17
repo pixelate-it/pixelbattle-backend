@@ -27,5 +27,5 @@ export const game = fp(
 
         app.decorate("game", game);
     },
-    { name: "game", dependencies: ["database", "repository"] }
+    { name: "game", dependencies: ["repository"] }
 );

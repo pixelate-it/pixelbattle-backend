@@ -27,6 +27,6 @@ export const canvas = fp(
     },
     {
         name: "canvas",
-        dependencies: ["database", "repository", "game"]
+        dependencies: ["repository", "game"]
     }
 );

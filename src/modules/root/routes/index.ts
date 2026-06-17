@@ -6,7 +6,7 @@ import { socket } from "./socket.route";
 export function rootRoutes(app: FastifyInstance, _: unknown, done: () => void) {
     app.route(root);
     app.route(favicon);
-    app.route(socket);
+    //app.route(socket);
 
     done();
 }

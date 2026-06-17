@@ -1,10 +1,12 @@
 import fp from "fastify-plugin";
+import fastifyMongodb from "@fastify/mongodb";
 import { CanvasRepository } from "@modules/canvas";
 import { GameRepository } from "@modules/game";
 import { UserRepository } from "@modules/users";
 import { TagRepository } from "@modules/tags";
 import { BanRepository } from "@modules/bans";
 import { SessionRepository } from "@modules/auth";
+import { config } from "@core/config";
 
 declare module "fastify" {
     interface FastifyInstance {
@@ -21,13 +23,29 @@ declare module "fastify" {
 
 export const repository = fp(
     async function repository(app) {
+        await app.register(fastifyMongodb, {
+            url: config.database,
+            retryWrites: true,
+            readPreference: "primaryPreferred",
+            compressors: ["zstd"],
+            zlibCompressionLevel: 3,
+            writeConcern: { w: "majority" },
+
+            useBigInt64: true
+        });
+
+        const db = app.mongo.db;
+        if (!db) {
+            throw new Error("Can't connect to the database");
+        }
+
         const [canvas, games, users, tags, bans, sessions] = await Promise.all([
-            CanvasRepository.init(app.database.collection("pixels")),
-            GameRepository.init(app.database.collection("games")),
-            UserRepository.init(app.database.collection("users")),
-            TagRepository.init(app.database.collection("tags")),
-            BanRepository.init(app.database.collection("bans")),
-            SessionRepository.init(app.database.collection("sessions"))
+            CanvasRepository.init(db.collection("pixels")),
+            GameRepository.init(db.collection("games")),
+            UserRepository.init(db.collection("users")),
+            TagRepository.init(db.collection("tags")),
+            BanRepository.init(db.collection("bans")),
+            SessionRepository.init(db.collection("sessions"))
         ]);
 
         app.decorate("repository", {
@@ -39,5 +57,5 @@ export const repository = fp(
             sessions
         });
     },
-    { name: "repository", dependencies: ["database"] }
+    { name: "repository" }
 );

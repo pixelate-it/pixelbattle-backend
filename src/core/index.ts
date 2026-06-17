@@ -2,16 +2,17 @@ import "./extends";
 
 import fastify from "fastify";
 import { konsole } from "@utils";
-import { hooks, operations, plugins, routes } from "@core/app";
 import {
-    database,
-    repository,
-    game,
     canvas,
     errorHandler,
+    game,
+    hooks,
     oauth2,
+    plugins,
+    repository,
+    routes,
     websocket
-} from "@core/extensions";
+} from "@core/app";
 
 import "./hello";
 
@@ -23,14 +24,12 @@ const app = fastify({
 (async () => {
     for (const decorator of [
         plugins,
-        database,
         repository,
         game,
         canvas,
         errorHandler,
         oauth2,
         websocket,
-        operations,
         hooks,
         routes
     ]) {

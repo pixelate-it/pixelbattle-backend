@@ -2,23 +2,34 @@ import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
 
 function normalize(payload: any): any {
-    if (payload === null || payload === undefined) {
+    if (payload === null || typeof payload !== "object") {
         return payload;
     }
 
     if (Array.isArray(payload)) {
-        return payload.map((item) => {
-            if (item && typeof item === "object" && "_id" in item) {
-                const { _id, ...rest } = item;
-                return { id: _id, ...rest };
-            }
-            return item;
-        });
+        for (let i = 0; i < payload.length; i++) {
+            payload[i] = normalize(payload[i]);
+        }
+
+        return payload;
     }
 
-    if (typeof payload === "object" && "_id" in payload) {
-        const { _id, ...rest } = payload;
-        return { id: _id, ...rest };
+    if (payload instanceof Date) {
+        return payload.getTime();
+    }
+
+    if ("_id" in payload) {
+        const target: any = { id: payload._id };
+
+        delete payload._id;
+
+        payload = Object.assign(target, payload);
+    }
+
+    for (const key in payload) {
+        if (Object.prototype.hasOwnProperty.call(payload, key)) {
+            payload[key] = normalize(payload[key]);
+        }
     }
 
     return payload;

@@ -17,7 +17,7 @@ export const getByUsername: RouteOptions<
             type: "object",
             required: ["username"],
             properties: {
-                id: {
+                username: {
                     type: "string",
                     minLength: 3,
                     maxLength: 20,

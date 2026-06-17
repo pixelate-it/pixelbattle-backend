@@ -7,27 +7,33 @@ declare module "fastify" {
     }
 }
 
-export const bindUser = fp(async function bindUser(app) {
-    app.decorateRequest("user", null);
+export const bindUser = fp(
+    async function bindUser(app) {
+        app.decorateRequest("user", null);
 
-    app.addHook("preHandler", async (request) => {
-        const { access_token } = request.cookies;
+        app.addHook("preHandler", async (request) => {
+            const { access_token } = request.cookies;
 
-        if (!access_token) return;
+            if (!access_token) return;
 
-        try {
-            const payload = await request.jwtVerify<{
-                sub: string;
-            }>();
-            const id = BigInt(payload.sub);
+            try {
+                const payload = await request.server.jwt.verify<{
+                    sub: string;
+                }>(access_token);
+                const id = BigInt(payload.sub);
 
-            const user = await request.server.repository.users.findById(id);
+                const user = await request.server.repository.users.findById(id);
 
-            if (!user) return;
+                if (!user) return;
 
-            request.user = user;
-        } catch (e) {
-            return;
-        }
-    });
-});
+                request.user = user;
+            } catch (e) {
+                return;
+            }
+        });
+    },
+    {
+        name: "bindUser",
+        dependencies: ["plugins", "repository"]
+    }
+);

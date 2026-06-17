@@ -1,37 +1,42 @@
 import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
 import { join } from "path";
+import fastifyHelmet from "@fastify/helmet";
+import fastifyCookie from "@fastify/cookie";
 import fastifyCors from "@fastify/cors";
-import fastifyFormbody from "@fastify/formbody";
 import fastifyJwt from "@fastify/jwt";
 import fastifyRateLimit from "@fastify/rate-limit";
-import fastifyCookie from "@fastify/cookie";
 import { getIpAddress } from "@utils";
 import { RateLimitError } from "@core/errors/api";
 import { config } from "@core/config";
 
 export const plugins = fp(
     async function plugins(app: FastifyInstance) {
+        const [privateKey, publicKey] = await Promise.all([
+            Bun.file(join(process.cwd(), config.jwt.privateKey)).text(),
+            Bun.file(join(process.cwd(), config.jwt.publicKey)).text()
+        ]);
+
+        await app.register(fastifyHelmet, {
+            contentSecurityPolicy: false,
+            crossOriginResourcePolicy: { policy: "cross-origin" }
+        });
+
         await app.register(fastifyCors, {
             origin: config.frontend.origin,
             credentials: true,
             methods: ["GET", "PUT", "POST", "PATCH", "OPTIONS"],
             allowedHeaders: ["Content-Type", "Authorization"],
             preflightContinue: false,
-            hideOptionsRoute: true,
-            hook: "preValidation"
+            hideOptionsRoute: true
         });
 
-        await app.register(fastifyFormbody);
+        await app.register(fastifyCookie);
 
         await app.register(fastifyJwt, {
             secret: {
-                private: await Bun.file(
-                    join(process.cwd(), config.jwt.privateKey)
-                ).text(),
-                public: await Bun.file(
-                    join(process.cwd(), config.jwt.publicKey)
-                ).text()
+                private: privateKey,
+                public: publicKey
             },
             decoratorName: "token",
             sign: {
@@ -47,12 +52,10 @@ export const plugins = fp(
             keyGenerator: (request) => getIpAddress(request),
             hook: "preParsing",
             global: true,
-            errorResponseBuilder(_req, context) {
+            errorResponseBuilder(req, context) {
                 return new RateLimitError(context.after);
             }
         });
-
-        await app.register(fastifyCookie);
     },
     { name: "plugins", dependencies: [] }
 );
