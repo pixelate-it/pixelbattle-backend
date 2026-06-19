@@ -9,7 +9,7 @@
         let
             system = "x86_64-linux";
             pkgs = import nixpkgs {
-                system = system;
+                inherit system;
             };
             bun = pkgs.bun.overrideAttrs(oldAttrs: rec {
                 version = "1.3.14";

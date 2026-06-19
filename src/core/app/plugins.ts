@@ -10,11 +10,22 @@ import { getIpAddress } from "@utils";
 import { RateLimitError } from "@core/errors/api";
 import { config } from "@core/config";
 
+declare module "@fastify/jwt" {
+    interface FastifyJWT {
+        payload: {
+            sub: string;
+            sid: string;
+        };
+    }
+}
+
 export const plugins = fp(
     async function plugins(app: FastifyInstance) {
         const [privateKey, publicKey] = await Promise.all([
-            Bun.file(join(process.cwd(), config.jwt.privateKey)).text(),
-            Bun.file(join(process.cwd(), config.jwt.publicKey)).text()
+            Bun.file(
+                join(process.cwd(), config.security.jwt.privateKey)
+            ).text(),
+            Bun.file(join(process.cwd(), config.security.jwt.publicKey)).text()
         ]);
 
         await app.register(fastifyHelmet, {
@@ -25,8 +36,8 @@ export const plugins = fp(
         await app.register(fastifyCors, {
             origin: config.frontend.origin,
             credentials: true,
-            methods: ["GET", "PUT", "POST", "PATCH", "OPTIONS"],
-            allowedHeaders: ["Content-Type", "Authorization"],
+            methods: ["GET", "PUT", "POST", "PATCH", "DELETE", "OPTIONS"],
+            allowedHeaders: ["Content-Type"],
             preflightContinue: false,
             hideOptionsRoute: true
         });
@@ -38,9 +49,9 @@ export const plugins = fp(
                 private: privateKey,
                 public: publicKey
             },
-            decoratorName: "token",
+            decoratorName: "auth",
             sign: {
-                algorithm: config.jwt.algorithm
+                algorithm: config.security.jwt.algorithm
             },
             cookie: {
                 cookieName: "access_token",

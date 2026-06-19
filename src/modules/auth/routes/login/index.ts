@@ -5,17 +5,11 @@ import { googleCallback } from "./google-callback.route";
 import { twitchCallback } from "./twitch-callback.route";
 import { config } from "@core/config";
 
-export function loginRoutes(
-    app: FastifyInstance,
-    _: unknown,
-    done: () => void
-) {
-    if (config.discord.bot.id) app.route(discordCallback);
-    if (config.github.id) app.route(githubCallback);
-    if (config.google.id) app.route(googleCallback);
-    if (config.twitch.id) app.route(twitchCallback);
-
-    done();
+export async function loginRoutes(app: FastifyInstance) {
+    if (config.oauth2.discord.bot.id) app.route(discordCallback);
+    if (config.oauth2.github.id) app.route(githubCallback);
+    if (config.oauth2.google.id) app.route(googleCallback);
+    if (config.oauth2.twitch.id) app.route(twitchCallback);
 }
 
 export { discordCallback, githubCallback, googleCallback, twitchCallback };

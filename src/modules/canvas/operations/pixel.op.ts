@@ -1,4 +1,4 @@
-import type { OperationOptions } from "@core/app";
+import type { WebSocketOperation } from "@core/app";
 import { EntityNotFoundError } from "@core/errors/api";
 import { UserNotFoundError, UserCooldownError } from "@core/errors/websocket";
 import { PixelOutOfBoundsError } from "@core/errors/websocket";
@@ -8,29 +8,24 @@ import { Cooldown, getIpAddress, logger, translate } from "@utils";
 
 const cooldown = new Cooldown<bigint>(60000);
 
-export const pixel: OperationOptions = {
+export const pixel: WebSocketOperation = {
     payload: "pixel",
-    async handler(data, socket, request) {
-        if (!request.sid) throw new UserNotFoundError();
-        if (!request.user) throw new UserNotFoundError();
+    async handler({ message, socket, request, tid }) {
+        if (!request.auth.sid || !request.user) throw new UserNotFoundError();
 
         const session = await request.server.repository.sessions.findById(
-            request.sid
+            BigInt(request.auth.sid)
         );
-
         if (!session)
             throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
 
         if (cooldown.has(request.user._id))
             throw new UserCooldownError(cooldown.get(request.user._id)!);
 
-        if (data.payload !== "client") return;
-        if (!data.client) return;
-        const clientMessage = data.client;
+        const { pixel } = message.client!;
+        if (!pixel) return;
 
-        if (clientMessage.msg !== "pixel") return;
-        if (!clientMessage.pixel) return;
-        const { id, color } = clientMessage.pixel;
+        const { id, color } = pixel;
 
         if (typeof id !== "number" || typeof color !== "number")
             return console.error("Invalid pixel data");
@@ -42,11 +37,10 @@ export const pixel: OperationOptions = {
                 request.server.canvas.width * request.server.canvas.height - 1
             );
 
-        const pixel = request.server.canvas.getPixel(id);
+        const px = request.server.canvas.getPixel(id);
+        if (!px) throw new EntityNotFoundError("pixel");
 
         cooldown.set(request.user._id, request.server.game.cooldown);
-
-        if (!pixel) throw new EntityNotFoundError("pixel");
 
         const tag =
             request.user.role !== UserRole.User ? null : request.user.tag;
@@ -70,15 +64,14 @@ export const pixel: OperationOptions = {
             ip: getIpAddress(request)
         });
 
+        const sp = { id, color };
+
         const authorMessage = Envelope.encode({
-            id: request.temporaryid.nextId,
+            id: tid.nextId,
             timestamp: Date.now(),
-            correlationId: data.id,
+            correlationId: message.id,
             server: {
-                pixel: {
-                    id,
-                    color
-                }
+                pixel: sp
             }
         }).finish();
 
@@ -86,19 +79,13 @@ export const pixel: OperationOptions = {
             id: 0,
             timestamp: Date.now(),
             server: {
-                pixel: {
-                    id,
-                    color
-                }
+                pixel: sp
             }
         }).finish();
 
         for (const client of request.server.websocketServer.clients) {
             if (client.readyState !== client.OPEN) continue;
-
-            if (client === socket) {
-                client.send(authorMessage);
-            } else client.send(broadcastMessage);
+            client.send(client === socket ? authorMessage : broadcastMessage);
         }
     }
 };

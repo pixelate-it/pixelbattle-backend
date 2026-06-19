@@ -12,5 +12,9 @@ export const minUserRole = fp<UserRoleOptions>(
             if (options.minRole > request.user!.role)
                 throw new NotEnoughPrivilegesError(options.minRole);
         });
+    },
+    {
+        name: "minUserRole",
+        dependencies: ["plugins", "repository", "bindUser", "authRequired"]
     }
 );

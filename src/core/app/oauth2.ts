@@ -20,15 +20,15 @@ declare module "fastify" {
 
 export const oauth2 = fp(
     async function OAuth2(app) {
-        if (config.discord.bot.id)
+        if (config.oauth2.discord.bot.id)
             app.register(fastifyOauth2, {
                 name: "discordOauth2",
                 scope: ["identify", "guilds.join", "email"],
                 credentials: {
                     auth: fastifyOauth2.DISCORD_CONFIGURATION,
                     client: {
-                        id: config.discord.bot.id,
-                        secret: config.discord.bot.secret
+                        id: config.oauth2.discord.bot.id,
+                        secret: config.oauth2.discord.bot.secret
                     }
                 },
                 /*cookie: {
@@ -42,14 +42,14 @@ export const oauth2 = fp(
                 ).href
             });
 
-        if (config.google.id)
+        if (config.oauth2.google.id)
             app.register(fastifyOauth2, {
                 name: "googleOauth2",
                 scope: ["profile", "email"],
                 credentials: {
                     client: {
-                        id: config.google.id,
-                        secret: config.google.secret
+                        id: config.oauth2.google.id,
+                        secret: config.oauth2.google.secret
                     },
                     auth: fastifyOauth2.GOOGLE_CONFIGURATION
                 },
@@ -63,14 +63,14 @@ export const oauth2 = fp(
                 ).href
             });
 
-        if (config.twitch.id)
+        if (config.oauth2.twitch.id)
             app.register(fastifyOauth2, {
                 name: "twitchOauth2",
                 scope: ["user:read:email"],
                 credentials: {
                     client: {
-                        id: config.twitch.id,
-                        secret: config.twitch.secret
+                        id: config.oauth2.twitch.id,
+                        secret: config.oauth2.twitch.secret
                     },
                     auth: fastifyOauth2.TWITCH_CONFIGURATION
                 },
@@ -83,19 +83,19 @@ export const oauth2 = fp(
                     config.backend
                 ).href,
                 tokenRequestParams: {
-                    client_id: config.twitch.id,
-                    client_secret: config.twitch.secret
+                    client_id: config.oauth2.twitch.id,
+                    client_secret: config.oauth2.twitch.secret
                 }
             });
 
-        if (config.github.id)
+        if (config.oauth2.github.id)
             app.register(fastifyOauth2, {
                 name: "githubOauth2",
                 scope: ["user:email"],
                 credentials: {
                     client: {
-                        id: config.github.id,
-                        secret: config.github.secret
+                        id: config.oauth2.github.id,
+                        secret: config.oauth2.github.secret
                     },
                     auth: fastifyOauth2.GITHUB_CONFIGURATION
                 },

@@ -1,5 +1,6 @@
 import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
+
 import { rootRoutes } from "@modules/root";
 import { canvasRoutes } from "@modules/canvas";
 import { gameRoutes } from "@modules/game";
@@ -11,14 +12,14 @@ import { userRoutes } from "@modules/users";
 
 export const routes = fp(
     async function routes(app: FastifyInstance) {
-        app.register(rootRoutes);
-        app.register(canvasRoutes, { prefix: "/pixels" });
-        app.register(gameRoutes, { prefix: "/game" });
-        app.register(authRoutes, { prefix: "/auth" });
-        app.register(banRoutes, { prefix: "/bans" });
-        app.register(moderatorsRoutes, { prefix: "/moderators" });
-        //app.register(tagRoutes, { prefix: "/tags" });
-        app.register(userRoutes, { prefix: "/users" });
+        await app.register(rootRoutes);
+        await app.register(canvasRoutes, { prefix: "/pixels" });
+        await app.register(gameRoutes, { prefix: "/game" });
+        await app.register(authRoutes, { prefix: "/auth" });
+        await app.register(banRoutes, { prefix: "/bans" });
+        await app.register(moderatorsRoutes, { prefix: "/moderators" });
+        //await app.register(tagRoutes, { prefix: "/tags" });
+        await app.register(userRoutes, { prefix: "/users" });
     },
     {
         name: "routes",

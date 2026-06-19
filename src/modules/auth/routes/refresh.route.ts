@@ -30,7 +30,7 @@ export const refreshToken: RouteOptions = {
         return response
             .cookie("access_token", accessToken, accessTokenParameters)
             .cookie("refresh_token", token, refreshTokenParameters)
-            .code(200)
+            .code(204)
             .send();
     }
 };

@@ -1,6 +1,8 @@
-import { v4 as uuidv4 } from "uuid";
+import { randomBytes } from "crypto";
+import { config } from "@core/config";
 
-export const generateToken = () => uuidv4().replace(/-/g, "");
+export const generateToken = () =>
+    randomBytes(config.security.tokenEntropyBytes).toString("hex");
 
 /*export const generateConnectionId = (length = 12) => {
     const chars =

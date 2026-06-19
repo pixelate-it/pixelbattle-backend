@@ -12,14 +12,10 @@ export const bindUser = fp(
         app.decorateRequest("user", null);
 
         app.addHook("preHandler", async (request) => {
-            const { access_token } = request.cookies;
-
-            if (!access_token) return;
-
             try {
-                const payload = await request.server.jwt.verify<{
+                const payload = await request.jwtVerify<{
                     sub: string;
-                }>(access_token);
+                }>();
                 const id = BigInt(payload.sub);
 
                 const user = await request.server.repository.users.findById(id);

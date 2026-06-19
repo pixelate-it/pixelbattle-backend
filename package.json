@@ -1,7 +1,6 @@
 {
     "name": "pixelbattle-backend",
     "author": "pixelate-it",
-    "license": "GPL-3.0-only",
     "module": "src/core/index.ts",
     "version": "5.0.0",
     "description": "Server side of https://pixelbattle.fun/",

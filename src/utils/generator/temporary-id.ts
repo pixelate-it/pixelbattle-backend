@@ -1,10 +1,8 @@
 export class TemporaryId {
-    private sequence = 0;
-
-    constructor() {}
+    private sequence = 1;
 
     get nextId() {
-        this.sequence = (this.sequence + 1) & 0xffff;
+        this.sequence = (this.sequence + 1) >>> 0;
         return this.sequence;
     }
 }

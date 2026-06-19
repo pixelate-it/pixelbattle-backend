@@ -1,12 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { root } from "./root.route";
 import { favicon } from "./favicon.route";
-import { socket } from "./socket.route";
 
-export function rootRoutes(app: FastifyInstance, _: unknown, done: () => void) {
-    app.route(root);
+export async function rootRoutes(app: FastifyInstance) {
     app.route(favicon);
-    //app.route(socket);
-
-    done();
+    app.route(root);
 }

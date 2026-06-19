@@ -4,8 +4,8 @@ import { UserRole } from "@modules/users";
 import { postBan } from "./post-ban.route";
 import { deleteBan } from "./delete-ban.route";
 
-export function banRoutes(app: FastifyInstance, _: unknown, done: () => void) {
-    app.register(async (app) => {
+export async function banRoutes(app: FastifyInstance) {
+    await app.register(async (app) => {
         await app.register(bindUser);
         await app.register(authRequired);
         await app.register(minUserRole, {
@@ -15,6 +15,4 @@ export function banRoutes(app: FastifyInstance, _: unknown, done: () => void) {
         app.route(postBan);
         app.route(deleteBan);
     });
-
-    done();
 }
