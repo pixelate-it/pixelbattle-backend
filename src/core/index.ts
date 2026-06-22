@@ -1,6 +1,7 @@
 import "./extends";
 
 import fastify from "fastify";
+import pino from "pino";
 import { konsole } from "@utils";
 import {
     canvas,
@@ -17,7 +18,22 @@ import {
 import "./hello";
 
 const app = fastify({
-    logger: process.env.NODE_ENV === "development",
+    logger:
+        process.env.NODE_ENV === "development"
+            ? { transport: { target: "pino-pretty" } }
+            : {
+                  level: process.env.LOG_LEVEL ?? "info",
+                  timestamp: pino.stdTimeFunctions.isoTime,
+                  serializers: {
+                      req(req) {
+                          return {
+                              method: req.method,
+                              url: req.url,
+                              ip: req.headers["cf-connecting-ip"] ?? req.ip
+                          };
+                      }
+                  }
+              },
     pluginTimeout: 120000
 });
 

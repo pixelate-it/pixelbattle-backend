@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { UserRole, type MongoUser, type UserAuthKey } from "@modules/users";
 import { AuthLoginError, NotVerifiedEmailError } from "@core/errors/api";
-import { generator, getIpAddress, logger, snowflake } from "@utils";
+import { generator, getIpAddress, snowflake } from "@utils";
 import { accessTokenParameters, refreshTokenParameters } from "../../constants";
 import { config } from "@core/config";
 
@@ -69,12 +69,15 @@ export abstract class BaseOAuthHandler<
             { expiresIn: "15m" }
         );
 
-        logger.loginComplete({
-            id: _id.toString(),
-            nickname: username,
-            method: this.providerName,
-            ip: getIpAddress(request)
-        });
+        this.server.log.info(
+            {
+                id: _id.toString(),
+                nickname: username,
+                method: this.providerName,
+                ip: getIpAddress(request)
+            },
+            "auth.login"
+        );
 
         if (helper.postLoginAction) {
             await helper.postLoginAction(token);

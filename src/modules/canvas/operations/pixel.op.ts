@@ -4,7 +4,7 @@ import { UserNotFoundError, UserCooldownError } from "@core/errors/websocket";
 import { PixelOutOfBoundsError } from "@core/errors/websocket";
 import { UserRole } from "@modules/users";
 import { Envelope } from "@proto";
-import { Cooldown, getIpAddress, logger, translate } from "@utils";
+import { Cooldown, getIpAddress, translate } from "@utils";
 
 const cooldown = new Cooldown<bigint>(60000);
 
@@ -54,15 +54,18 @@ export const pixel: WebSocketOperation = {
 
         const { x, y } = request.server.canvas.startPointXY(id);
 
-        logger.pixelPlace({
-            x,
-            y,
-            id: request.user._id.toString(),
-            nickname: request.user.username,
-            tag: tag?.toString() ?? "-",
-            color: translate.string(color),
-            ip: getIpAddress(request)
-        });
+        request.server.log.info(
+            {
+                x,
+                y,
+                id: request.user._id.toString(),
+                nickname: request.user.username,
+                tag: tag?.toString() ?? "-",
+                color: translate.string(color),
+                ip: getIpAddress(request)
+            },
+            "pixel.place"
+        );
 
         const sp = { id, color };
 
