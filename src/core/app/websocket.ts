@@ -3,7 +3,7 @@ import fastifyWebsocket from "@fastify/websocket";
 import { WebSocketError } from "@core/errors";
 import { bindUser } from "@core/hooks";
 import { Envelope } from "@proto";
-import { TemporaryId } from "@utils";
+import { pow, TemporaryId } from "@utils";
 import type { WebSocketOperation, WebSocketOperationsMap } from "./types";
 
 import { ping } from "@modules/root";
@@ -29,47 +29,75 @@ export const websocket = fp(
 
             app.get("/socket", { websocket: true }, (socket, request) => {
                 socket.binaryType = "arraybuffer";
-
                 const tid = new TemporaryId();
+                const challenge = pow.generate();
 
-                socket.on("message", (data: Uint8Array, isBinary) => {
+                socket.send(
+                    JSON.stringify({ challenge, difficulty: pow.DIFFICULTY })
+                );
+
+                let solved = false;
+
+                const timeout = setTimeout(() => {
+                    if (!solved) socket.close(1008);
+                }, pow.TIMEOUT);
+
+                socket.once("close", () => clearTimeout(timeout));
+
+                socket.once("message", (data: ArrayBuffer, isBinary) => {
                     try {
-                        if (!isBinary) return socket.close(1003);
-                        if (!isValidPacket(data.byteLength))
-                            return socket.close(1007);
+                        const text = new TextDecoder().decode(data);
+                        const { nonce } = JSON.parse(text);
 
-                        const message = Envelope.decode(data);
+                        if (!nonce || !pow.check(challenge, nonce)) {
+                            return socket.close(1008);
+                        }
 
-                        if (!message.timestamp) return socket.close(1003);
-                        if (message.payload !== "client")
-                            return socket.close(1003);
-
-                        const { op } = message.client;
-                        if (op === undefined) return socket.close(1003);
-                        if (!operations.has(op)) return socket.close(1003);
-
-                        operations.get(op)!({
-                            socket,
-                            request,
-                            message,
-                            tid
-                        }).catch((err) => {
-                            if (!(err instanceof WebSocketError))
-                                return console.error(err);
-                            if (socket.readyState !== socket.OPEN) return;
-
-                            const errorMessage = Envelope.encode({
-                                id: tid.nextId,
-                                timestamp: Date.now(),
-                                correlationId: message.id,
-                                error: buildError(err)
-                            }).finish();
-
-                            socket.send(errorMessage);
-                        });
+                        solved = true;
+                        clearTimeout(timeout);
                     } catch {
-                        socket.close(1007);
+                        return socket.close(1007);
                     }
+
+                    socket.on("message", (data: Uint8Array, isBinary) => {
+                        try {
+                            if (!isBinary) return socket.close(1003);
+                            if (!isValidPacket(data.byteLength))
+                                return socket.close(1007);
+
+                            const message = Envelope.decode(data);
+
+                            if (!message.timestamp) return socket.close(1003);
+                            if (message.payload !== "client")
+                                return socket.close(1003);
+
+                            const { op } = message.client;
+                            if (op === undefined) return socket.close(1003);
+                            if (!operations.has(op)) return socket.close(1003);
+
+                            operations.get(op)!({
+                                socket,
+                                request,
+                                message,
+                                tid
+                            }).catch((err) => {
+                                if (!(err instanceof WebSocketError))
+                                    return console.error(err);
+                                if (socket.readyState !== socket.OPEN) return;
+
+                                const errorMessage = Envelope.encode({
+                                    id: tid.nextId,
+                                    timestamp: Date.now(),
+                                    correlationId: message.id,
+                                    error: buildError(err)
+                                }).finish();
+
+                                socket.send(errorMessage);
+                            });
+                        } catch {
+                            socket.close(1007);
+                        }
+                    });
                 });
             });
         });
