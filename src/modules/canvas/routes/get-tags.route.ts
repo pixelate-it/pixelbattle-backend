@@ -39,9 +39,11 @@ export const getTags: RouteOptions = {
             .sort(([, a], [, b]) => b - a)
             .slice(0, 10);
 
-        const tagDocs = await request.server.repository.tags.findAll({
-            _id: { $in: top.map(([id]) => BigInt(id)) }
-        });
+        const tagDocs = await request.server.repository.tags.collection
+            .find({
+                _id: { $in: top.map(([id]) => BigInt(id)) }
+            })
+            .toArray();
         const tagMap = Object.fromEntries(
             tagDocs.map((t) => [t._id.toString(), t.name])
         );

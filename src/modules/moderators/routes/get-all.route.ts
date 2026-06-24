@@ -11,21 +11,18 @@ export const getAll: RouteOptions = {
         }
     },
     async handler(request, response) {
-        const moderators: Pick<MongoUser, "_id" | "username" | "role">[] =
-            await request.server.repository.users.findAll(
-                {
-                    role: {
-                        $gte: UserRole.Academy
-                    }
-                },
-                {
-                    projection: {
-                        _id: 1,
-                        username: 1,
-                        role: 1
-                    }
+        const moderators = await request.server.repository.users.collection
+            .find({
+                role: {
+                    $gte: UserRole.Academy
                 }
-            );
+            })
+            .project<Pick<MongoUser, "_id" | "username" | "role">>({
+                _id: 1,
+                username: 1,
+                role: 1
+            })
+            .toArray();
 
         return response.code(200).send(moderators);
     }

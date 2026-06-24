@@ -6,6 +6,7 @@ import {
     NotAllowedError,
     AlreadyBannedError
 } from "@core/errors/api";
+import { webhook } from "@utils";
 
 export const postBan: RouteOptions<
     Server,
@@ -81,6 +82,8 @@ export const postBan: RouteOptions<
                 $set: { banned: ban._id }
             }
         );
+
+        //webhook.moderation.ban();
 
         return response.code(200).send(ban);
     }

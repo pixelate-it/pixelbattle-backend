@@ -12,7 +12,7 @@ export class CanvasRepository extends BaseRepository<MongoPixel> {
     }
 
     async fetch() {
-        return this.findAll({}, { sort: { _id: 1 } });
+        return this.collection.find({}).sort({ _id: 1 }).toArray();
     }
 
     async bulkUpdate(updates: MongoPixel[]) {

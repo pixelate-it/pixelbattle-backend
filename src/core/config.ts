@@ -8,6 +8,9 @@ export const config = {
         id: import.meta.env.CLOUDFLARE_ACCOUNT_ID!,
         list_id: import.meta.env.CLOUDFLARE_LIST_ID!
     },
+    webhook: {
+        moderation: import.meta.env.DISCORD_MODERATION_WEBHOOK_URL!
+    },
     oauth2: {
         discord: {
             bot: {

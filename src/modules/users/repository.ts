@@ -20,4 +20,12 @@ export class UserRepository extends BaseRepository<MongoUser> {
     async findByUsername(username: string) {
         return this.findByField("username", username);
     }
+
+    async search(query: string) {
+        return this.collection
+            .find({ username: { $regex: `^${query}`, $options: "i" } })
+            .project({ _id: 1, username: 1, role: 1 })
+            .limit(10)
+            .toArray();
+    }
 }

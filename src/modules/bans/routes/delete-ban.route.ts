@@ -1,6 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError, NotAllowedError } from "@core/errors/api";
+import { webhook } from "@utils";
 
 export const deleteBan: RouteOptions<
     Server,
@@ -47,6 +48,8 @@ export const deleteBan: RouteOptions<
             { _id: player.banned },
             { $set: { revokedBy: request.user!._id, revokedAt: new Date() } }
         );
+
+        //webhook.moderation.unban();
 
         return response.code(204).send();
     }

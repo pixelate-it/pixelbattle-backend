@@ -116,11 +116,6 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
         return this.saveToCache(doc as T | null);
     }
 
-    async findAll(filter: Filter<T> = {}, options?: FindOptions): Promise<T[]> {
-        const docs = await this.collection.find(filter, options).toArray();
-        return docs as T[];
-    }
-
     async countDocuments(filter: Filter<T> = {}): Promise<number> {
         return this.collection.countDocuments(filter);
     }
