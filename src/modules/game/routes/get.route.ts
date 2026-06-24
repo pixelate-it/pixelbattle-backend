@@ -1,10 +1,7 @@
 import type { RouteOptions } from "fastify";
+import type { MongoGame } from "../entity";
 
-interface GameInformation {
-    _id: bigint;
-    name: string;
-    cooldown: number;
-    ended: boolean;
+interface GameRoute extends Omit<MongoGame, "width" | "height"> {
     canvas: {
         width: number;
         height: number;
@@ -18,16 +15,16 @@ export const get: RouteOptions = {
     config: {
         rateLimit: {
             max: 3,
-            timeWindow: 1000
+            timeWindow: "1s"
         }
     },
-    handler: (request, response) => {
+    handler(request, response) {
         const {
             game: { _id, name, cooldown, ended, ...canvas },
             websocketServer
         } = request.server;
 
-        const game: GameInformation = {
+        const game: GameRoute = {
             _id,
             name,
             cooldown,

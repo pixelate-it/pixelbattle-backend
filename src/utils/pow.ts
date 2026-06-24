@@ -1,4 +1,4 @@
-export const DIFFICULTY = 4;
+export const DIFFICULTY = 3;
 export const TIMEOUT = 10_000;
 
 export function check(challenge: string, nonce: string): boolean {

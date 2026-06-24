@@ -1,4 +1,4 @@
-import type { WebSocketOperation } from "@core/app";
+import { clients, type WebSocketOperation } from "@core/app";
 import { EntityNotFoundError } from "@core/errors/api";
 import { UserNotFoundError, UserCooldownError } from "@core/errors/websocket";
 import { PixelOutOfBoundsError } from "@core/errors/websocket";
@@ -40,10 +40,11 @@ export const pixel: WebSocketOperation = {
         const px = request.server.canvas.getPixel(id);
         if (!px) throw new EntityNotFoundError("pixel");
 
-        cooldown.set(request.user._id, request.server.game.cooldown);
+        if (request.user.role < UserRole.Academy)
+            cooldown.set(request.user._id, request.server.game.cooldown);
 
         const tag =
-            request.user.role !== UserRole.User ? null : request.user.tag;
+            request.user.role >= UserRole.Academy ? null : request.user.tag;
 
         request.server.canvas.setPixel({
             _id: id,
@@ -86,7 +87,7 @@ export const pixel: WebSocketOperation = {
             }
         }).finish();
 
-        for (const client of request.server.websocketServer.clients) {
+        for (const client of clients) {
             if (client.readyState !== client.OPEN) continue;
             client.send(client === socket ? authorMessage : broadcastMessage);
         }

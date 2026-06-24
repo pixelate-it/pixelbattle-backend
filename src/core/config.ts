@@ -46,6 +46,10 @@ export const config = {
             publicKey: import.meta.env.JWT_PUBLIC_KEY!,
             algorithm: import.meta.env.JWT_ALGORITHM as Algorithm
         },
+        websocket: {
+            maxPastDrift: Number(import.meta.env.WEBSOCKET_MAX_PAST_DRIFT!),
+            maxFutureDrift: Number(import.meta.env.WEBSOCKET_MAX_FUTURE_DRIFT!)
+        },
         tokenEntropyBytes: 32
     },
     expiresIn: 30000,

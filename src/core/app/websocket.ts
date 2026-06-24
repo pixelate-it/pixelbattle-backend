@@ -1,5 +1,5 @@
 import fp from "fastify-plugin";
-import fastifyWebsocket from "@fastify/websocket";
+import fastifyWebsocket, { type WebSocket } from "@fastify/websocket";
 import { WebSocketError } from "@core/errors";
 import { bindUser } from "@core/hooks";
 import { Envelope } from "@proto";
@@ -8,6 +8,7 @@ import type { WebSocketOperation, WebSocketOperationsMap } from "./types";
 
 import { ping } from "@modules/root";
 import { pixel } from "@modules/canvas";
+import { config } from "@core/config";
 
 const isValidPacket = (length: number) => length >= 8 && length <= 256;
 const list: WebSocketOperation[] = [ping, pixel];
@@ -42,7 +43,10 @@ export const websocket = fp(
                     if (!solved) socket.close(1008);
                 }, pow.TIMEOUT);
 
-                socket.once("close", () => clearTimeout(timeout));
+                socket.once("close", () => {
+                    clients.delete(socket);
+                    clearTimeout(timeout);
+                });
 
                 socket.once("message", (data: ArrayBuffer, isBinary) => {
                     try {
@@ -68,6 +72,22 @@ export const websocket = fp(
                             const message = Envelope.decode(data);
 
                             if (!message.timestamp) return socket.close(1003);
+
+                            const clientTimestamp = Number(message.timestamp);
+                            const serverTimestamp = Date.now();
+
+                            if (
+                                clientTimestamp <
+                                    serverTimestamp -
+                                        config.security.websocket
+                                            .maxPastDrift ||
+                                clientTimestamp >
+                                    serverTimestamp +
+                                        config.security.websocket.maxFutureDrift
+                            ) {
+                                return socket.close(1003);
+                            }
+
                             if (message.payload !== "client")
                                 return socket.close(1003);
 
@@ -98,12 +118,16 @@ export const websocket = fp(
                             socket.close(1007);
                         }
                     });
+
+                    clients.add(socket);
                 });
             });
         });
     },
     { name: "websocket", dependencies: [] }
 );
+
+export const clients = new Set<WebSocket>();
 
 function buildError(err: WebSocketError) {
     const payload: any = { code: err.statusCode };
