@@ -44,11 +44,13 @@ export const websocket = fp(
                 }, pow.TIMEOUT);
 
                 socket.once("close", () => {
-                    clients.delete(socket);
+                    clients.all.delete(socket);
+                    if (request.user) clients.auth.delete(request.user._id);
+
                     clearTimeout(timeout);
                 });
 
-                socket.once("message", (data: ArrayBuffer, isBinary) => {
+                socket.once("message", (data: ArrayBuffer) => {
                     try {
                         const text = new TextDecoder().decode(data);
                         const { nonce } = JSON.parse(text);
@@ -119,7 +121,14 @@ export const websocket = fp(
                         }
                     });
 
-                    clients.add(socket);
+                    clients.all.add(socket);
+                    if (request.user) {
+                        const existing = clients.auth.get(request.user._id);
+                        if (existing && existing.readyState === existing.OPEN) {
+                            existing.close(1000);
+                        }
+                        clients.auth.set(request.user._id, socket);
+                    }
                 });
             });
         });
@@ -127,7 +136,10 @@ export const websocket = fp(
     { name: "websocket", dependencies: [] }
 );
 
-export const clients = new Set<WebSocket>();
+export const clients = {
+    all: new Set<WebSocket>(),
+    auth: new Map<bigint, WebSocket>()
+};
 
 function buildError(err: WebSocketError) {
     const payload: any = { code: err.statusCode };

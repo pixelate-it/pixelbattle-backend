@@ -19,6 +19,8 @@ export const pixel: WebSocketOperation = {
         if (!session)
             throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
 
+        if (request.user.banned) return;
+
         if (cooldown.has(request.user._id))
             throw new UserCooldownError(cooldown.get(request.user._id)!);
 
@@ -87,7 +89,7 @@ export const pixel: WebSocketOperation = {
             }
         }).finish();
 
-        for (const client of clients) {
+        for (const client of clients.all) {
             if (client.readyState !== client.OPEN) continue;
             client.send(client === socket ? authorMessage : broadcastMessage);
         }
