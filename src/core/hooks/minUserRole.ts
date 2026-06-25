@@ -1,10 +1,6 @@
 import fp from "fastify-plugin";
-import type { UserRole } from "@modules/users";
 import { NotEnoughPrivilegesError } from "@core/errors/api";
-
-interface UserRoleOptions {
-    minRole: UserRole;
-}
+import type { UserRoleOptions } from "./types";
 
 export const minUserRole = fp<UserRoleOptions>(
     async function minUserRole(app, options) {

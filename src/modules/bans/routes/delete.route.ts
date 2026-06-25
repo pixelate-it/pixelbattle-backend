@@ -5,7 +5,7 @@ import { EntityNotFoundError, NotAllowedError } from "@core/errors/api";
 import { Envelope } from "@proto";
 import { webhook } from "@utils";
 
-export const deleteBan: RouteOptions<
+export const remove: RouteOptions<
     Server,
     IncomingMessage,
     ServerResponse,

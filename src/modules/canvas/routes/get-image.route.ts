@@ -1,4 +1,3 @@
-import sharp from "sharp";
 import type { RouteOptions } from "fastify";
 
 export const getAll: RouteOptions = {
@@ -11,25 +10,12 @@ export const getAll: RouteOptions = {
         }
     },
     async handler(request, response) {
-        const canvas = await sharp(request.server.canvas.colors, {
-            raw: {
-                width: request.server.canvas.width,
-                height: request.server.canvas.height,
-                channels: 3
-            }
-        })
-            .withExif({
-                IFD0: {
-                    Copyright: "Pixelate It!",
-                    Software:
-                        "https://github.com/pixelate-it/pixelbattle-backend"
-                }
-            })
-            .toFormat("png", { compressionLevel: 9, adaptiveFiltering: false })
-            .toBuffer();
+        const canvas = request.server.canvas.cachedImage;
+        if (!canvas) return response.code(503).send();
 
         return response
             .header("Content-Type", "image/png")
+            .header("Cache-Control", "public, max-age=1")
             .code(200)
             .send(canvas);
     }

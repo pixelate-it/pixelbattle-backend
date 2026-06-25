@@ -1,15 +1,19 @@
+import sharp, { type Channels } from "sharp";
 import type { PixelUpdate, Point } from "./types";
 import type { CanvasRepository } from "./repository";
 import type { MongoPixel } from "./entity";
 import { translate } from "@utils";
+import { config } from "@core/config";
 
 export class CanvasService {
     private changes: Set<number> = new Set();
     public pixels: Map<number, Omit<MongoPixel, "color">>;
     public colors: Uint8ClampedArray;
     public syncInterval?: Timer;
+    public buildInterval?: Timer;
+    public cachedImage: Buffer | null = null;
 
-    constructor(
+    private constructor(
         private repository: CanvasRepository,
         public readonly width: number,
         public readonly height: number,
@@ -17,6 +21,23 @@ export class CanvasService {
     ) {
         this.colors = new Uint8ClampedArray(width * height * bitPP);
         this.pixels = new Map();
+    }
+
+    static async create(
+        repository: CanvasRepository,
+        width: number,
+        height: number,
+        bitPP = 3
+    ) {
+        const service = new CanvasService(repository, width, height, bitPP);
+        await service.init();
+
+        service.syncInterval = setInterval(
+            () => service.sync(),
+            config.syncTime
+        );
+
+        return service;
     }
 
     public async init() {
@@ -38,7 +59,29 @@ export class CanvasService {
             this.pixels.set(index, pixel);
         });
 
+        await this.buildImage();
+        this.buildInterval = setInterval(() => this.buildImage(), 1000);
+
         return this.pixels;
+    }
+
+    public async buildImage() {
+        this.cachedImage = await sharp(this.colors, {
+            raw: {
+                width: this.width,
+                height: this.height,
+                channels: this.bitPP as Channels
+            }
+        })
+            .withExif({
+                IFD0: {
+                    Copyright: "Pixelate It!",
+                    Software:
+                        "https://github.com/pixelate-it/pixelbattle-backend"
+                }
+            })
+            .toFormat("png", { compressionLevel: 9, adaptiveFiltering: false })
+            .toBuffer();
     }
 
     public async sync() {

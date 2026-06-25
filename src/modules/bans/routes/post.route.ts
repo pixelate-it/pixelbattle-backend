@@ -12,7 +12,7 @@ import { webhook } from "@utils";
 
 import Long from "long";
 
-export const postBan: RouteOptions<
+export const post: RouteOptions<
     Server,
     IncomingMessage,
     ServerResponse,

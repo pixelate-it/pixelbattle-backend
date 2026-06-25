@@ -1,0 +1,43 @@
+import type { RouteOptions } from "fastify";
+import type { IncomingMessage, Server, ServerResponse } from "http";
+import { UserRole } from "@modules/users";
+import {
+    EntityNotFoundError,
+    NotEnoughPrivilegesError
+} from "@core/errors/api";
+
+export const get: RouteOptions<
+    Server,
+    IncomingMessage,
+    ServerResponse,
+    { Params: { id: string } }
+> = {
+    method: "GET",
+    url: "/:id",
+    schema: {
+        params: {
+            type: "object",
+            properties: {
+                id: {
+                    type: "string",
+                    minLength: 16,
+                    maxLength: 20,
+                    pattern: "^[1-9][0-9]*$"
+                }
+            }
+        }
+    },
+    async handler(request, response) {
+        const { id } = request.params;
+
+        const ban = await request.server.repository.bans.findById(BigInt(id));
+        if (!ban) throw new EntityNotFoundError("ban");
+
+        const isSelf = request.user!._id === ban.player;
+        const isModerator = request.user!.role >= UserRole.Academy;
+        if (!isSelf && !isModerator)
+            throw new NotEnoughPrivilegesError(UserRole.Academy);
+
+        return response.code(200).send(ban);
+    }
+};

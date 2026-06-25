@@ -1,10 +1,18 @@
 import type { FastifyInstance } from "fastify";
 import { bindUser, authRequired, minUserRole } from "@core/hooks";
 import { UserRole } from "@modules/users";
-import { postBan } from "./post-ban.route";
-import { deleteBan } from "./delete-ban.route";
+import { get } from "./get.route";
+import { post } from "./post.route";
+import { remove } from "./delete.route";
 
 export async function banRoutes(app: FastifyInstance) {
+    await app.register(async (app) => {
+        await app.register(bindUser);
+        await app.register(authRequired);
+
+        app.route(get);
+    });
+
     await app.register(async (app) => {
         await app.register(bindUser);
         await app.register(authRequired);
@@ -12,7 +20,7 @@ export async function banRoutes(app: FastifyInstance) {
             minRole: UserRole.Moderator
         });
 
-        app.route(postBan);
-        app.route(deleteBan);
+        app.route(post);
+        app.route(remove);
     });
 }
