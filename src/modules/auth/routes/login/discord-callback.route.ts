@@ -24,7 +24,7 @@ export const discordCallback: RouteOptions<
             additionalProperties: false
         }
     },
-    config: { rateLimit: { max: 3, timeWindow: 10000 } },
+    config: { rateLimit: { max: 3, timeWindow: "10s" } },
     handler: new (class extends BaseOAuthHandler<DiscordUser> {
         providerName = "discord" as const;
         authHelper = DiscordAuthHelper;
@@ -40,7 +40,6 @@ export const discordCallback: RouteOptions<
         extractUserData = (userInfo: DiscordUser) => {
             return {
                 id: userInfo.id,
-                email: userInfo.email,
                 username: userInfo.username,
                 verified: userInfo.verified
             };

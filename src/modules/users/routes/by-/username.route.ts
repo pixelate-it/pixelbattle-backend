@@ -43,7 +43,6 @@ export const getByUsername: RouteOptions<
 
         return response.code(200).send({
             ...user,
-            email: undefined,
             connections: Object.fromEntries(
                 Object.entries<PossibleConnectionData>(
                     user.connections as unknown as Record<

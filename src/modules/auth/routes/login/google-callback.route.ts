@@ -25,7 +25,7 @@ export const googleCallback: RouteOptions<
             additionalProperties: false
         }
     },
-    config: { rateLimit: { max: 3, timeWindow: 10000 } },
+    config: { rateLimit: { max: 3, timeWindow: "10s" } },
     handler: new (class extends BaseOAuthHandler<GoogleUser> {
         providerName = "google" as const;
         authHelper = GoogleAuthHelper;
@@ -45,27 +45,10 @@ export const googleCallback: RouteOptions<
                 "user";
             return {
                 id: userInfo.id,
-                email: userInfo.email,
                 username: correctedName,
                 verified: userInfo.verified_email
             };
         };
-
-        protected getUpdateData(
-            existingUser: MongoUser | null,
-            data: {
-                id: string;
-                email: string;
-                username: string;
-                authToken: string;
-            }
-        ) {
-            const baseData = super.getUpdateData(existingUser, data);
-            return {
-                ...baseData,
-                username: data.username
-            };
-        }
 
         protected checkEmailVerification = (userInfo: GoogleUser): void => {
             if (!userInfo.email || !userInfo.verified_email) {

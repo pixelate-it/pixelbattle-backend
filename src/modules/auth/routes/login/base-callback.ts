@@ -44,12 +44,11 @@ export abstract class BaseOAuthHandler<
 
         const { id, email, username } = this.extractUserData(userInfo);
 
-        const user = await this.findUser(id, email);
+        const user = await this.findUser(id);
         const _id = user?._id ?? BigInt(snowflake.generate());
 
         await this.updateUser(_id, user, {
             id,
-            email: email!,
             username
         });
 
@@ -89,19 +88,18 @@ export abstract class BaseOAuthHandler<
             .redirect(config.frontend.href);
     };
 
-    private async findUser(id: string, email: string | undefined) {
+    private async findUser(id: string) {
         return this.server.repository.users.findOne({
-            $or: [{ [`connections.${this.providerName}.id`]: id }, { email }]
+            [`connections.${this.providerName}.id`]: id
         });
     }
 
     private async updateUser(
         _id: bigint,
         existingUser: MongoUser | null,
-        data: { id: string; email: string; username: string }
+        data: { id: string; username: string }
     ) {
         const updateData = {
-            email: existingUser?.email ?? data.email,
             username: existingUser?.username ?? data.username,
             tag: existingUser?.tag ?? null,
             badges: existingUser?.badges ?? 0,
@@ -121,30 +119,11 @@ export abstract class BaseOAuthHandler<
         );
     }
 
-    protected getUpdateData(
-        existingUser: MongoUser | null,
-        data: { id: string; email: string; username: string; authToken: string }
-    ) {
-        return {
-            token: data.authToken,
-            email: existingUser?.email ?? data.email,
-            username: existingUser?.username ?? data.username,
-            tag: existingUser?.tag ?? null,
-            badges: existingUser?.badges ?? 0,
-            points: existingUser?.karma ?? 0,
-            role: existingUser?.role ?? UserRole.User,
-            connections: {
-                ...this.getConnectionsUpdate(existingUser, data)
-            }
-        };
-    }
-
     protected getConnectionsUpdate(
         existingUser: MongoUser | null,
         data: { id: string; username: string }
     ) {
-        const connections =
-            existingUser?.connections || ({} as Record<UserAuthKey, any>);
+        const connections = existingUser?.connections ?? {};
 
         return {
             ...connections,

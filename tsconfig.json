@@ -35,6 +35,6 @@
             "@shared": ["./shared"]
         }
     },
-    "include": ["./src/types/**/*.d.ts", "./src/**/*.ts"],
+    "include": ["./src/types/**/*.d.ts", "./src/**/*.ts", "./scripts/*.ts"],
     "exclude": ["node_modules"]
 }
