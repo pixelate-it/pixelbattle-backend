@@ -1,25 +1,26 @@
 services:
-  app:
+  pixelbattle:
+    container_name: pixelbattle
+    hostname: pixelbattle
     build: .
+    restart: always
     ports:
-      - "4040:8080"
+      - "8080:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./ec-private.pem:/app/ec-private.pem
+      - ./ec-public.pem:/app/ec-public.pem
     env_file:
       - .env
     environment:
       - NODE_ENV=production
-      - DATABASE=mongodb://admin:admin@mongodb:27017/pixelbattle?authSource=admin
-    depends_on:
-      - mongodb
+      - WORKER_ID=1234
+      - DATABASE=mongodb://user:pass@host.docker.internal:27017/pixelbattle
 
-  mongodb:
-    image: mongo:8
-    ports:
-      - "27017:27017"
-    environment:
-      - MONGO_INITDB_ROOT_USERNAME=admin
-      - MONGO_INITDB_ROOT_PASSWORD=admin
-    volumes:
-      - mongodb_data:/data/db
+      - JWT_PRIVATE_KEY=./ec-private.pem
+      - JWT_PUBLIC_KEY=./ec-public.pem
+      - JWT_ALGORITHM=ES256
 
-volumes:
-  mongodb_data:
+      - WEBSOCKET_MAX_PAST_DRIFT=15000
+      - WEBSOCKET_MAX_FUTURE_DRIFT=3000
