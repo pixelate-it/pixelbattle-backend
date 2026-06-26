@@ -26,6 +26,8 @@ export const repository = fp(
         const client = new MongoClient(config.database, {
             retryWrites: true,
             readPreference: "primaryPreferred",
+            compressors: ["zstd"],
+            zlibCompressionLevel: 3,
             writeConcern: { w: "majority" },
 
             useBigInt64: true
