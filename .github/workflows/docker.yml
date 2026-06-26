@@ -1,0 +1,28 @@
+name: ghcr.io image building and pusing
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          network: host
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/pixelbattle-backend:latest
+            ghcr.io/${{ github.repository_owner }}/pixelbattle-backend:${{ github.ref_name }}
