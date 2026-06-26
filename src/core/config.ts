@@ -48,6 +48,10 @@ export const config = {
         },
         tokenEntropyBytes: 32
     },
+    recording: {
+        dir: import.meta.env.RECORDING_DIR ?? "./recordings",
+        name: import.meta.env.RECORDING_NAME ?? "Pixelate It!"
+    },
     expiresIn: 30000,
     syncTime: 15000,
 

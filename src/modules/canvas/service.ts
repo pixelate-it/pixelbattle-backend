@@ -1,21 +1,19 @@
 import sharp, { type Channels } from "sharp";
-import type { PixelUpdate, Point } from "./types";
-import type { CanvasRepository } from "./repository";
-import type { MongoPixel } from "./entity";
+import type { Pixel, PixelMeta, Point } from "./types";
 import { translate } from "@utils";
 import { config } from "@core/config";
+import type { RecordingService } from "./record";
 
 export class CanvasService {
     private changes: Set<number> = new Set();
-    private isSyncing = false;
-    public pixels: Map<number, Omit<MongoPixel, "color">>;
+    public pixels: Map<number, PixelMeta>;
     public colors: Uint8ClampedArray;
     public syncInterval?: Timer;
     public buildInterval?: Timer;
     public cachedImage: Buffer | null = null;
+    public recording?: RecordingService;
 
     private constructor(
-        private repository: CanvasRepository,
         public readonly width: number,
         public readonly height: number,
         public readonly bitPP = 3
@@ -24,60 +22,29 @@ export class CanvasService {
         this.pixels = new Map();
     }
 
-    static async create(
-        repository: CanvasRepository,
-        width: number,
-        height: number,
-        bitPP = 3
-    ) {
-        const service = new CanvasService(repository, width, height, bitPP);
+    static async create(width: number, height: number, bitPP = 3) {
+        const service = new CanvasService(width, height, bitPP);
         await service.init();
-
         service.syncInterval = setInterval(
             () => service.sync(),
             config.syncTime
         );
-
         return service;
     }
 
     public async init() {
-        let pixels = await this.repository.fetch();
+        const size = this.width * this.height;
 
-        if (!pixels.length) {
-            pixels = Array.from(
-                { length: this.width * this.height },
-                (_, index) => ({
-                    _id: index,
-                    author: null,
-                    tag: null,
-                    color: 0xffffff
-                })
-            );
-
-            await this.repository.collection.insertMany(pixels);
+        for (let i = 0; i < size; i++) {
+            const from = i * this.bitPP;
+            this.colors[from] = 255;
+            this.colors[from + 1] = 255;
+            this.colors[from + 2] = 255;
+            this.pixels.set(i, { id: i, author: null, tag: null });
         }
-
-        if (pixels.length !== this.width * this.height) {
-            throw new Error(
-                `Canvas size mismatch. Expected ${this.width * this.height} pixels, got ${this.pixels.size}`
-            );
-        }
-
-        pixels.forEach(({ color, ...pixel }, index) => {
-            const [R, G, B] = translate.number(color);
-            const from = index * this.bitPP;
-
-            this.colors[from] = R;
-            this.colors[from + 1] = G;
-            this.colors[from + 2] = B;
-            this.pixels.set(index, pixel);
-        });
 
         await this.buildImage();
         this.buildInterval = setInterval(() => this.buildImage(), 1000);
-
-        return this.pixels;
     }
 
     public async buildImage() {
@@ -100,44 +67,20 @@ export class CanvasService {
     }
 
     public async sync() {
-        if (this.isSyncing || !this.changes.size) return;
-        this.isSyncing = true;
+        if (!this.changes.size) return;
 
         const snapshot = new Set(this.changes);
         this.changes.clear();
 
-        try {
-            const updates = [];
-            for (const pixelId of snapshot) {
-                updates.push({
-                    _id: pixelId,
-                    ...this.getPixelUpdate(pixelId)
-                });
-            }
-            if (updates.length > 0) {
-                await this.repository.bulkUpdate(updates);
-            }
-        } finally {
-            this.isSyncing = false;
-        }
+        await this.recording?.writeDelta(snapshot);
     }
 
-    private getPixelUpdate(point: number): PixelUpdate {
-        const pixel = this.getPixel(point)!;
-
-        return {
-            author: pixel.author,
-            tag: pixel.tag,
-            color: this.getColor(point)
-        };
-    }
-
-    public setPixel(pixel: MongoPixel) {
+    public setPixel(pixel: Pixel) {
         const { color, ...data } = pixel;
 
-        this.setColor(data._id, color);
-        this.pixels.set(pixel._id, data);
-        this.changes.add(pixel._id);
+        this.setColor(data.id, color);
+        this.pixels.set(pixel.id, data);
+        this.changes.add(pixel.id);
     }
 
     public getPixel(point: number) {
