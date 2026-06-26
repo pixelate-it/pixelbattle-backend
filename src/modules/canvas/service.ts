@@ -7,6 +7,7 @@ import { config } from "@core/config";
 
 export class CanvasService {
     private changes: Set<number> = new Set();
+    private isSyncing = false;
     public pixels: Map<number, Omit<MongoPixel, "color">>;
     public colors: Uint8ClampedArray;
     public syncInterval?: Timer;
@@ -99,22 +100,26 @@ export class CanvasService {
     }
 
     public async sync() {
-        if (!this.changes.size) return;
+        if (this.isSyncing || !this.changes.size) return;
+        this.isSyncing = true;
 
-        const updates = [];
-
-        for (const pixelId of this.changes) {
-            updates.push({
-                _id: pixelId,
-                ...this.getPixelUpdate(pixelId)
-            });
-        }
-
-        if (updates.length > 0) {
-            await this.repository.bulkUpdate(updates);
-        }
-
+        const snapshot = new Set(this.changes);
         this.changes.clear();
+
+        try {
+            const updates = [];
+            for (const pixelId of snapshot) {
+                updates.push({
+                    _id: pixelId,
+                    ...this.getPixelUpdate(pixelId)
+                });
+            }
+            if (updates.length > 0) {
+                await this.repository.bulkUpdate(updates);
+            }
+        } finally {
+            this.isSyncing = false;
+        }
     }
 
     private getPixelUpdate(point: number): PixelUpdate {

@@ -15,6 +15,8 @@ export const canvas = fp(
             app.game.height
         );
 
+        app.addHook("onClose", async () => await service.sync());
+
         app.decorate("canvas", service);
     },
     {
