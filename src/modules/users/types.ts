@@ -1,3 +1,3 @@
 import type { MongoUser } from "./entity";
 
-export type UserFilter = Partial<Pick<MongoUser, "_id" | "username" | "email">>;
+export type UserFilter = Partial<Pick<MongoUser, "_id" | "username">>;

@@ -23,7 +23,7 @@ export const twitchCallback: RouteOptions<
             additionalProperties: false
         }
     },
-    config: { rateLimit: { max: 3, timeWindow: 10000 } },
+    config: { rateLimit: { max: 3, timeWindow: "10s" } },
     handler: new (class extends BaseOAuthHandler<TwitchUser> {
         providerName = "twitch" as const;
         authHelper = TwitchAuthHelper;
@@ -39,7 +39,6 @@ export const twitchCallback: RouteOptions<
         extractUserData = (userInfo: TwitchUser) => {
             return {
                 id: userInfo.id,
-                email: userInfo.email,
                 username: userInfo.display_name || userInfo.login,
                 verified: true
             };

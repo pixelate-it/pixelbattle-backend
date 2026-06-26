@@ -26,7 +26,7 @@ export const githubCallback: RouteOptions<
     config: {
         rateLimit: {
             max: 3,
-            timeWindow: 10000
+            timeWindow: "10s"
         }
     },
     handler: new //@ts-ignore
@@ -45,25 +45,9 @@ export const githubCallback: RouteOptions<
         extractUserData = (userInfo: GithubUser) => {
             return {
                 id: String(userInfo.id),
-                email: userInfo.email ?? undefined,
                 username: userInfo.name || userInfo.login,
                 verified: true
             };
         };
-
-        protected getConnectionsUpdate(
-            existingUser: MongoUser | null,
-            data: { id: string; username: string }
-        ) {
-            const connections = super.getConnectionsUpdate(existingUser, data);
-            return {
-                ...connections,
-                github: {
-                    visible: connections.github?.visible ?? true,
-                    username: data.username,
-                    id: data.id
-                }
-            };
-        }
     })().handle
 };

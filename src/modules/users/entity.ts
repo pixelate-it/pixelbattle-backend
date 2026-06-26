@@ -17,12 +17,11 @@ export interface AuthInfo {
 export type UserAuthKey = "discord" | "google" | "twitch" | "github";
 
 export type UserAuth = {
-    [key in UserAuthKey]: AuthInfo | null;
+    [key in UserAuthKey]?: AuthInfo | null;
 };
 
 export interface MongoUser {
     _id: bigint;
-    email: string;
     username: string;
     tag: bigint | null;
     role: UserRole;

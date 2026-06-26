@@ -10,7 +10,6 @@ export class UserRepository extends BaseRepository<MongoUser> {
     static async init(collection: Collection<MongoUser>) {
         await collection.createIndexes([
             { key: { tag: 1 } },
-            { key: { email: 1 }, unique: true },
             { key: { username: 1 }, unique: true }
         ]);
 
