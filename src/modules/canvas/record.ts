@@ -173,9 +173,6 @@ export class RecordingService {
             }
 
             this.lastKeyframeAt = Date.now();
-            console.log(
-                `Recovered: ${lastKeyframePixels.size} pixels, ${pendingDeltas.length} deltas`
-            );
         } finally {
             await file.close();
         }
@@ -232,6 +229,7 @@ export class RecordingService {
                 }
             }).finish()
         );
+        await this.file.datasync();
 
         this.lastKeyframeAt = Date.now();
         this.deltasSinceKeyframe = 0;
@@ -240,15 +238,20 @@ export class RecordingService {
     private async writeChunk(data: Uint8Array) {
         if (!this.file) return;
 
-        const lengthPrefix = Buffer.alloc(4);
-        lengthPrefix.writeUInt32BE(data.byteLength);
+        const buf = Buffer.allocUnsafe(4 + data.byteLength);
 
-        await this.file.write(lengthPrefix);
-        await this.file.write(data);
+        buf.writeUInt32BE(data.byteLength);
+        buf.set(data, 4);
+
+        await this.file.write(buf);
     }
 
     async close() {
-        await this.file?.close();
+        if (!this.file) return;
+
+        await this.file.datasync();
+        await this.file.close();
+
         this.file = null;
     }
 }

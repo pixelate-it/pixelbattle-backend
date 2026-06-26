@@ -17,8 +17,15 @@ export const canvas = fp(
         service.recording = await RecordingService.create(service);
 
         app.addHook("onClose", async () => {
-            await service.sync();
-            await service.recording?.close();
+            await Promise.race([
+                (async () => {
+                    await service.sync();
+                    await service.recording?.close();
+                })(),
+                new Promise((_, reject) =>
+                    setTimeout(() => reject(new Error("onClose timeout")), 7500)
+                )
+            ]).catch((err) => app.log.error(err, "onClose failed"));
         });
 
         app.decorate("canvas", service);
