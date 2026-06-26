@@ -49,7 +49,7 @@ export const pixel: WebSocketOperation = {
             request.user.role >= UserRole.Academy ? null : request.user.tag;
 
         request.server.canvas.setPixel({
-            _id: id,
+            id,
             color,
             tag,
             author: request.user._id

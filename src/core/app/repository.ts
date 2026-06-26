@@ -1,6 +1,5 @@
 import fp from "fastify-plugin";
 import { MongoClient } from "mongodb";
-import { CanvasRepository } from "@modules/canvas";
 import { GameRepository } from "@modules/game";
 import { UserRepository } from "@modules/users";
 import { TagRepository } from "@modules/tags";
@@ -11,7 +10,6 @@ import { config } from "@core/config";
 declare module "fastify" {
     interface FastifyInstance {
         repository: {
-            canvas: CanvasRepository;
             games: GameRepository;
             users: UserRepository;
             tags: TagRepository;
@@ -42,8 +40,7 @@ export const repository = fp(
             await client.close();
         });
 
-        const [canvas, games, users, tags, bans, sessions] = await Promise.all([
-            CanvasRepository.init(db.collection("pixels")),
+        const [games, users, tags, bans, sessions] = await Promise.all([
             GameRepository.init(db.collection("games")),
             UserRepository.init(db.collection("users")),
             TagRepository.init(db.collection("tags")),
@@ -52,7 +49,6 @@ export const repository = fp(
         ]);
 
         app.decorate("repository", {
-            canvas,
             games,
             users,
             tags,

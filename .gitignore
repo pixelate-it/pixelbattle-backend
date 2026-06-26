@@ -12,10 +12,6 @@ dist/
 .idea/
 .vscode/
 
-old/
-script.js
-id.js
-generate.js
-
 *.pem
+recordings/
 scripts/*.json
