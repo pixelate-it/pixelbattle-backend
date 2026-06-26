@@ -41,7 +41,21 @@ export class CanvasService {
     }
 
     public async init() {
-        const pixels = await this.repository.fetch();
+        let pixels = await this.repository.fetch();
+
+        if (!pixels.length) {
+            pixels = Array.from(
+                { length: this.width * this.height },
+                (_, index) => ({
+                    _id: index,
+                    author: null,
+                    tag: null,
+                    color: 0xffffff
+                })
+            );
+
+            await this.repository.collection.insertMany(pixels);
+        }
 
         if (pixels.length !== this.width * this.height) {
             throw new Error(

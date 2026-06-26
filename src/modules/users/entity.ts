@@ -26,7 +26,6 @@ export interface MongoUser {
     username: string;
     tag: bigint | null;
     role: UserRole;
-    token: string;
     badges: number;
     karma: number;
     banned: bigint | null;

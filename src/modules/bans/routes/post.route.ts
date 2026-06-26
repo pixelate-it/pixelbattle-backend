@@ -34,7 +34,8 @@ export const post: RouteOptions<
                 reason: {
                     type: "string",
                     minLength: 1,
-                    maxLength: 255
+                    maxLength: 255,
+                    nullable: true
                 },
                 until: {
                     type: "integer",

@@ -105,7 +105,8 @@ export abstract class BaseOAuthHandler<
             username: existingUser?.username ?? data.username,
             tag: existingUser?.tag ?? null,
             badges: existingUser?.badges ?? 0,
-            points: existingUser?.karma ?? 0,
+            karma: existingUser?.karma ?? 0,
+            banned: existingUser?.banned ?? null,
             role: existingUser?.role ?? UserRole.User,
             connections: this.getConnectionsUpdate(existingUser, {
                 id: data.id,

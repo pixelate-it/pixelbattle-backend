@@ -4,4 +4,6 @@ export interface MongoBan {
     player: bigint;
     reason: string | null;
     until: Date | null;
+    revokedAt?: Date;
+    revokedBy?: bigint;
 }
