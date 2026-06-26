@@ -62,3 +62,13 @@ const app = fastify({
         port: process.env.LISTEN_PORT ? parseInt(process.env.LISTEN_PORT) : 8080
     }).then(console.log);
 })();
+
+process.on("SIGINT", async () => {
+    await app.close();
+    process.exit(0);
+});
+
+process.on("SIGTERM", async () => {
+    await app.close();
+    process.exit(0);
+});

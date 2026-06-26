@@ -2,12 +2,6 @@ import type { Algorithm } from "fast-jwt";
 
 export const config = {
     database: import.meta.env.DATABASE!,
-    cloudflare: {
-        token: import.meta.env.CLOUDFLARE_API_TOKEN!,
-        email: import.meta.env.CLOUDFLARE_EMAIL!,
-        id: import.meta.env.CLOUDFLARE_ACCOUNT_ID!,
-        list_id: import.meta.env.CLOUDFLARE_LIST_ID!
-    },
     webhook: {
         moderation: import.meta.env.DISCORD_MODERATION_WEBHOOK_URL!
     },
@@ -47,14 +41,19 @@ export const config = {
             algorithm: import.meta.env.JWT_ALGORITHM as Algorithm
         },
         websocket: {
-            maxPastDrift: Number(import.meta.env.WEBSOCKET_MAX_PAST_DRIFT!),
-            maxFutureDrift: Number(import.meta.env.WEBSOCKET_MAX_FUTURE_DRIFT!)
+            maxPastDrift: parseInt(import.meta.env.WEBSOCKET_MAX_PAST_DRIFT!),
+            maxFutureDrift: parseInt(
+                import.meta.env.WEBSOCKET_MAX_FUTURE_DRIFT!
+            )
         },
         tokenEntropyBytes: 32
     },
     expiresIn: 30000,
     syncTime: 15000,
-    moderatorCooldown: 50,
+
+    workerId: import.meta.env.WORKER_ID
+        ? parseInt(import.meta.env.WORKER_ID)
+        : process.pid,
 
     frontend: new URL(import.meta.env.FRONTEND_URL!),
     backend: new URL(import.meta.env.BACKEND_URL!)
