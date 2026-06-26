@@ -87,7 +87,7 @@ export const patch: RouteOptions<
                 }
             }).finish();
 
-            for (const client of clients) {
+            for (const client of clients.all) {
                 if (client.readyState === client.OPEN) {
                     client.send(message);
                 }

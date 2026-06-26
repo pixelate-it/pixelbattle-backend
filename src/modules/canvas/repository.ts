@@ -29,19 +29,4 @@ export class CanvasRepository extends BaseRepository<MongoPixel> {
             })
         );
     }
-
-    async clear(width: number, height: number, color: number) {
-        await this.collection.deleteMany({});
-
-        const pixels = Array.from({ length: width * height }, (_, _id) => ({
-            _id,
-            author: null,
-            tag: null,
-            color
-        }));
-
-        await this.collection.insertMany(pixels);
-
-        return pixels;
-    }
 }

@@ -1,4 +1,5 @@
 import type { RouteOptions } from "fastify";
+import { clients } from "@core/app";
 import type { MongoGame } from "../entity";
 
 interface GameRoute extends Omit<MongoGame, "width" | "height"> {
@@ -20,8 +21,7 @@ export const get: RouteOptions = {
     },
     handler(request, response) {
         const {
-            game: { _id, name, cooldown, ended, ...canvas },
-            websocketServer
+            game: { _id, name, cooldown, ended, ...canvas }
         } = request.server;
 
         const game: GameRoute = {
@@ -30,7 +30,7 @@ export const get: RouteOptions = {
             cooldown,
             ended,
             canvas,
-            online: websocketServer.clients.size
+            online: clients.all.size
         };
 
         return response.code(200).send(game);

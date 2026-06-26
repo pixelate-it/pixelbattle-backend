@@ -4,12 +4,14 @@ RUN apk add --no-cache libstdc++ libgcc
 
 WORKDIR /app
 
-COPY package.json bun.lock ./
+COPY package.json bun.lock tsconfig.json ./
 RUN bun install --frozen-lockfile
 
-COPY package.json tsconfig.json bun.lock ./
 COPY src ./src
 COPY assets ./assets
 COPY shared ./shared
+COPY proto ./proto
+
+RUN bun run proto:generate:build
 
 CMD ["bun", "run", "./src/core/index.ts"]

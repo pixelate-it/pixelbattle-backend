@@ -6,7 +6,7 @@ import { UserRole } from "@modules/users";
 import { Envelope } from "@proto";
 import { Cooldown, getIpAddress, translate } from "@utils";
 
-const cooldown = new Cooldown<bigint>(60000);
+const cooldown = new Cooldown<bigint>(15000);
 
 export const pixel: WebSocketOperation = {
     payload: "pixel",

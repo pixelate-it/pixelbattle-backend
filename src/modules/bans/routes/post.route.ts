@@ -51,7 +51,7 @@ export const post: RouteOptions<
         }
     },
     async handler(request, response) {
-        const { id, reason, until } = request.body;
+        const { id, reason = null, until = null } = request.body;
 
         if (id === request.user!._id.toString()) throw new NotAllowedError(id);
         if (until !== null && until < Date.now())
@@ -99,7 +99,9 @@ export const post: RouteOptions<
             ws.send(message);
         }
 
-        //webhook.moderation.ban();
+        webhook.moderation
+            .ban({ moderator: request.user!, player, ban })
+            .catch(() => {});
 
         return response.code(200).send(ban);
     }

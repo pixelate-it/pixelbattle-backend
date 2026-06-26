@@ -16,7 +16,7 @@ export class TwitchAuthHelper extends AuthHelper<TwitchUser> {
         return {
             "Content-Type": "application/json",
             Authorization: `${tokenType} ${token.access_token}`,
-            "Client-Id": config.twitch.id
+            "Client-Id": config.oauth2.twitch.id
         };
     }
 

@@ -1,17 +1,70 @@
 import { DiscordWebhook } from "./discord";
 import { config } from "@core/config";
+import type { MongoUser } from "@modules/users";
+import { snowflake } from "../generator";
+import type { MongoBan } from "@modules/bans";
 
 class ModerationWebhook extends DiscordWebhook {
     constructor() {
         super(config.webhook.moderation);
     }
 
-    ban() {
-        return this.send({ description: "ban" });
+    ban({
+        moderator,
+        player,
+        ban
+    }: {
+        moderator: MongoUser;
+        player: MongoUser;
+        ban: MongoBan;
+    }) {
+        return this.send({
+            title: "Игрок заблокирован",
+            fields: [
+                {
+                    name: "Модератор",
+                    value:
+                        `ID: \`${moderator._id}\`\n` +
+                        `Ник: \`${moderator.username}\``
+                },
+                {
+                    name: "Игрок",
+                    value:
+                        `ID: \`${player._id}\`\n` +
+                        `Ник: \`${player.username}\`\n` +
+                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player._id).timestamp / 1000)}>`
+                },
+                {
+                    name: "Информация",
+                    value:
+                        `Причина: \`${ban.reason ? ban.reason : "не указана"}\`\n` +
+                        `Активна до: ${ban.until ? `<t:${Math.floor(ban.until.getTime() / 1000)}>` : "взрыва вселенной"}`
+                }
+            ],
+            color: 0xf35151
+        });
     }
 
-    unban() {
-        return this.send({ description: "unban" });
+    unban({ moderator, player }: { moderator: MongoUser; player: MongoUser }) {
+        return this.send({
+            title: "Игрок разблокирован",
+            fields: [
+                {
+                    name: "Модератор",
+                    value:
+                        `ID: \`${moderator._id}\`\n` +
+                        `Ник: \`${moderator.username}\``
+                },
+                {
+                    name: "Игрок",
+                    value:
+                        `ID: \`${player._id}\`\n` +
+                        `Ник: \`${player.username}\`\n` +
+                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player._id).timestamp / 1000)}>`
+                }
+            ],
+            color: 0x7ad53e
+        });
     }
 }
 

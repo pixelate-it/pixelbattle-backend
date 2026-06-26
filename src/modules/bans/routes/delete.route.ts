@@ -62,7 +62,9 @@ export const remove: RouteOptions<
             ws.send(message);
         }
 
-        //webhook.moderation.unban();
+        webhook.moderation
+            .unban({ moderator: request.user!, player })
+            .catch(() => {});
 
         return response.code(204).send();
     }

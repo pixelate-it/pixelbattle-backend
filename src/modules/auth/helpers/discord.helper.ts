@@ -19,13 +19,13 @@ export class DiscordAuthHelper extends AuthHelper<DiscordUser> {
 
     async joinPixelateITServer({ access_token }: Token) {
         return await fetch(
-            `${this.API_URL}/guilds/${config.discord.guildId}/members/${this.userId}`,
+            `${this.API_URL}/guilds/${config.oauth2.discord.guildId}/members/${this.userId}`,
             {
                 method: "PUT",
                 body: JSON.stringify({ access_token }),
                 headers: {
                     "Content-Type": "application/json",
-                    Authorization: `Bot ${config.discord.bot.token}`
+                    Authorization: `Bot ${config.oauth2.discord.bot.token}`
                 }
             }
         );

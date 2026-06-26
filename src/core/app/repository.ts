@@ -1,5 +1,5 @@
 import fp from "fastify-plugin";
-import fastifyMongodb from "@fastify/mongodb";
+import { MongoClient } from "mongodb";
 import { CanvasRepository } from "@modules/canvas";
 import { GameRepository } from "@modules/game";
 import { UserRepository } from "@modules/users";
@@ -23,8 +23,7 @@ declare module "fastify" {
 
 export const repository = fp(
     async function repository(app) {
-        await app.register(fastifyMongodb, {
-            url: config.database,
+        const client = new MongoClient(config.database, {
             retryWrites: true,
             readPreference: "primaryPreferred",
             compressors: ["zstd"],
@@ -34,10 +33,16 @@ export const repository = fp(
             useBigInt64: true
         });
 
-        const db = app.mongo.db;
+        await client.connect();
+
+        const db = client.db();
         if (!db) {
             throw new Error("Can't connect to the database");
         }
+
+        app.addHook("onClose", async () => {
+            await client.close();
+        });
 
         const [canvas, games, users, tags, bans, sessions] = await Promise.all([
             CanvasRepository.init(db.collection("pixels")),
