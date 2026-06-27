@@ -4,7 +4,8 @@ import { UserNotFoundError, UserCooldownError } from "@core/errors/websocket";
 import { PixelOutOfBoundsError } from "@core/errors/websocket";
 import { UserRole } from "@modules/users";
 import { Envelope } from "@proto";
-import { broadcast, Cooldown, getIpAddress, translate } from "@utils";
+import { Cooldown } from "@utils/cooldown";
+import { broadcast, getIpAddress, translate } from "@utils";
 
 const cooldown = new Cooldown<bigint>(15000);
 

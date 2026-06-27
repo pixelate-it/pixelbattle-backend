@@ -30,7 +30,7 @@
             "@types": ["./src/types"],
             "@modules/*": ["./src/modules/*"],
             "@proto": ["./src/proto"],
-            "@utils": ["./src/utils"],
+            "@utils*": ["./src/utils/*"],
 
             "@shared": ["./shared"]
         }
