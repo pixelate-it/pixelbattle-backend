@@ -212,14 +212,19 @@ export class RecordingService {
     private async writeKeyframe() {
         if (!this.file) return;
 
-        const pixels = Array.from(this.canvas.pixels.entries()).map(
-            ([id, pixel]) => ({
+        const pixels = Array.from(this.canvas.pixels.entries())
+            .filter(
+                ([id, pixel]) =>
+                    pixel.author !== null ||
+                    pixel.tag !== null ||
+                    this.canvas.getColor(id) !== 0xffffff
+            )
+            .map(([id, pixel]) => ({
                 id,
                 color: this.canvas.getColor(id),
                 author: toLong(pixel.author),
                 tag: toLong(pixel.tag)
-            })
-        );
+            }));
 
         await this.writeChunk(
             RecordingChunk.encode({
