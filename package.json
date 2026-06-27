@@ -10,7 +10,7 @@
         "api:prod": "bun run src/core/index.ts",
         "api:dev": "bun --watch run src/core/index.ts",
         "proto:generate": "pbjs --no-convert -t static-module -w es6 -p proto -o src/proto/proto.js proto/record/v1/*.proto proto/common/v1/*.proto && pbts -o src/proto/proto.d.ts src/proto/proto.js",
-        "proto:generate:build": "pbjs --no-convert -t static-module -w es6 -p proto -o src/proto/proto.js proto/canvas/v1/*.proto proto/common/v1/*.proto"
+        "proto:generate:build": "pbjs --no-convert -t static-module -w es6 -p proto -o src/proto/proto.js proto/record/v1/*.proto proto/common/v1/*.proto"
     },
     "resolutions": {
         "joi": "^17.13.4"
