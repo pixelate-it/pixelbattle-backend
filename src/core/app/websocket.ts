@@ -47,6 +47,14 @@ export const websocket = fp(
                     clients.all.delete(socket);
                     if (request.user) clients.auth.delete(request.user._id);
 
+                    broadcast(
+                        Envelope.encode({
+                            id: 0,
+                            timestamp: Date.now(),
+                            server: { state: { online: clients.all.size } }
+                        }).finish()
+                    );
+
                     clearTimeout(timeout);
                 });
 
