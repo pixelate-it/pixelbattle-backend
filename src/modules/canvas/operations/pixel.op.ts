@@ -4,7 +4,7 @@ import { UserNotFoundError, UserCooldownError } from "@core/errors/websocket";
 import { PixelOutOfBoundsError } from "@core/errors/websocket";
 import { UserRole } from "@modules/users";
 import { Envelope } from "@proto";
-import { Cooldown, getIpAddress, translate } from "@utils";
+import { broadcast, Cooldown, getIpAddress, translate } from "@utils";
 
 const cooldown = new Cooldown<bigint>(15000);
 
@@ -89,9 +89,8 @@ export const pixel: WebSocketOperation = {
             }
         }).finish();
 
-        for (const client of clients.all) {
-            if (client.readyState !== client.OPEN) continue;
-            client.send(client === socket ? authorMessage : broadcastMessage);
-        }
+        broadcast((client) =>
+            client === socket ? authorMessage : broadcastMessage
+        );
     }
 };

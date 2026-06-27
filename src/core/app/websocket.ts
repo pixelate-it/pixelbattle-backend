@@ -3,7 +3,7 @@ import fastifyWebsocket, { type WebSocket } from "@fastify/websocket";
 import { WebSocketError } from "@core/errors";
 import { bindUser } from "@core/hooks";
 import { Envelope } from "@proto";
-import { pow, TemporaryId } from "@utils";
+import { broadcast, pow, TemporaryId } from "@utils";
 import type { WebSocketOperation, WebSocketOperationsMap } from "./types";
 
 import { ping } from "@modules/root";
@@ -129,6 +129,14 @@ export const websocket = fp(
                         }
                         clients.auth.set(request.user._id, socket);
                     }
+
+                    broadcast(
+                        Envelope.encode({
+                            id: 0,
+                            timestamp: Date.now(),
+                            server: { state: { online: clients.all.size } }
+                        }).finish()
+                    );
                 });
             });
         });
