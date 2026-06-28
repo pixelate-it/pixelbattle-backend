@@ -17,7 +17,7 @@ export interface AuthInfo {
 export type UserAuthKey = "discord" | "google" | "twitch" | "github";
 
 export type UserAuth = {
-    [key in UserAuthKey]?: AuthInfo | null;
+    [key in UserAuthKey]?: AuthInfo;
 };
 
 export interface MongoUser {
@@ -26,7 +26,7 @@ export interface MongoUser {
     tag: bigint | null;
     role: UserRole;
     badges: number;
-    karma: number;
+    avatar: string | null;
     banned: bigint | null;
     connections: UserAuth;
 }

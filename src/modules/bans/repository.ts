@@ -11,6 +11,7 @@ export class BanRepository extends BaseRepository<MongoBan> {
     static async init(collection: Collection<MongoBan>) {
         await collection.createIndexes([
             { key: { player: 1 } },
+            { key: { until: 1 } },
             { key: { createdAt: -1 } }
         ]);
 
@@ -25,5 +26,14 @@ export class BanRepository extends BaseRepository<MongoBan> {
             reason,
             until
         });
+    }
+
+    async expired() {
+        return this.collection
+            .find({
+                until: { $lte: new Date(), $ne: null },
+                revokedAt: { $exists: false }
+            })
+            .toArray();
     }
 }

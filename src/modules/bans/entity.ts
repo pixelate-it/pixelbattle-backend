@@ -5,5 +5,5 @@ export interface MongoBan {
     reason: string | null;
     until: Date | null;
     revokedAt?: Date;
-    revokedBy?: bigint;
+    revokedBy?: bigint | null;
 }

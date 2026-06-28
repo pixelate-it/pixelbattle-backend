@@ -52,6 +52,9 @@ export const config = {
         dir: import.meta.env.RECORDING_DIR ?? "./recordings",
         name: import.meta.env.RECORDING_NAME ?? "Pixelate It!"
     },
+    avatars: {
+        dir: import.meta.env.AVATARS_DIR ?? "./avatars"
+    },
     expiresIn: 30000,
     syncTime: 15000,
 

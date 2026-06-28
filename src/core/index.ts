@@ -4,6 +4,8 @@ import fastify from "fastify";
 import pino from "pino";
 import { konsole } from "@utils";
 import {
+    avatars,
+    bans,
     canvas,
     errorHandler,
     game,
@@ -40,9 +42,11 @@ const app = fastify({
 (async () => {
     for (const decorator of [
         plugins,
+        avatars,
         repository,
         game,
         canvas,
+        bans,
         errorHandler,
         oauth2,
         websocket,

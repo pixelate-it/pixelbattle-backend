@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { UserRole, type MongoUser, type UserAuthKey } from "@modules/users";
+import { type UserAuthKey } from "@modules/users";
 import { AuthLoginError, NotVerifiedEmailError } from "@core/errors/api";
 import { generator, getIpAddress, snowflake } from "@utils";
 import { accessTokenParameters, refreshTokenParameters } from "../../constants";
@@ -42,12 +42,12 @@ export abstract class BaseOAuthHandler<
 
         this.checkEmailVerification(userInfo);
 
-        const { id, email, username } = this.extractUserData(userInfo);
+        const { id, username } = this.extractUserData(userInfo);
 
         const user = await this.findUser(id);
         const _id = user?._id ?? BigInt(snowflake.generate());
 
-        await this.updateUser(_id, user, {
+        await this.updateUser(_id, {
             id,
             username
         });
@@ -96,43 +96,9 @@ export abstract class BaseOAuthHandler<
 
     private async updateUser(
         _id: bigint,
-        existingUser: MongoUser | null,
         data: { id: string; username: string }
     ) {
-        const updateData = {
-            username: existingUser?.username ?? data.username,
-            tag: existingUser?.tag ?? null,
-            badges: existingUser?.badges ?? 0,
-            karma: existingUser?.karma ?? 0,
-            banned: existingUser?.banned ?? null,
-            role: existingUser?.role ?? UserRole.User,
-            connections: this.getConnectionsUpdate(existingUser, {
-                id: data.id,
-                username: data.username
-            })
-        };
-
-        await this.server.repository.users.updateOne(
-            { _id },
-            { $set: updateData },
-            { upsert: true }
-        );
-    }
-
-    protected getConnectionsUpdate(
-        existingUser: MongoUser | null,
-        data: { id: string; username: string }
-    ) {
-        const connections = existingUser?.connections ?? {};
-
-        return {
-            ...connections,
-            [this.providerName]: {
-                visible: connections[this.providerName]?.visible ?? true,
-                username: data.username,
-                id: data.id
-            }
-        };
+        await this.server.repository.users.upsert(this.providerName, _id, data);
     }
 
     protected checkEmailVerification = (userInfo: T): void => {

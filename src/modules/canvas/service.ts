@@ -66,6 +66,41 @@ export class CanvasService {
             .toBuffer();
     }
 
+    public async buildRegion(
+        startX: number,
+        startY: number,
+        endX: number,
+        endY: number
+    ): Promise<Buffer> {
+        const regionWidth = endX - startX;
+        const regionHeight = endY - startY;
+
+        const regionColors = new Uint8ClampedArray(
+            regionWidth * regionHeight * this.bitPP
+        );
+        for (let y = 0; y < regionHeight; y++) {
+            const srcOffset = ((startY + y) * this.width + startX) * this.bitPP;
+            const dstOffset = y * regionWidth * this.bitPP;
+            regionColors.set(
+                this.colors.subarray(
+                    srcOffset,
+                    srcOffset + regionWidth * this.bitPP
+                ),
+                dstOffset
+            );
+        }
+
+        return sharp(regionColors, {
+            raw: {
+                width: regionWidth,
+                height: regionHeight,
+                channels: this.bitPP as Channels
+            }
+        })
+            .toFormat("png", { compressionLevel: 9 })
+            .toBuffer();
+    }
+
     public async sync() {
         if (!this.changes.size) return;
 

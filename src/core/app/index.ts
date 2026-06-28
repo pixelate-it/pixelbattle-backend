@@ -1,3 +1,5 @@
+export * from "./avatars";
+export * from "./bans";
 export * from "./canvas";
 export * from "./errorHandler";
 export * from "./game";
