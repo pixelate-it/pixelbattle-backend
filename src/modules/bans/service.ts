@@ -10,13 +10,9 @@ export class BanService {
     static create(app: FastifyInstance) {
         const service = new BanService(app);
 
-        service.start();
+        service.interval = setInterval(() => service.expire(), 60_000);
 
         return service;
-    }
-
-    private start() {
-        this.interval = setInterval(() => this.expire(), 60_000);
     }
 
     private async expire() {

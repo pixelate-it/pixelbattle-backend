@@ -147,7 +147,7 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
             this.cache.del(masterKey);
         }
 
-        if (returnAfter && cachedOld) {
+        if (returnAfter) {
             this.saveToCache(targetDoc);
         }
 

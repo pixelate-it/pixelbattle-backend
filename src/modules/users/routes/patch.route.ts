@@ -2,7 +2,10 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import {
     EntityNotFoundError,
-    NotEnoughPrivilegesError
+    NotEnoughPrivilegesError,
+    AvatarRegionError,
+    AvatarShapeError,
+    AvatarSizeError
 } from "@core/errors/api";
 import { UserRole } from "../entity";
 
@@ -72,7 +75,7 @@ export const patch: RouteOptions<
     },
     config: {
         rateLimit: {
-            max: 10,
+            max: 3,
             timeWindow: "5s"
         }
     },
@@ -90,6 +93,8 @@ export const patch: RouteOptions<
                 update.avatar = null;
             } else {
                 const { startX, startY, endX, endY } = request.body.avatar!;
+                const width = endX - startX;
+                const height = endY - startY;
 
                 const canvas = request.server.canvas;
 
@@ -98,11 +103,10 @@ export const patch: RouteOptions<
                     startY >= endY ||
                     endX > canvas.width ||
                     endY > canvas.height
-                ) {
-                    return response
-                        .code(400)
-                        .send({ message: "Invalid region" });
-                }
+                )
+                    throw new AvatarRegionError();
+                if (width !== height) throw new AvatarShapeError();
+                if (width < 8 || height < 8) throw new AvatarSizeError();
 
                 const buffer = await canvas.buildRegion(
                     startX,

@@ -14,12 +14,13 @@ export const avatars = fp(
     async function avatars(app) {
         const dir = join(process.cwd(), config.avatars.dir);
 
-        const service = await AvatarService.create(dir);
+        const service = await AvatarService.create(app, dir);
         await app.register(fastifyStatic, {
             root: dir,
             prefix: "/avatars"
         });
 
+        app.addHook("onClose", () => service.destroy());
         app.decorate("avatars", service);
     },
     {

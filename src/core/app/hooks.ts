@@ -19,11 +19,8 @@ function normalize(payload: any): any {
     }
 
     if ("_id" in payload) {
-        const target: any = { id: payload._id };
-
-        delete payload._id;
-
-        payload = Object.assign(target, payload);
+        const { _id, ...rest } = payload;
+        return normalize({ id: _id, ...rest });
     }
 
     for (const key in payload) {

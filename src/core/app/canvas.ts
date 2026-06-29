@@ -27,7 +27,6 @@ export const canvas = fp(
                 )
             ]).catch((err) => app.log.error(err, "onClose failed"));
         });
-
         app.decorate("canvas", service);
     },
     {
