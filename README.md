@@ -1,4 +1,4 @@
-# Pixel Battle API v3
+# Pixel Battle API v4
 
 
 ## How to launch?
