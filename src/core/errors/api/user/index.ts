@@ -1,3 +1,26 @@
-export * from "./not-enough-privileges";
-export * from "./token-banned.error";
-export * from "./user-cooldown.error";
+import { ApiError } from "../base.error";
+
+export class NotEnoughPrivilegesError extends ApiError {
+    public statusCode = 400;
+    public message = "Not enough privileges";
+
+    constructor(role: number) {
+        super();
+        this.data = { requiredRole: role };
+    }
+}
+
+export class TokenBannedError extends ApiError {
+    public statusCode = 400;
+    public message = "You are banned from PixelBattle";
+}
+
+export class UserCooldownError extends ApiError {
+    public statusCode = 400;
+    public message = "Wait a few seconds";
+
+    constructor(time: number) {
+        super();
+        this.data = { time };
+    }
+}

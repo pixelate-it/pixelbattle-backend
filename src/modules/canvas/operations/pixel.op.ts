@@ -1,4 +1,4 @@
-import { clients, type WebSocketOperation } from "@core/app";
+import { type WebSocketOperation } from "@core/app";
 import { EntityNotFoundError } from "@core/errors/api";
 import { UserNotFoundError, UserCooldownError } from "@core/errors/websocket";
 import { PixelOutOfBoundsError } from "@core/errors/websocket";
@@ -20,10 +20,14 @@ export const pixel: WebSocketOperation = {
         if (!session)
             throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
 
-        if (request.user.banned) return;
+        const user = await request.server.repository.users.findById(
+            request.user._id
+        );
+        if (!user) throw new UserNotFoundError();
+        if (user.banned) return;
 
-        if (cooldown.has(request.user._id))
-            throw new UserCooldownError(cooldown.get(request.user._id)!);
+        if (cooldown.has(user._id))
+            throw new UserCooldownError(cooldown.get(user._id)!);
 
         const { pixel } = message.client!;
         if (!pixel) return;
@@ -43,17 +47,16 @@ export const pixel: WebSocketOperation = {
         const px = request.server.canvas.getPixel(id);
         if (!px) throw new EntityNotFoundError("pixel");
 
-        if (request.user.role < UserRole.Academy)
-            cooldown.set(request.user._id, request.server.game.cooldown);
+        if (user.role < UserRole.Academy)
+            cooldown.set(user._id, request.server.game.cooldown);
 
-        const tag =
-            request.user.role >= UserRole.Academy ? null : request.user.tag;
+        const tag = user.role >= UserRole.Academy ? null : user.tag;
 
         request.server.canvas.setPixel({
             id,
             color,
             tag,
-            author: request.user._id
+            author: user._id
         });
 
         const { x, y } = request.server.canvas.startPointXY(id);
@@ -62,8 +65,8 @@ export const pixel: WebSocketOperation = {
             {
                 x,
                 y,
-                id: request.user._id.toString(),
-                nickname: request.user.username,
+                id: user._id.toString(),
+                nickname: user.username,
                 tag: tag?.toString() ?? "-",
                 color: translate.string(color),
                 ip: getIpAddress(request)

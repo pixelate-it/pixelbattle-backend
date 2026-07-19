@@ -30,7 +30,7 @@ export const get: RouteOptions = {
             cooldown,
             ended,
             canvas,
-            online: clients.all.size
+            online: clients.auth.size
         };
 
         return response.code(200).send(game);

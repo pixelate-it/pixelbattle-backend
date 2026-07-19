@@ -2,6 +2,7 @@ import { DiscordWebhook } from "./discord";
 import { config } from "@core/config";
 import type { MongoUser } from "@modules/users";
 import { snowflake } from "../generator";
+import * as translate from "../translate";
 import type { MongoBan } from "@modules/bans";
 
 class ModerationWebhook extends DiscordWebhook {
@@ -42,6 +43,43 @@ class ModerationWebhook extends DiscordWebhook {
                 }
             ],
             color: 0xf35151
+        });
+    }
+
+    fill({
+        moderator,
+        startX,
+        startY,
+        endX,
+        endY,
+        color
+    }: {
+        moderator: MongoUser;
+        startX: number;
+        startY: number;
+        endX: number;
+        endY: number;
+        color: number;
+    }) {
+        return this.send({
+            title: "Область холста закрашена",
+            fields: [
+                {
+                    name: "Модератор",
+                    value:
+                        `ID: \`${moderator._id}\`\n` +
+                        `Ник: \`${moderator.username}\``
+                },
+                {
+                    name: "Область",
+                    value: `(${startX}, ${startY}) — (${endX}, ${endY})`
+                },
+                {
+                    name: "Цвет",
+                    value: translate.string(color)
+                }
+            ],
+            color: 0xf3d651
         });
     }
 

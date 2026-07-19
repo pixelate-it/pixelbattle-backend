@@ -118,6 +118,27 @@ export class CanvasService {
         this.changes.add(pixel.id);
     }
 
+    public fillRegion(
+        startX: number,
+        startY: number,
+        endX: number,
+        endY: number,
+        color: number,
+        author: bigint | null,
+        tag: bigint | null
+    ) {
+        for (let y = startY; y < endY; y++) {
+            for (let x = startX; x < endX; x++) {
+                this.setPixel({
+                    id: this.startPoint({ x, y }),
+                    color,
+                    author,
+                    tag
+                });
+            }
+        }
+    }
+
     public getPixel(point: number) {
         return this.pixels.get(point);
     }

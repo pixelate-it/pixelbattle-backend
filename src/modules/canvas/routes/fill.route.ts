@@ -1,0 +1,100 @@
+import type { RouteOptions } from "fastify";
+import type { IncomingMessage, Server, ServerResponse } from "http";
+import { FillOutOfBoundsError, FillTooLargeError } from "@core/errors/api";
+import { Envelope } from "@proto";
+import { broadcast, getIpAddress, translate, webhook } from "@utils";
+
+const MAX_FILL_AREA = 4096;
+
+export const fill: RouteOptions<
+    Server,
+    IncomingMessage,
+    ServerResponse,
+    {
+        Body: {
+            startX: number;
+            startY: number;
+            endX: number;
+            endY: number;
+            color: number;
+        };
+    }
+> = {
+    method: "POST",
+    url: "/fill",
+    schema: {
+        body: {
+            type: "object",
+            required: ["startX", "startY", "endX", "endY", "color"],
+            additionalProperties: false,
+            properties: {
+                startX: { type: "integer", minimum: 0 },
+                startY: { type: "integer", minimum: 0 },
+                endX: { type: "integer", minimum: 1 },
+                endY: { type: "integer", minimum: 1 },
+                color: { type: "integer", minimum: 0, maximum: 0xffffff }
+            }
+        }
+    },
+    config: {
+        rateLimit: {
+            max: 10,
+            timeWindow: "10s"
+        }
+    },
+    async handler(request, response) {
+        const { startX, startY, endX, endY, color } = request.body;
+        const canvas = request.server.canvas;
+
+        if (
+            startX >= endX ||
+            startY >= endY ||
+            endX > canvas.width ||
+            endY > canvas.height
+        )
+            throw new FillOutOfBoundsError();
+
+        const area = (endX - startX) * (endY - startY);
+        if (area > MAX_FILL_AREA) throw new FillTooLargeError(MAX_FILL_AREA);
+
+        canvas.fillRegion(
+            startX,
+            startY,
+            endX,
+            endY,
+            color,
+            request.user!._id,
+            null
+        );
+
+        request.server.log.info(
+            {
+                startX,
+                startY,
+                endX,
+                endY,
+                id: request.user!._id.toString(),
+                nickname: request.user!.username,
+                color: translate.string(color),
+                ip: getIpAddress(request)
+            },
+            "canvas.fill"
+        );
+
+        broadcast(
+            Envelope.encode({
+                id: 0,
+                timestamp: Date.now(),
+                server: {
+                    fill: { startX, startY, endX, endY, color }
+                }
+            }).finish()
+        );
+
+        webhook.moderation
+            .fill({ moderator: request.user!, startX, startY, endX, endY, color })
+            .catch(() => {});
+
+        return response.code(200).send({ startX, startY, endX, endY, color });
+    }
+};

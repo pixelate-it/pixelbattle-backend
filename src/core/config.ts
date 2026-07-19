@@ -44,7 +44,14 @@ export const config = {
             maxPastDrift: parseInt(import.meta.env.WEBSOCKET_MAX_PAST_DRIFT!),
             maxFutureDrift: parseInt(
                 import.meta.env.WEBSOCKET_MAX_FUTURE_DRIFT!
-            )
+            ),
+            maxMessagesPerSecond: import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE
+                ? parseInt(import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE)
+                : 20,
+            maxConnectionsPerIp: import.meta.env
+                .WEBSOCKET_MAX_CONNECTIONS_PER_IP
+                ? parseInt(import.meta.env.WEBSOCKET_MAX_CONNECTIONS_PER_IP)
+                : 20
         },
         tokenEntropyBytes: 32
     },

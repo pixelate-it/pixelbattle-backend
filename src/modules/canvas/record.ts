@@ -1,6 +1,6 @@
-import { mkdir, open, opendir } from "fs/promises";
+import { copyFile, mkdir, open, opendir } from "fs/promises";
 import type { FileHandle } from "fs/promises";
-import { join } from "path";
+import { basename, join } from "path";
 import Long from "long";
 import { RecordingChunk } from "@proto";
 import type { CanvasService } from "./service";
@@ -8,6 +8,9 @@ import { config } from "@core/config";
 
 const KEYFRAME_PIXEL_THRESHOLD = 50_000;
 const KEYFRAME_MAX_INTERVAL_MS = 60_000 * 10;
+
+const LEGACY_EXTENSION = ".pbr";
+const EXTENSION = ".mltn";
 
 const toLong = (value: bigint | null | undefined): Long | undefined =>
     value != null ? Long.fromBigInt(value) : undefined;
@@ -34,39 +37,75 @@ export class RecordingService {
     private async init() {
         await mkdir(config.recording.dir, { recursive: true });
 
-        const lastFile = await this.findLastRecording();
+        let lastFile = await this.findLastRecording(EXTENSION);
+
+        if (!lastFile) {
+            const legacyFile = await this.findLastRecording(LEGACY_EXTENSION);
+
+            /* record.v1 (.pbr) is deprecated in favour of molten.ore
+             * (.mltn), but the two are wire-compatible for header/
+             * keyframe/delta, so an in-progress recording is carried
+             * over by copying it byte-for-byte under the new extension
+             * instead of losing the currently-airing season's history */
+            if (legacyFile) lastFile = await this.migrateLegacyFile(legacyFile);
+        }
 
         if (lastFile) {
             await this.recover(lastFile);
             this.file = await open(lastFile, "a");
         } else {
-            const filename = join(config.recording.dir, `${Date.now()}.pbr`);
+            const filename = join(
+                config.recording.dir,
+                `${Date.now()}${EXTENSION}`
+            );
             this.file = await open(filename, "a");
 
             await this.writeChunk(
                 RecordingChunk.encode({
                     header: {
-                        version: 1,
-                        width: this.canvas.width,
-                        height: this.canvas.height,
+                        version: 2,
                         name: config.recording.name,
                         startedAt: Long.fromNumber(Date.now())
                     }
                 }).finish()
             );
 
-            await this.writeKeyframe();
+            /* the header no longer carries width/height, so the first
+             * keyframe of a fresh recording establishes them instead;
+             * pixels are omitted since the canvas is still blank */
+            await this.writeChunk(
+                RecordingChunk.encode({
+                    keyframe: {
+                        timestamp: Long.fromNumber(Date.now()),
+                        width: this.canvas.width,
+                        height: this.canvas.height
+                    }
+                }).finish()
+            );
+
+            this.lastKeyframeAt = Date.now();
         }
     }
 
-    private async findLastRecording(): Promise<string | null> {
+    private async migrateLegacyFile(legacyPath: string): Promise<string> {
+        const newPath = join(
+            config.recording.dir,
+            basename(legacyPath, LEGACY_EXTENSION) + EXTENSION
+        );
+
+        await copyFile(legacyPath, newPath);
+
+        return newPath;
+    }
+
+    private async findLastRecording(extension: string): Promise<string | null> {
         try {
             const dir = await opendir(config.recording.dir);
             let last: string | null = null;
             let lastTs = 0;
 
             for await (const entry of dir) {
-                if (!entry.name.endsWith(".pbr")) continue;
+                if (!entry.name.endsWith(extension)) continue;
                 const ts = parseInt(entry.name);
                 if (ts > lastTs) {
                     lastTs = ts;
@@ -226,6 +265,9 @@ export class RecordingService {
                 tag: toLong(pixel.tag)
             }));
 
+        /* width/height are only set on the bridging keyframe written
+         * right after a fresh header, or on a future resize; routine
+         * re-keyframing doesn't need to repeat them */
         await this.writeChunk(
             RecordingChunk.encode({
                 keyframe: {
