@@ -5,7 +5,10 @@ import { snowflake } from "@utils";
 
 export class BanRepository extends BaseRepository<MongoBan> {
     protected constructor(collection: Collection<MongoBan>) {
-        super(collection, ["_id", "player"]);
+        // Only "_id" is cached: "player" is not unique (a player can have
+        // many ban documents over time), so it can't safely back a
+        // single-entry secondary-key cache lookup.
+        super(collection, ["_id"]);
     }
 
     static async init(collection: Collection<MongoBan>) {
@@ -25,6 +28,17 @@ export class BanRepository extends BaseRepository<MongoBan> {
             moderator,
             reason,
             until
+        });
+    }
+
+    // Always hits the DB: the "active ban for this player" query depends on
+    // revokedAt/until, not just the player field, so it can't be served from
+    // the generic single-field cache.
+    async findActiveByPlayer(player: bigint) {
+        return this.collection.findOne({
+            player,
+            revokedAt: { $exists: false },
+            $or: [{ until: null }, { until: { $gt: new Date() } }]
         });
     }
 

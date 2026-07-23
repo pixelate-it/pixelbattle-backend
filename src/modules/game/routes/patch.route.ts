@@ -55,14 +55,10 @@ export const patch: RouteOptions<
     async handler(request, response) {
         const updates = request.body;
 
-        const updated =
-            await request.server.repository.games.collection.findOneAndUpdate(
-                {
-                    _id: request.server.game._id
-                },
-                { $set: updates },
-                { returnDocument: "after" }
-            );
+        const updated = await request.server.repository.games.updateOne(
+            { _id: request.server.game._id },
+            { $set: updates }
+        );
 
         if (!updated) throw new EntityNotFoundError("game");
 

@@ -13,6 +13,12 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
     private readonly primaryKey: K;
     private readonly secondaryKeys: Exclude<keyof T, K>[];
 
+    // Monotonic counter used to order cache writes by DB-response completion
+    // time rather than by which call happens to resume first, so a write
+    // from a stale/overlapping request can't clobber a newer one.
+    private writeSeq = 0;
+    private readonly docSeq = new Map<string, number>();
+
     constructor(
         readonly collection: Collection<T>,
         cacheKeys: (keyof T)[] = ["_id" as any],
@@ -24,10 +30,27 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
 
     // === Вспомогательные методы кэша ===
 
-    protected saveToCache(document: T | null): T | null {
+    protected nextSeq(): number {
+        return ++this.writeSeq;
+    }
+
+    private masterKeyOf(document: T): string {
+        return `${String(this.primaryKey)}:${document[this.primaryKey]}`;
+    }
+
+    private admitWrite(masterKey: string, seq: number): boolean {
+        const last = this.docSeq.get(masterKey) ?? 0;
+        if (seq < last) return false;
+        this.docSeq.set(masterKey, seq);
+        return true;
+    }
+
+    protected saveToCache(document: T | null, seq = this.nextSeq()): T | null {
         if (!document) return null;
 
-        const masterKey = `${String(this.primaryKey)}:${document[this.primaryKey]}`;
+        const masterKey = this.masterKeyOf(document);
+        if (!this.admitWrite(masterKey, seq)) return document;
+
         this.cache.set(masterKey, document, this.cacheTTL);
 
         for (const key of this.secondaryKeys) {
@@ -44,8 +67,10 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
         return document;
     }
 
-    protected evictCache(document: T): void {
-        const masterKey = `${String(this.primaryKey)}:${document[this.primaryKey]}`;
+    protected evictCache(document: T, seq = this.nextSeq()): void {
+        const masterKey = this.masterKeyOf(document);
+        if (!this.admitWrite(masterKey, seq)) return;
+
         this.cache.del(masterKey);
 
         for (const key of this.secondaryKeys) {
@@ -86,11 +111,17 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
         const cached = this.cache.get(key);
         if (cached) return this.resolveCached(cached);
 
+        // Captured before the query is even sent, not after it resolves: a
+        // read reflects whatever the DB had at issue time, not at response
+        // time, so a slow read that started before a concurrent write must
+        // not be able to out-rank that write's cache eviction just because
+        // its response happened to arrive later.
+        const seq = this.nextSeq();
         const doc = await this.collection.findOne(
             { [field]: value } as Filter<T>,
             options
         );
-        return this.saveToCache(doc as T | null);
+        return this.saveToCache(doc as T | null, seq);
     }
 
     async findById(id: T[K], options?: FindOptions): Promise<T | null> {
@@ -112,8 +143,9 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
             }
         }
 
+        const seq = this.nextSeq();
         const doc = await this.collection.findOne(filter, options);
-        return this.saveToCache(doc as T | null);
+        return this.saveToCache(doc as T | null, seq);
     }
 
     async countDocuments(filter: Filter<T> = {}): Promise<number> {
@@ -136,19 +168,24 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
 
         if (!result) return null;
 
+        // Assigned immediately once the DB has responded, so this update's
+        // cache writes are ordered against any other concurrent write to the
+        // same document by DB-response order, not by JS scheduling order.
+        const seq = this.nextSeq();
+
         const targetDoc = result as T;
-        const masterKey = `${String(this.primaryKey)}:${targetDoc[this.primaryKey]}`;
+        const masterKey = this.masterKeyOf(targetDoc);
 
         const cachedOld = this.cache.get(masterKey);
 
         if (cachedOld && typeof cachedOld === "object") {
-            this.evictCache(cachedOld as T);
-        } else {
+            this.evictCache(cachedOld as T, seq);
+        } else if (this.admitWrite(masterKey, seq)) {
             this.cache.del(masterKey);
         }
 
         if (returnAfter) {
-            this.saveToCache(targetDoc);
+            this.saveToCache(targetDoc, seq);
         }
 
         return targetDoc;
@@ -161,11 +198,12 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
         if (!doc) return null;
 
         const targetDoc = doc as T;
-        this.evictCache(targetDoc);
 
         await this.collection.deleteOne({
             [this.primaryKey]: targetDoc[this.primaryKey]
         } as Filter<T>);
+
+        this.evictCache(targetDoc, this.nextSeq());
 
         return targetDoc;
     }
