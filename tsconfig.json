@@ -23,7 +23,7 @@
         "noUnusedParameters": false,
         "noPropertyAccessFromIndexSignature": false,
 
-        "types": ["bun", "node", "ws", "uuid"],
+        "types": ["bun", "ws", "uuid"],
 
         "paths": {
             "@core/*": ["./src/core/*"],
@@ -33,7 +33,8 @@
             "@utils": ["./src/utils"],
             "@utils/*": ["./src/utils/*"],
 
-            "@shared": ["./shared"]
+            "@shared": ["./shared"],
+            "@protocol": ["./proto"]
         }
     },
     "include": ["./src/types/**/*.d.ts", "./src/**/*.ts", "./scripts/*.ts"],
