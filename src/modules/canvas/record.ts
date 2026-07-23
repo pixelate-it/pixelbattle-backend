@@ -2,6 +2,7 @@ import { copyFile, mkdir, open, opendir } from "fs/promises";
 import type { FileHandle } from "fs/promises";
 import { basename, join } from "path";
 import Long from "long";
+import type { FastifyBaseLogger } from "fastify";
 import { RecordingChunk } from "@proto";
 import type { CanvasService } from "./service";
 import { config } from "@core/config";
@@ -11,6 +12,12 @@ const KEYFRAME_MAX_INTERVAL_MS = 60_000 * 10;
 
 const LEGACY_EXTENSION = ".pbr";
 const EXTENSION = ".mltn";
+
+// Only the "newest recording file" filename shape - epoch-ms timestamp plus
+// either the current or legacy extension. Anything else in the recordings
+// directory (stray files, partial writes with unexpected names) is ignored
+// instead of being fed to parseInt.
+const RECORDING_FILENAME = /^(\d+)(\.mltn|\.pbr)$/;
 
 const toLong = (value: bigint | null | undefined): Long | undefined =>
     value != null ? Long.fromBigInt(value) : undefined;
@@ -26,10 +33,13 @@ export class RecordingService {
     private deltasSinceKeyframe = 0;
     private lastKeyframeAt = 0;
 
-    private constructor(private readonly canvas: CanvasService) {}
+    private constructor(
+        private readonly canvas: CanvasService,
+        private readonly logger: FastifyBaseLogger,
+    ) {}
 
-    static async create(canvas: CanvasService) {
-        const service = new RecordingService(canvas);
+    static async create(canvas: CanvasService, logger: FastifyBaseLogger) {
+        const service = new RecordingService(canvas, logger);
         await service.init();
         return service;
     }
@@ -56,7 +66,7 @@ export class RecordingService {
         } else {
             const filename = join(
                 config.recording.dir,
-                `${Date.now()}${EXTENSION}`
+                `${Date.now()}${EXTENSION}`,
             );
             this.file = await open(filename, "a");
 
@@ -65,9 +75,9 @@ export class RecordingService {
                     header: {
                         version: 2,
                         name: config.recording.name,
-                        startedAt: Long.fromNumber(Date.now())
-                    }
-                }).finish()
+                        startedAt: Long.fromNumber(Date.now()),
+                    },
+                }).finish(),
             );
 
             /* the header no longer carries width/height, so the first
@@ -78,9 +88,9 @@ export class RecordingService {
                     keyframe: {
                         timestamp: Long.fromNumber(Date.now()),
                         width: this.canvas.width,
-                        height: this.canvas.height
-                    }
-                }).finish()
+                        height: this.canvas.height,
+                    },
+                }).finish(),
             );
 
             this.lastKeyframeAt = Date.now();
@@ -90,7 +100,7 @@ export class RecordingService {
     private async migrateLegacyFile(legacyPath: string): Promise<string> {
         const newPath = join(
             config.recording.dir,
-            basename(legacyPath, LEGACY_EXTENSION) + EXTENSION
+            basename(legacyPath, LEGACY_EXTENSION) + EXTENSION,
         );
 
         await copyFile(legacyPath, newPath);
@@ -106,7 +116,17 @@ export class RecordingService {
 
             for await (const entry of dir) {
                 if (!entry.name.endsWith(extension)) continue;
-                const ts = parseInt(entry.name);
+
+                const match = entry.name.match(RECORDING_FILENAME);
+                if (!match) {
+                    this.logger.warn(
+                        { file: entry.name },
+                        "recording.skip_unrecognized_filename",
+                    );
+                    continue;
+                }
+
+                const ts = parseInt(match[1]);
                 if (ts > lastTs) {
                     lastTs = ts;
                     last = join(config.recording.dir, entry.name);
@@ -145,16 +165,30 @@ export class RecordingService {
 
             while (true) {
                 const { bytesRead } = await file.read(lengthBuf, 0, 4);
-                if (bytesRead < 4) break;
+                if (bytesRead === 0) break; // clean EOF, nothing more to read
+
+                if (bytesRead < 4) {
+                    this.logger.warn(
+                        { file: filepath, bytesRead },
+                        "recording.truncated_chunk_length",
+                    );
+                    break;
+                }
 
                 const chunkLen = lengthBuf.readUInt32BE();
                 const chunkBuf = Buffer.alloc(chunkLen);
                 const { bytesRead: chunkRead } = await file.read(
                     chunkBuf,
                     0,
-                    chunkLen
+                    chunkLen,
                 );
-                if (chunkRead < chunkLen) break;
+                if (chunkRead < chunkLen) {
+                    this.logger.warn(
+                        { file: filepath, chunkLen, chunkRead },
+                        "recording.truncated_chunk_body",
+                    );
+                    break;
+                }
 
                 try {
                     const chunk = RecordingChunk.decode(chunkBuf);
@@ -168,9 +202,9 @@ export class RecordingService {
                                     {
                                         color: p.color!,
                                         author: fromLong(p.author),
-                                        tag: fromLong(p.tag)
-                                    }
-                                ])
+                                        tag: fromLong(p.tag),
+                                    },
+                                ]),
                         );
                         pendingDeltas = [];
                     } else if (chunk.delta) {
@@ -180,11 +214,15 @@ export class RecordingService {
                                 id: c.id!,
                                 color: c.color!,
                                 author: fromLong(c.author),
-                                tag: fromLong(c.tag)
+                                tag: fromLong(c.tag),
                             }));
                         pendingDeltas.push(changes);
                     }
-                } catch {
+                } catch (err) {
+                    this.logger.warn(
+                        { file: filepath, err },
+                        "recording.corrupt_chunk",
+                    );
                     break;
                 }
             }
@@ -218,7 +256,15 @@ export class RecordingService {
     }
 
     public async writeDelta(changedPixelIds: Set<number>) {
-        if (!this.file || !changedPixelIds.size) return;
+        if (!changedPixelIds.size) return;
+
+        if (!this.file) {
+            this.logger.error(
+                { pixelCount: changedPixelIds.size },
+                "recording.write_skipped_no_file_handle",
+            );
+            return;
+        }
 
         const changes = Array.from(changedPixelIds).map((id) => {
             const pixel = this.canvas.getPixel(id)!;
@@ -226,7 +272,7 @@ export class RecordingService {
                 id,
                 color: this.canvas.getColor(id),
                 author: toLong(pixel.author),
-                tag: toLong(pixel.tag)
+                tag: toLong(pixel.tag),
             };
         });
 
@@ -234,9 +280,9 @@ export class RecordingService {
             RecordingChunk.encode({
                 delta: {
                     timestamp: Long.fromNumber(Date.now()),
-                    changes
-                }
-            }).finish()
+                    changes,
+                },
+            }).finish(),
         );
 
         this.deltasSinceKeyframe += changedPixelIds.size;
@@ -249,20 +295,23 @@ export class RecordingService {
     }
 
     private async writeKeyframe() {
-        if (!this.file) return;
+        if (!this.file) {
+            this.logger.error({}, "recording.write_skipped_no_file_handle");
+            return;
+        }
 
         const pixels = Array.from(this.canvas.pixels.entries())
             .filter(
                 ([id, pixel]) =>
                     pixel.author !== null ||
                     pixel.tag !== null ||
-                    this.canvas.getColor(id) !== 0xffffff
+                    this.canvas.getColor(id) !== 0xffffff,
             )
             .map(([id, pixel]) => ({
                 id,
                 color: this.canvas.getColor(id),
                 author: toLong(pixel.author),
-                tag: toLong(pixel.tag)
+                tag: toLong(pixel.tag),
             }));
 
         /* width/height are only set on the bridging keyframe written
@@ -272,9 +321,9 @@ export class RecordingService {
             RecordingChunk.encode({
                 keyframe: {
                     timestamp: Long.fromNumber(Date.now()),
-                    pixels
-                }
-            }).finish()
+                    pixels,
+                },
+            }).finish(),
         );
         await this.file.datasync();
 
@@ -283,7 +332,13 @@ export class RecordingService {
     }
 
     private async writeChunk(data: Uint8Array) {
-        if (!this.file) return;
+        if (!this.file) {
+            this.logger.error(
+                { bytes: data.byteLength },
+                "recording.chunk_dropped_no_file_handle",
+            );
+            return;
+        }
 
         const buf = Buffer.allocUnsafe(4 + data.byteLength);
 

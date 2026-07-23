@@ -11,10 +11,10 @@ export const canvas = fp(
     async function canvas(app) {
         const service = await CanvasService.create(
             app.game.width,
-            app.game.height
+            app.game.height,
         );
 
-        service.recording = await RecordingService.create(service);
+        service.recording = await RecordingService.create(service, app.log);
 
         app.addHook("onClose", async () => {
             await Promise.race([
@@ -23,14 +23,17 @@ export const canvas = fp(
                     await service.recording?.close();
                 })(),
                 new Promise((_, reject) =>
-                    setTimeout(() => reject(new Error("onClose timeout")), 7500)
-                )
+                    setTimeout(
+                        () => reject(new Error("onClose timeout")),
+                        7500,
+                    ),
+                ),
             ]).catch((err) => app.log.error(err, "onClose failed"));
         });
         app.decorate("canvas", service);
     },
     {
         name: "canvas",
-        dependencies: ["repository", "game"]
-    }
+        dependencies: ["repository", "game"],
+    },
 );

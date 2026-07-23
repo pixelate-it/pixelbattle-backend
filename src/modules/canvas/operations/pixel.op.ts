@@ -6,8 +6,62 @@ import { UserRole } from "@modules/users";
 import { Envelope } from "@proto";
 import { Cooldown } from "@utils/cooldown";
 import { broadcast, getIpAddress, translate } from "@utils";
+import { config } from "@core/config";
+import type { FastifyRequest } from "fastify";
 
 const cooldown = new Cooldown<bigint>(15000);
+
+const TIMING_SWEEP_IDLE_MS = 30 * 60 * 1000;
+const timing = new Map<bigint, { lastAt: number; streak: number }>();
+
+setInterval(() => {
+    const now = Date.now();
+    for (const [userId, state] of timing) {
+        if (now - state.lastAt > TIMING_SWEEP_IDLE_MS) timing.delete(userId);
+    }
+}, TIMING_SWEEP_IDLE_MS);
+
+function timingPenalty(
+    userId: bigint,
+    expectedCooldown: number,
+    request: FastifyRequest
+): number {
+    const now = Date.now();
+    const state = timing.get(userId);
+
+    if (!state) {
+        timing.set(userId, { lastAt: now, streak: 0 });
+        return 0;
+    }
+
+    const delta = now - state.lastAt;
+    const drift = Math.abs(delta - expectedCooldown);
+    const suspicious = drift <= config.security.timing.jitterToleranceMs;
+
+    state.streak = suspicious ? state.streak + 1 : 0;
+    state.lastAt = now;
+
+    if (state.streak < config.security.timing.streakThreshold) return 0;
+
+    const strikeIndex = state.streak - config.security.timing.streakThreshold + 1;
+    const penalty = Math.min(
+        config.security.timing.basePenaltyMs * strikeIndex,
+        config.security.timing.maxPenaltyMs
+    );
+
+    request.server.log.info(
+        {
+            id: userId.toString(),
+            streak: state.streak,
+            driftMs: drift,
+            penaltyMs: penalty,
+            enforced: config.security.timing.enforcePenalty
+        },
+        "pixel.suspicious_timing"
+    );
+
+    return config.security.timing.enforcePenalty ? penalty : 0;
+}
 
 export const pixel: WebSocketOperation = {
     payload: "pixel",
@@ -47,8 +101,16 @@ export const pixel: WebSocketOperation = {
         const px = request.server.canvas.getPixel(id);
         if (!px) throw new EntityNotFoundError("pixel");
 
-        if (user.role < UserRole.Academy)
-            cooldown.set(user._id, request.server.game.cooldown);
+        if (user.role < UserRole.Academy) {
+            const penalty = timingPenalty(
+                user._id,
+                request.server.game.cooldown,
+                request
+            );
+            cooldown.set(user._id, request.server.game.cooldown + penalty);
+        }
+
+        const cooldownUntil = cooldown.get(user._id);
 
         const tag = user.role >= UserRole.Academy ? null : user.tag;
 
@@ -81,7 +143,10 @@ export const pixel: WebSocketOperation = {
             timestamp: Date.now(),
             correlationId: message.id,
             server: {
-                pixel: sp
+                pixel: sp,
+                ...(cooldownUntil !== undefined && {
+                    cooldown: { until: cooldownUntil }
+                })
             }
         }).finish();
 

@@ -51,7 +51,67 @@ export const config = {
             maxConnectionsPerIp: import.meta.env
                 .WEBSOCKET_MAX_CONNECTIONS_PER_IP
                 ? parseInt(import.meta.env.WEBSOCKET_MAX_CONNECTIONS_PER_IP)
+                : 20,
+            lockout: {
+                strikesBeforeLockout: import.meta.env
+                    .WEBSOCKET_LOCKOUT_STRIKES
+                    ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_STRIKES)
+                    : 3,
+                baseDurationMs: import.meta.env.WEBSOCKET_LOCKOUT_BASE_MS
+                    ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_BASE_MS)
+                    : 5_000,
+                multiplier: import.meta.env.WEBSOCKET_LOCKOUT_MULTIPLIER
+                    ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_MULTIPLIER)
+                    : 4,
+                maxDurationMs: import.meta.env.WEBSOCKET_LOCKOUT_MAX_MS
+                    ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_MAX_MS)
+                    : 1_800_000,
+                violationWindowMs: import.meta.env.WEBSOCKET_LOCKOUT_WINDOW_MS
+                    ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_WINDOW_MS)
+                    : 300_000
+            },
+            rotation: {
+                intervalMs: import.meta.env.WEBSOCKET_ROTATION_INTERVAL_MS
+                    ? parseInt(import.meta.env.WEBSOCKET_ROTATION_INTERVAL_MS)
+                    : 900_000,
+                maxMessages: import.meta.env.WEBSOCKET_ROTATION_MAX_MESSAGES
+                    ? parseInt(import.meta.env.WEBSOCKET_ROTATION_MAX_MESSAGES)
+                    : 2000
+            }
+        },
+        pow: {
+            baseDifficulty: import.meta.env.POW_BASE_DIFFICULTY
+                ? parseInt(import.meta.env.POW_BASE_DIFFICULTY)
+                : 3,
+            maxDifficulty: import.meta.env.POW_MAX_DIFFICULTY
+                ? parseInt(import.meta.env.POW_MAX_DIFFICULTY)
+                : 5,
+            highLoadOnlineThreshold: import.meta.env.POW_HIGH_LOAD_ONLINE
+                ? parseInt(import.meta.env.POW_HIGH_LOAD_ONLINE)
+                : 300,
+            highLoadIpConnectionThreshold: import.meta.env
+                .POW_HIGH_LOAD_IP_CONN
+                ? parseInt(import.meta.env.POW_HIGH_LOAD_IP_CONN)
+                : 5,
+            violationRateThreshold: import.meta.env
+                .POW_VIOLATION_RATE_THRESHOLD
+                ? parseInt(import.meta.env.POW_VIOLATION_RATE_THRESHOLD)
                 : 20
+        },
+        timing: {
+            jitterToleranceMs: import.meta.env.PIXEL_TIMING_JITTER_MS
+                ? parseInt(import.meta.env.PIXEL_TIMING_JITTER_MS)
+                : 30,
+            streakThreshold: import.meta.env.PIXEL_TIMING_STREAK_THRESHOLD
+                ? parseInt(import.meta.env.PIXEL_TIMING_STREAK_THRESHOLD)
+                : 5,
+            basePenaltyMs: import.meta.env.PIXEL_TIMING_BASE_PENALTY_MS
+                ? parseInt(import.meta.env.PIXEL_TIMING_BASE_PENALTY_MS)
+                : 150,
+            maxPenaltyMs: import.meta.env.PIXEL_TIMING_MAX_PENALTY_MS
+                ? parseInt(import.meta.env.PIXEL_TIMING_MAX_PENALTY_MS)
+                : 2000,
+            enforcePenalty: import.meta.env.PIXEL_TIMING_ENFORCE === "true"
         },
         tokenEntropyBytes: 32
     },

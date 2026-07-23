@@ -26,3 +26,69 @@ export class Cooldown<K> {
         }
     }
 }
+
+export interface EscalatingLockoutOptions {
+    strikesBeforeLockout: number;
+    baseDurationMs: number;
+    multiplier: number;
+    maxDurationMs: number;
+    violationWindowMs: number;
+}
+
+export class EscalatingLockout<K> {
+    private strikes = new Map<K, { count: number; windowStart: number }>();
+    private lockouts: Cooldown<K>;
+
+    constructor(private opts: EscalatingLockoutOptions) {
+        this.lockouts = new Cooldown<K>(60_000);
+        setInterval(() => this.sweep(), opts.violationWindowMs);
+    }
+
+    recordViolation(key: K): void {
+        const now = Date.now();
+        const entry = this.strikes.get(key);
+
+        if (!entry || now - entry.windowStart > this.opts.violationWindowMs) {
+            this.strikes.set(key, { count: 1, windowStart: now });
+            return;
+        }
+
+        entry.count++;
+
+        if (entry.count >= this.opts.strikesBeforeLockout) {
+            const strikeIndex = entry.count - this.opts.strikesBeforeLockout;
+            const duration = Math.min(
+                this.opts.baseDurationMs * this.opts.multiplier ** strikeIndex,
+                this.opts.maxDurationMs
+            );
+            this.lockouts.set(key, duration);
+        }
+    }
+
+    isLockedOut(key: K): boolean {
+        return this.lockouts.has(key);
+    }
+
+    remainingLockoutMs(key: K): number {
+        const until = this.lockouts.get(key);
+        return until ? Math.max(0, until - Date.now()) : 0;
+    }
+
+    activeViolationCount(): number {
+        const now = Date.now();
+        let total = 0;
+        for (const { count, windowStart } of this.strikes.values()) {
+            if (now - windowStart <= this.opts.violationWindowMs) total += count;
+        }
+        return total;
+    }
+
+    private sweep(): void {
+        const now = Date.now();
+        for (const [key, entry] of this.strikes) {
+            if (now - entry.windowStart > this.opts.violationWindowMs) {
+                this.strikes.delete(key);
+            }
+        }
+    }
+}

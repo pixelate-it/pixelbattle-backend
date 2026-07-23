@@ -4,6 +4,8 @@ import { WebSocketError } from "@core/errors";
 import { bindUser } from "@core/hooks";
 import { Envelope } from "@proto";
 import { broadcast, getIpAddress, pow, TemporaryId } from "@utils";
+import { EscalatingLockout } from "@utils/cooldown";
+import { SocketCloseCode } from "@protocol";
 import type { WebSocketOperation, WebSocketOperationsMap } from "./types";
 
 import { ping } from "@modules/root";
@@ -17,6 +19,10 @@ const operations: WebSocketOperationsMap = new Map(
 );
 
 const connectionsByIp = new Map<string, number>();
+
+const ipLockout = new EscalatingLockout<string>(
+    config.security.websocket.lockout
+);
 
 function acquireIpSlot(ip: string): boolean {
     const current = connectionsByIp.get(ip) ?? 0;
@@ -46,6 +52,15 @@ export const websocket = fp(
         await app.register(async (app) => {
             await app.register(bindUser);
 
+            app.addHook("onRequest", async (request, reply) => {
+                const origin = request.headers.origin;
+
+                if (!origin || origin !== config.frontend.origin) {
+                    ipLockout.recordViolation(getIpAddress(request));
+                    return reply.code(403).send();
+                }
+            });
+
             app.get(
                 "/socket",
                 {
@@ -60,6 +75,11 @@ export const websocket = fp(
                 (socket, request) => {
                     const ip = getIpAddress(request);
 
+                    if (ipLockout.isLockedOut(ip)) {
+                        socket.close(SocketCloseCode.LOCKED_OUT, "locked out");
+                        return;
+                    }
+
                     if (!acquireIpSlot(ip)) {
                         socket.close(1008, "too many connections");
                         return;
@@ -68,18 +88,28 @@ export const websocket = fp(
                     socket.binaryType = "arraybuffer";
                     const tid = new TemporaryId();
                     const challenge = pow.generate();
+                    const difficulty = pow.getDifficulty({
+                        onlineCount: clients.all.size,
+                        ipConnectionCount: connectionsByIp.get(ip) ?? 0,
+                        recentViolations: ipLockout.activeViolationCount()
+                    });
 
                     socket.send(
                         JSON.stringify({
                             challenge,
-                            difficulty: pow.DIFFICULTY
+                            difficulty
                         })
                     );
 
                     let solved = false;
+                    let rotationTimer: ReturnType<typeof setTimeout>;
+                    let messagesSinceConnect = 0;
 
                     const timeout = setTimeout(() => {
-                        if (!solved) socket.close(1008);
+                        if (!solved) {
+                            ipLockout.recordViolation(ip);
+                            socket.close(1008);
+                        }
                     }, pow.TIMEOUT);
 
                     socket.once("close", () => {
@@ -96,6 +126,7 @@ export const websocket = fp(
                         );
 
                         clearTimeout(timeout);
+                        clearTimeout(rotationTimer);
                     });
 
                     socket.once("message", (data: ArrayBuffer) => {
@@ -103,24 +134,38 @@ export const websocket = fp(
                             const text = new TextDecoder().decode(data);
                             const { nonce } = JSON.parse(text);
 
-                            if (!nonce || !pow.check(challenge, nonce)) {
+                            if (!nonce || !pow.check(challenge, nonce, difficulty)) {
+                                ipLockout.recordViolation(ip);
                                 return socket.close(1008);
                             }
 
                             solved = true;
                             clearTimeout(timeout);
                         } catch {
+                            ipLockout.recordViolation(ip);
                             return socket.close(1007);
                         }
+
+                        rotationTimer = setTimeout(() => {
+                            socket.close(
+                                SocketCloseCode.SERVICE_RESTART,
+                                "session rotation"
+                            );
+                        }, config.security.websocket.rotation.intervalMs);
 
                         let messageWindowStart = Date.now();
                         let messageCount = 0;
 
                         socket.on("message", (data: Uint8Array, isBinary) => {
                             try {
-                                if (!isBinary) return socket.close(1003);
-                                if (!isValidPacket(data.byteLength))
+                                if (!isBinary) {
+                                    ipLockout.recordViolation(ip);
+                                    return socket.close(1003);
+                                }
+                                if (!isValidPacket(data.byteLength)) {
+                                    ipLockout.recordViolation(ip);
                                     return socket.close(1007);
+                                }
 
                                 const now = Date.now();
                                 if (now - messageWindowStart >= 1000) {
@@ -132,13 +177,17 @@ export const websocket = fp(
                                     ++messageCount >
                                     config.security.websocket
                                         .maxMessagesPerSecond
-                                )
+                                ) {
+                                    ipLockout.recordViolation(ip);
                                     return socket.close(1008, "rate limit");
+                                }
 
                                 const message = Envelope.decode(data);
 
-                                if (!message.timestamp)
+                                if (!message.timestamp) {
+                                    ipLockout.recordViolation(ip);
                                     return socket.close(1003);
+                                }
 
                                 const clientTimestamp = Number(
                                     message.timestamp
@@ -155,18 +204,28 @@ export const websocket = fp(
                                             config.security.websocket
                                                 .maxFutureDrift
                                 ) {
+                                    ipLockout.recordViolation(ip);
                                     return socket.close(1003);
                                 }
 
-                                if (message.payload !== "client")
+                                if (message.payload !== "client") {
+                                    ipLockout.recordViolation(ip);
                                     return socket.close(1003);
+                                }
 
                                 const { op } = message.client;
-                                if (op === undefined) return socket.close(1003);
-                                if (!operations.has(op))
+                                if (op === undefined || !operations.has(op)) {
+                                    ipLockout.recordViolation(ip);
                                     return socket.close(1003);
+                                }
 
-                                operations.get(op)!({
+                                const shouldRotate =
+                                    ++messagesSinceConnect >=
+                                    config.security.websocket.rotation
+                                        .maxMessages;
+                                if (shouldRotate) clearTimeout(rotationTimer);
+
+                                const dispatched = operations.get(op)!({
                                     socket,
                                     request,
                                     message,
@@ -186,7 +245,16 @@ export const websocket = fp(
 
                                     socket.send(errorMessage);
                                 });
+
+                                if (shouldRotate)
+                                    dispatched.finally(() =>
+                                        socket.close(
+                                            SocketCloseCode.SERVICE_RESTART,
+                                            "session rotation"
+                                        )
+                                    );
                             } catch {
+                                ipLockout.recordViolation(ip);
                                 socket.close(1007);
                             }
                         });
@@ -198,7 +266,9 @@ export const websocket = fp(
                                 existing &&
                                 existing.readyState === existing.OPEN
                             ) {
-                                existing.close(1000);
+                                existing.close(
+                                    SocketCloseCode.DUPLICATE_SESSION
+                                );
                             }
                             clients.auth.set(request.user._id, socket);
                         }
