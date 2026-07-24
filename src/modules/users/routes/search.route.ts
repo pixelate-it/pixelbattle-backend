@@ -18,22 +18,22 @@ export const search: RouteOptions<
                     type: "string",
                     minLength: 2,
                     maxLength: 20,
-                    pattern: "^[a-zA-Z0-9_-]+$"
-                }
-            }
-        }
+                    pattern: "^[a-zA-Z0-9_-]+$",
+                },
+            },
+        },
     },
     config: {
         rateLimit: {
             max: 10,
-            timeWindow: "5s"
-        }
+            timeWindow: "5s",
+        },
     },
     async handler(request, response) {
         const users = await request.server.repository.users.search(
-            request.query.q
+            request.query.q,
         );
 
         return response.code(200).send(users);
-    }
+    },
 };

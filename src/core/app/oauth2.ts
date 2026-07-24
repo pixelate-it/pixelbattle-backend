@@ -6,7 +6,7 @@ import {
     discordCallback,
     googleCallback,
     twitchCallback,
-    githubCallback
+    githubCallback,
 } from "@modules/auth/routes/login";
 
 declare module "fastify" {
@@ -28,8 +28,8 @@ export const oauth2 = fp(
                     auth: fastifyOauth2.DISCORD_CONFIGURATION,
                     client: {
                         id: config.oauth2.discord.bot.id,
-                        secret: config.oauth2.discord.bot.secret
-                    }
+                        secret: config.oauth2.discord.bot.secret,
+                    },
                 },
                 /*cookie: {
                     secure: true,
@@ -38,8 +38,8 @@ export const oauth2 = fp(
                 startRedirectPath: "/auth/login/discord",
                 callbackUri: new URL(
                     "/auth/login" + discordCallback.url,
-                    config.backend
-                ).href
+                    config.backend,
+                ).href,
             });
 
         if (config.oauth2.google.id)
@@ -49,9 +49,9 @@ export const oauth2 = fp(
                 credentials: {
                     client: {
                         id: config.oauth2.google.id,
-                        secret: config.oauth2.google.secret
+                        secret: config.oauth2.google.secret,
                     },
-                    auth: fastifyOauth2.GOOGLE_CONFIGURATION
+                    auth: fastifyOauth2.GOOGLE_CONFIGURATION,
                 },
                 /*cookie: {
                     secure: true
@@ -59,8 +59,8 @@ export const oauth2 = fp(
                 startRedirectPath: "/auth/login/google",
                 callbackUri: new URL(
                     "/auth/login" + googleCallback.url,
-                    config.backend
-                ).href
+                    config.backend,
+                ).href,
             });
 
         if (config.oauth2.twitch.id)
@@ -70,9 +70,9 @@ export const oauth2 = fp(
                 credentials: {
                     client: {
                         id: config.oauth2.twitch.id,
-                        secret: config.oauth2.twitch.secret
+                        secret: config.oauth2.twitch.secret,
                     },
-                    auth: fastifyOauth2.TWITCH_CONFIGURATION
+                    auth: fastifyOauth2.TWITCH_CONFIGURATION,
                 },
                 /*cookie: {
                     secure: true
@@ -80,12 +80,12 @@ export const oauth2 = fp(
                 startRedirectPath: "/auth/login/twitch",
                 callbackUri: new URL(
                     "/auth/login" + twitchCallback.url,
-                    config.backend
+                    config.backend,
                 ).href,
                 tokenRequestParams: {
                     client_id: config.oauth2.twitch.id,
-                    client_secret: config.oauth2.twitch.secret
-                }
+                    client_secret: config.oauth2.twitch.secret,
+                },
             });
 
         if (config.oauth2.github.id)
@@ -95,9 +95,9 @@ export const oauth2 = fp(
                 credentials: {
                     client: {
                         id: config.oauth2.github.id,
-                        secret: config.oauth2.github.secret
+                        secret: config.oauth2.github.secret,
                     },
-                    auth: fastifyOauth2.GITHUB_CONFIGURATION
+                    auth: fastifyOauth2.GITHUB_CONFIGURATION,
                 },
                 /*cookie: {
                     secure: true
@@ -105,9 +105,9 @@ export const oauth2 = fp(
                 startRedirectPath: "/auth/login/github",
                 callbackUri: new URL(
                     "/auth/login" + githubCallback.url,
-                    config.backend
-                ).href
+                    config.backend,
+                ).href,
             });
     },
-    { name: "oauth2" }
+    { name: "oauth2" },
 );

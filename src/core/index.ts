@@ -14,7 +14,7 @@ import {
     plugins,
     repository,
     routes,
-    websocket
+    websocket,
 } from "@core/app";
 
 import "./hello";
@@ -31,12 +31,12 @@ const app = fastify({
                           return {
                               method: req.method,
                               url: req.url,
-                              ip: req.headers["cf-connecting-ip"] ?? req.ip
+                              ip: req.headers["cf-connecting-ip"] ?? req.ip,
                           };
-                      }
-                  }
+                      },
+                  },
               },
-    pluginTimeout: 120000
+    pluginTimeout: 120000,
 });
 
 (async () => {
@@ -51,7 +51,7 @@ const app = fastify({
         oauth2,
         websocket,
         hooks,
-        routes
+        routes,
     ]) {
         konsole.write(`Loading "${decorator.name}" plugin...`);
         await app.register(decorator);
@@ -63,6 +63,8 @@ const app = fastify({
 
     app.listen({
         host: "0.0.0.0",
-        port: process.env.LISTEN_PORT ? parseInt(process.env.LISTEN_PORT) : 8080
+        port: process.env.LISTEN_PORT
+            ? parseInt(process.env.LISTEN_PORT)
+            : 8080,
     }).then(console.log);
 })();

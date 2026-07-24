@@ -17,11 +17,11 @@ export const ping: WebSocketOperation = {
                 pong: {
                     senderSendTime: ping.senderSendTime,
                     receiverReceiveTime,
-                    receiverSendTime: Date.now()
-                }
-            }
+                    receiverSendTime: Date.now(),
+                },
+            },
         }).finish();
 
         socket.send(pong);
-    }
+    },
 };

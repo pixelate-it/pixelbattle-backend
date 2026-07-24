@@ -11,7 +11,7 @@ export class GoogleAuthHelper extends AuthHelper<GoogleUser> {
 
     protected getAuthHeaders(): Record<string, string> {
         return {
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
         };
     }
 
@@ -21,7 +21,7 @@ export class GoogleAuthHelper extends AuthHelper<GoogleUser> {
 
         const response = await fetch(url.toString(), {
             method: "GET",
-            headers: this.getAuthHeaders()
+            headers: this.getAuthHeaders(),
         });
 
         const data = (await response.json()) as GoogleUser;

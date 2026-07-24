@@ -10,7 +10,7 @@ export class NotFoundError extends ApiError {
 
         this.data = {
             method: request.method,
-            url: request.url
+            url: request.url,
         };
     }
 }

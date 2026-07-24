@@ -5,7 +5,7 @@ import {
     EntityNotFoundError,
     InvalidDateError,
     NotAllowedError,
-    AlreadyBannedError
+    AlreadyBannedError,
 } from "@core/errors/api";
 import { Envelope } from "@proto";
 import { webhook } from "@utils";
@@ -29,26 +29,26 @@ export const post: RouteOptions<
                     type: "string",
                     minLength: 16,
                     maxLength: 20,
-                    pattern: "^[1-9][0-9]*$"
+                    pattern: "^[1-9][0-9]*$",
                 },
                 reason: {
                     type: "string",
                     minLength: 1,
                     maxLength: 255,
-                    nullable: true
+                    nullable: true,
                 },
                 until: {
                     type: "integer",
-                    nullable: true
-                }
-            }
-        }
+                    nullable: true,
+                },
+            },
+        },
     },
     config: {
         rateLimit: {
             max: 5,
-            timeWindow: "3s"
-        }
+            timeWindow: "3s",
+        },
     },
     async handler(request, response) {
         const { id, reason = null, until = null } = request.body;
@@ -58,14 +58,14 @@ export const post: RouteOptions<
             throw new InvalidDateError(until ?? 0);
 
         const player = await request.server.repository.users.findById(
-            BigInt(id)
+            BigInt(id),
         );
 
         if (!player) throw new EntityNotFoundError("user");
         if (player.role >= request.user!.role) throw new NotAllowedError(id);
         if (player.banned) {
             const ban = await request.server.repository.bans.findById(
-                player.banned
+                player.banned,
             );
 
             if (ban) {
@@ -78,14 +78,14 @@ export const post: RouteOptions<
             player: player._id,
             moderator: request.user!._id,
             reason,
-            until: until !== null ? new Date(until) : null
+            until: until !== null ? new Date(until) : null,
         });
 
         await request.server.repository.users.updateOne(
             { _id: player._id },
             {
-                $set: { banned: ban._id }
-            }
+                $set: { banned: ban._id },
+            },
         );
 
         const ws = clients.auth.get(player._id);
@@ -93,7 +93,7 @@ export const post: RouteOptions<
             const message = Envelope.encode({
                 id: 0,
                 timestamp: Date.now(),
-                server: { user: { banned: Long.fromBigInt(ban._id) } }
+                server: { user: { banned: Long.fromBigInt(ban._id) } },
             }).finish();
 
             ws.send(message);
@@ -104,5 +104,5 @@ export const post: RouteOptions<
             .catch(() => {});
 
         return response.code(200).send(ban);
-    }
+    },
 };

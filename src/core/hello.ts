@@ -4,7 +4,7 @@ const splitAt = 60;
 
 export default (function () {
     const art = readFileSync(import.meta.dirname + "/hello.txt", {
-        encoding: "utf-8"
+        encoding: "utf-8",
     }).toString();
     const lines = art.split("\n");
 
@@ -30,6 +30,6 @@ export default (function () {
         "    mirdukkkkk",
         "    - https://github.com/mirdukkkkk/",
         "    and contributors!",
-        ""
+        "",
     ].map((str) => console.log(str));
 })();

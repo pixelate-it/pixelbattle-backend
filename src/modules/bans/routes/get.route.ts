@@ -3,7 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { UserRole } from "@modules/users";
 import {
     EntityNotFoundError,
-    NotEnoughPrivilegesError
+    NotEnoughPrivilegesError,
 } from "@core/errors/api";
 
 export const get: RouteOptions<
@@ -22,10 +22,10 @@ export const get: RouteOptions<
                     type: "string",
                     minLength: 16,
                     maxLength: 20,
-                    pattern: "^[1-9][0-9]*$"
-                }
-            }
-        }
+                    pattern: "^[1-9][0-9]*$",
+                },
+            },
+        },
     },
     async handler(request, response) {
         const { id } = request.params;
@@ -39,5 +39,5 @@ export const get: RouteOptions<
             throw new NotEnoughPrivilegesError(UserRole.Academy);
 
         return response.code(200).send(ban);
-    }
+    },
 };

@@ -19,16 +19,16 @@ export const getById: RouteOptions<
                     type: "string",
                     minLength: 16,
                     maxLength: 20,
-                    pattern: "^[1-9][0-9]*$"
-                }
-            }
-        }
+                    pattern: "^[1-9][0-9]*$",
+                },
+            },
+        },
     },
     config: {
         rateLimit: {
             max: 5,
-            timeWindow: "1s"
-        }
+            timeWindow: "1s",
+        },
     },
     async handler(request, response) {
         const id = BigInt(request.params.id);
@@ -39,5 +39,5 @@ export const getById: RouteOptions<
         }
 
         return response.code(200).send(tag);
-    }
+    },
 };

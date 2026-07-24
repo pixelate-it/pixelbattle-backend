@@ -13,7 +13,7 @@ class ModerationWebhook extends DiscordWebhook {
     ban({
         moderator,
         player,
-        ban
+        ban,
     }: {
         moderator: MongoUser;
         player: MongoUser;
@@ -26,23 +26,23 @@ class ModerationWebhook extends DiscordWebhook {
                     name: "Модератор",
                     value:
                         `ID: \`${moderator._id}\`\n` +
-                        `Ник: \`${moderator.username}\``
+                        `Ник: \`${moderator.username}\``,
                 },
                 {
                     name: "Игрок",
                     value:
                         `ID: \`${player._id}\`\n` +
                         `Ник: \`${player.username}\`\n` +
-                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player._id).timestamp / 1000)}>`
+                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player._id).timestamp / 1000)}>`,
                 },
                 {
                     name: "Информация",
                     value:
                         `Причина: \`${ban.reason ? ban.reason : "не указана"}\`\n` +
-                        `Активна до: ${ban.until ? `<t:${Math.floor(ban.until.getTime() / 1000)}>` : "взрыва вселенной"}`
-                }
+                        `Активна до: ${ban.until ? `<t:${Math.floor(ban.until.getTime() / 1000)}>` : "взрыва вселенной"}`,
+                },
             ],
-            color: 0xf35151
+            color: 0xf35151,
         });
     }
 
@@ -52,7 +52,7 @@ class ModerationWebhook extends DiscordWebhook {
         startY,
         endX,
         endY,
-        color
+        color,
     }: {
         moderator: MongoUser;
         startX: number;
@@ -68,18 +68,18 @@ class ModerationWebhook extends DiscordWebhook {
                     name: "Модератор",
                     value:
                         `ID: \`${moderator._id}\`\n` +
-                        `Ник: \`${moderator.username}\``
+                        `Ник: \`${moderator.username}\``,
                 },
                 {
                     name: "Область",
-                    value: `(${startX}, ${startY}) — (${endX}, ${endY})`
+                    value: `(${startX}, ${startY}) — (${endX}, ${endY})`,
                 },
                 {
                     name: "Цвет",
-                    value: translate.string(color)
-                }
+                    value: translate.string(color),
+                },
             ],
-            color: 0xf3d651
+            color: 0xf3d651,
         });
     }
 
@@ -91,17 +91,17 @@ class ModerationWebhook extends DiscordWebhook {
                     name: "Модератор",
                     value:
                         `ID: \`${moderator._id}\`\n` +
-                        `Ник: \`${moderator.username}\``
+                        `Ник: \`${moderator.username}\``,
                 },
                 {
                     name: "Игрок",
                     value:
                         `ID: \`${player._id}\`\n` +
                         `Ник: \`${player.username}\`\n` +
-                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player._id).timestamp / 1000)}>`
-                }
+                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player._id).timestamp / 1000)}>`,
+                },
             ],
-            color: 0x7ad53e
+            color: 0x7ad53e,
         });
     }
 }

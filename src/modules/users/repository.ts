@@ -10,7 +10,7 @@ export class UserRepository extends BaseRepository<MongoUser> {
     static async init(collection: Collection<MongoUser>) {
         await collection.createIndexes([
             { key: { tag: 1 } },
-            { key: { username: 1 }, unique: true }
+            { key: { username: 1 }, unique: true },
         ]);
 
         return new UserRepository(collection);
@@ -33,13 +33,13 @@ export class UserRepository extends BaseRepository<MongoUser> {
     async upsert(
         providerName: string,
         _id: bigint,
-        data: { id: string; username: string }
+        data: { id: string; username: string },
     ) {
         return this.updateOne(
             { _id },
             {
                 $set: {
-                    [`connections.${providerName}`]: { visible: true, ...data }
+                    [`connections.${providerName}`]: { visible: true, ...data },
                 },
                 $setOnInsert: {
                     username: data.username,
@@ -47,10 +47,10 @@ export class UserRepository extends BaseRepository<MongoUser> {
                     badges: 0,
                     avatar: null,
                     banned: null,
-                    role: UserRole.User
-                }
+                    role: UserRole.User,
+                },
             },
-            { upsert: true }
+            { upsert: true },
         );
     }
 }

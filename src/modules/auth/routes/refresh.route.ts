@@ -9,8 +9,8 @@ export const refreshToken: RouteOptions = {
     config: {
         rateLimit: {
             max: 3,
-            timeWindow: "5s"
-        }
+            timeWindow: "5s",
+        },
     },
     async handler(request, response) {
         const token = request.cookies.refresh_token;
@@ -24,7 +24,7 @@ export const refreshToken: RouteOptions = {
 
         const accessToken = request.server.jwt.sign(
             { sub: session.userId.toString(), sid: session._id.toString() },
-            { expiresIn: "15m" }
+            { expiresIn: "15m" },
         );
 
         return response
@@ -32,5 +32,5 @@ export const refreshToken: RouteOptions = {
             .cookie("refresh_token", token, refreshTokenParameters)
             .code(204)
             .send();
-    }
+    },
 };

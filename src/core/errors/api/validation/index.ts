@@ -25,7 +25,7 @@ export class ValidationError extends ApiError {
 
         this.data = {
             errors: schema[0],
-            dataVar: schema[1]
+            dataVar: schema[1],
         };
     }
 }

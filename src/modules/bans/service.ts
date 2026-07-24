@@ -22,12 +22,12 @@ export class BanService {
         for (const ban of expired) {
             await this.app.repository.users.updateOne(
                 { _id: ban.player },
-                { $set: { banned: null } }
+                { $set: { banned: null } },
             );
 
             await this.app.repository.bans.updateOne(
                 { _id: ban._id },
-                { $set: { revokedBy: null, revokedAt: new Date() } }
+                { $set: { revokedBy: null, revokedAt: new Date() } },
             );
 
             const ws = clients.auth.get(ban.player);
@@ -35,7 +35,7 @@ export class BanService {
                 const message = Envelope.encode({
                     id: 0,
                     timestamp: Date.now(),
-                    server: { user: { banned: 0 } }
+                    server: { user: { banned: 0 } },
                 }).finish();
 
                 ws.send(message);

@@ -13,7 +13,7 @@ export class DiscordAuthHelper extends AuthHelper<DiscordUser> {
     protected getAuthHeaders(token: Token): Record<string, string> {
         return {
             "Content-Type": "application/json",
-            Authorization: `${token.token_type} ${token.access_token}`
+            Authorization: `${token.token_type} ${token.access_token}`,
         };
     }
 
@@ -25,9 +25,9 @@ export class DiscordAuthHelper extends AuthHelper<DiscordUser> {
                 body: JSON.stringify({ access_token }),
                 headers: {
                     "Content-Type": "application/json",
-                    Authorization: `Bot ${config.oauth2.discord.bot.token}`
-                }
-            }
+                    Authorization: `Bot ${config.oauth2.discord.bot.token}`,
+                },
+            },
         );
     }
 }

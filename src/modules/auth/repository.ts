@@ -11,7 +11,7 @@ export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
         await collection.createIndexes([
             { key: { token: 1 }, unique: true },
             { key: { userId: 1 } },
-            { key: { lastUsed: 1 }, expireAfterSeconds: 60 * 60 * 24 * 30 }
+            { key: { lastUsed: 1 }, expireAfterSeconds: 60 * 60 * 24 * 30 },
         ]);
 
         return new SessionRepository(collection);
@@ -25,7 +25,7 @@ export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
             ip?: string;
             ua?: string;
         },
-        limit = 5
+        limit = 5,
     ) {
         const { _id, token, userId, ip, ua } = data;
 
@@ -34,7 +34,7 @@ export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
         if (sessionCount >= limit) {
             const oldest = await this.collection.findOne(
                 { userId },
-                { sort: { lastUsed: 1 } }
+                { sort: { lastUsed: 1 } },
             );
 
             if (oldest) {
@@ -49,7 +49,7 @@ export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
             ip: ip ?? null,
             ua: ua ?? null,
             lastUsed: new Date(),
-            createdAt: new Date()
+            createdAt: new Date(),
         });
     }
 

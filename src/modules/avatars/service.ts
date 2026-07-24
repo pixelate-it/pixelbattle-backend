@@ -8,7 +8,7 @@ export class AvatarService {
 
     private constructor(
         private readonly app: FastifyInstance,
-        private readonly dir: string
+        private readonly dir: string,
     ) {}
 
     static async create(app: FastifyInstance, path: string) {
@@ -40,7 +40,7 @@ export class AvatarService {
             await this.app.repository.users.collection
                 .find({ avatar: { $ne: null } })
                 .map((u) => u.avatar as string)
-                .toArray()
+                .toArray(),
         );
 
         const subdirs = await readdir(this.dir, { withFileTypes: true });

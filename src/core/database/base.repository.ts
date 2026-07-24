@@ -4,7 +4,7 @@ import type {
     UpdateFilter,
     FindOptions,
     FindOneAndUpdateOptions,
-    Document
+    Document,
 } from "mongodb";
 import { CacheManager } from "./base.cache";
 
@@ -22,7 +22,7 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
     constructor(
         readonly collection: Collection<T>,
         cacheKeys: (keyof T)[] = ["_id" as any],
-        protected readonly cacheTTL = 60000
+        protected readonly cacheTTL = 60000,
     ) {
         this.primaryKey = cacheKeys[0] as K;
         this.secondaryKeys = cacheKeys.slice(1) as Exclude<keyof T, K>[];
@@ -59,7 +59,7 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
                 this.cache.set(
                     `${String(key)}:${val}`,
                     masterKey,
-                    this.cacheTTL
+                    this.cacheTTL,
                 );
             }
         }
@@ -105,7 +105,7 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
     async findByField<F extends keyof T>(
         field: F,
         value: T[F],
-        options?: FindOptions
+        options?: FindOptions,
     ): Promise<T | null> {
         const key = `${String(field)}:${String(value)}`;
         const cached = this.cache.get(key);
@@ -119,7 +119,7 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
         const seq = this.nextSeq();
         const doc = await this.collection.findOne(
             { [field]: value } as Filter<T>,
-            options
+            options,
         );
         return this.saveToCache(doc as T | null, seq);
     }
@@ -157,13 +157,13 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
     async updateOne(
         filter: Filter<T>,
         update: UpdateFilter<T>,
-        options: FindOneAndUpdateOptions = { returnDocument: "after" }
+        options: FindOneAndUpdateOptions = { returnDocument: "after" },
     ): Promise<T | null> {
         const returnAfter = options.returnDocument !== "before";
 
         const result = await this.collection.findOneAndUpdate(filter, update, {
             ...options,
-            returnDocument: returnAfter ? "after" : "before"
+            returnDocument: returnAfter ? "after" : "before",
         });
 
         if (!result) return null;
@@ -200,7 +200,7 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
         const targetDoc = doc as T;
 
         await this.collection.deleteOne({
-            [this.primaryKey]: targetDoc[this.primaryKey]
+            [this.primaryKey]: targetDoc[this.primaryKey],
         } as Filter<T>);
 
         this.evictCache(targetDoc, this.nextSeq());

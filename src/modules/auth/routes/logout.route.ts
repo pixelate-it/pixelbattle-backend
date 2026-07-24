@@ -16,5 +16,5 @@ export const logout: RouteOptions = {
             .clearCookie("refresh_token", refreshTokenParameters)
             .code(200)
             .send();
-    }
+    },
 };

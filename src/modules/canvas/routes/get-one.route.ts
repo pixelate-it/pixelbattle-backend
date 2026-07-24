@@ -17,34 +17,34 @@ export const getOne: RouteOptions<
                     type: "object",
                     properties: {
                         x: { type: "integer" },
-                        y: { type: "integer" }
+                        y: { type: "integer" },
                     },
                     required: ["x", "y"],
-                    additionalProperties: false
+                    additionalProperties: false,
                 },
                 {
                     type: "object",
                     properties: {
-                        id: { type: "integer" }
+                        id: { type: "integer" },
                     },
                     required: ["id"],
-                    additionalProperties: false
-                }
-            ]
-        }
+                    additionalProperties: false,
+                },
+            ],
+        },
     },
     config: {
         rateLimit: {
             max: 5,
-            timeWindow: "1s"
-        }
+            timeWindow: "1s",
+        },
     },
     async handler(request, response) {
         let point;
         if (request.query.id === undefined)
             point = request.server.canvas.startPoint({
                 x: request.query.x!,
-                y: request.query.y!
+                y: request.query.y!,
             });
         else point = request.query.id;
 
@@ -65,10 +65,10 @@ export const getOne: RouteOptions<
             author: author && {
                 _id: author._id,
                 username: author.username,
-                role: author.role
+                role: author.role,
             },
             tag,
-            color: request.server.canvas.getColor(point)
+            color: request.server.canvas.getColor(point),
         });
-    }
+    },
 };

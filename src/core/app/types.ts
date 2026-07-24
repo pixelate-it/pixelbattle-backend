@@ -11,7 +11,7 @@ export type WebSocketOperationContext = {
 };
 
 export type WebSocketOperationHandler = (
-    ctx: WebSocketOperationContext
+    ctx: WebSocketOperationContext,
 ) => Promise<void>;
 
 export type WebSocketOperation = {

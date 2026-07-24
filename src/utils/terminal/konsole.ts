@@ -1,7 +1,7 @@
 // lol konsole is a reference to kde? xD
 
 export const write = (
-    data: Blob | NodeJS.TypedArray | ArrayBufferLike | string | Bun.BlobPart[]
+    data: Blob | NodeJS.TypedArray | ArrayBufferLike | string | Bun.BlobPart[],
 ) => Bun.write(Bun.stdout, data);
 
 // alternative to process.stdout.clearLine(0)

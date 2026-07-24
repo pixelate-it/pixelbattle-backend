@@ -1,15 +1,12 @@
 export type BadgeIdentificatior =
-    | "DEVELOPER"
-    | "MODERATOR"
-    | "SPONSOR"
-    | "ACTIVE";
+    "DEVELOPER" | "MODERATOR" | "SPONSOR" | "ACTIVE";
 
 export class BadgesGenerator {
     public static readonly badges = new Map<BadgeIdentificatior, bigint>([
         ["DEVELOPER", 1n << 0n], // 1
         ["MODERATOR", 1n << 1n], // 2
         ["SPONSOR", 1n << 2n], // 4
-        ["ACTIVE", 1n << 3n] // 8
+        ["ACTIVE", 1n << 3n], // 8
         // etc...
     ]);
 
@@ -25,7 +22,7 @@ export class BadgesGenerator {
     }
 
     public static decodeUserBadges(
-        encodedValue: string
+        encodedValue: string,
     ): BadgeIdentificatior[] {
         const decodedBadges: BadgeIdentificatior[] = [];
         const value = BigInt(encodedValue || "0");
@@ -40,7 +37,7 @@ export class BadgesGenerator {
 
     public static hasBadgeInString(
         encodedValue: string,
-        badgeName: BadgeIdentificatior
+        badgeName: BadgeIdentificatior,
     ): boolean {
         const value = BigInt(encodedValue || "0");
         const badgeValue = BadgesGenerator.badges.get(badgeName);
@@ -50,7 +47,7 @@ export class BadgesGenerator {
 
     public static addBadgeToString(
         encodedValue: string,
-        badgeName: BadgeIdentificatior
+        badgeName: BadgeIdentificatior,
     ): string {
         const badgeValue = BadgesGenerator.badges.get(badgeName);
         if (badgeValue === undefined) return encodedValue;
@@ -63,7 +60,7 @@ export class BadgesGenerator {
 
     public static removeBadgeFromString(
         encodedValue: string,
-        badgeName: BadgeIdentificatior
+        badgeName: BadgeIdentificatior,
     ): string {
         const badgeValue = BadgesGenerator.badges.get(badgeName);
         if (badgeValue === undefined) return encodedValue;

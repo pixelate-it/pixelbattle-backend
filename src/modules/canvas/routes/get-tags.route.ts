@@ -12,8 +12,8 @@ export const getTags: RouteOptions = {
     config: {
         rateLimit: {
             max: 5,
-            timeWindow: 2500
-        }
+            timeWindow: 2500,
+        },
     },
     async handler(request, response) {
         const cached = cache.get("top");
@@ -41,26 +41,26 @@ export const getTags: RouteOptions = {
 
         const tagDocs = await request.server.repository.tags.collection
             .find({
-                _id: { $in: top.map(([id]) => BigInt(id)) }
+                _id: { $in: top.map(([id]) => BigInt(id)) },
             })
             .toArray();
         const tagMap = Object.fromEntries(
-            tagDocs.map((t) => [t._id.toString(), t.name])
+            tagDocs.map((t) => [t._id.toString(), t.name]),
         );
 
         const topWithNames = top.map(([id, count]) => ({
             id,
             name: tagMap[id] || null,
-            count
+            count,
         }));
 
         const result = {
             pixels: { all: used + unused, used, unused },
-            tags: topWithNames
+            tags: topWithNames,
         };
 
         cache.set("top", result, 30_000);
 
         return response.send(result);
-    }
+    },
 };

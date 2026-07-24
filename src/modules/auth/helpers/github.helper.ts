@@ -13,7 +13,7 @@ export class GithubAuthHelper extends AuthHelper<GithubUser> {
         const tokenType =
             token.token_type[0].toUpperCase() + token.token_type.slice(1);
         return {
-            Authorization: `${tokenType} ${token.access_token}`
+            Authorization: `${tokenType} ${token.access_token}`,
         };
     }
 }

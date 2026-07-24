@@ -9,6 +9,6 @@ export const authRequired = fp(
     },
     {
         name: "authRequired",
-        dependencies: ["plugins", "repository", "bindUser"]
-    }
+        dependencies: ["plugins", "repository", "bindUser"],
+    },
 );

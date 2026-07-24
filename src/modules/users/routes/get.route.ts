@@ -21,24 +21,24 @@ export const get: RouteOptions<
                     oneOf: [
                         {
                             type: "string",
-                            const: "me"
+                            const: "me",
                         },
                         {
                             type: "string",
                             minLength: 16,
                             maxLength: 20,
-                            pattern: "^[1-9][0-9]*$"
-                        }
-                    ]
-                }
-            }
-        }
+                            pattern: "^[1-9][0-9]*$",
+                        },
+                    ],
+                },
+            },
+        },
     },
     config: {
         rateLimit: {
             max: 5,
-            timeWindow: "1s"
-        }
+            timeWindow: "1s",
+        },
     },
     async handler(request, response) {
         const isSelf = request.params.id === "me";
@@ -47,7 +47,7 @@ export const get: RouteOptions<
         const user = isSelf
             ? request.user!
             : await request.server.repository.users.findById(
-                  BigInt(request.params.id)
+                  BigInt(request.params.id),
               );
         if (!user) throw new EntityNotFoundError("user");
 
@@ -58,9 +58,9 @@ export const get: RouteOptions<
                     user.connections as unknown as Record<
                         keyof AuthInfo,
                         PossibleConnectionData
-                    >
-                ).filter(([_, value]) => value && (isSelf || value.visible))
-            )
+                    >,
+                ).filter(([_, value]) => value && (isSelf || value.visible)),
+            ),
         });
-    }
+    },
 };

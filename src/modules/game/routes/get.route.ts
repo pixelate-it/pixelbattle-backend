@@ -16,12 +16,12 @@ export const get: RouteOptions = {
     config: {
         rateLimit: {
             max: 3,
-            timeWindow: "1s"
-        }
+            timeWindow: "1s",
+        },
     },
     handler(request, response) {
         const {
-            game: { _id, name, cooldown, ended, ...canvas }
+            game: { _id, name, cooldown, ended, ...canvas },
         } = request.server;
 
         const game: GameRoute = {
@@ -30,9 +30,9 @@ export const get: RouteOptions = {
             cooldown,
             ended,
             canvas,
-            online: clients.auth.size
+            online: clients.auth.size,
         };
 
         return response.code(200).send(game);
-    }
+    },
 };

@@ -17,7 +17,7 @@ export const avatars = fp(
         const service = await AvatarService.create(app, dir);
         await app.register(fastifyStatic, {
             root: dir,
-            prefix: "/avatars"
+            prefix: "/avatars",
         });
 
         app.addHook("onClose", () => service.destroy());
@@ -25,6 +25,6 @@ export const avatars = fp(
     },
     {
         name: "avatars",
-        dependencies: ["plugins"]
-    }
+        dependencies: ["plugins"],
+    },
 );

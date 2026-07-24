@@ -9,6 +9,6 @@ export const root: RouteOptions = {
             .code(200)
             .type("text/plain; charset=utf-8")
             .send(
-                `PixelBattle Backend v${version} works! Good time for chill :D`
-            )
+                `PixelBattle Backend v${version} works! Good time for chill :D`,
+            ),
 };

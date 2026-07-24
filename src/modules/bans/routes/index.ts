@@ -17,7 +17,7 @@ export async function banRoutes(app: FastifyInstance) {
         await app.register(bindUser);
         await app.register(authRequired);
         await app.register(minUserRole, {
-            minRole: UserRole.Moderator
+            minRole: UserRole.Moderator,
         });
 
         app.route(post);

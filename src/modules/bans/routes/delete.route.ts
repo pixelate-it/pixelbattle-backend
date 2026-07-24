@@ -21,16 +21,16 @@ export const remove: RouteOptions<
                     type: "string",
                     minLength: 16,
                     maxLength: 20,
-                    pattern: "^[1-9][0-9]*$"
-                }
-            }
-        }
+                    pattern: "^[1-9][0-9]*$",
+                },
+            },
+        },
     },
     async handler(request, response) {
         const { id } = request.params;
 
         const player = await request.server.repository.users.findById(
-            BigInt(id)
+            BigInt(id),
         );
 
         if (!player) throw new EntityNotFoundError("user");
@@ -43,12 +43,12 @@ export const remove: RouteOptions<
 
         await request.server.repository.users.updateOne(
             { _id: player._id },
-            { $set: { banned: null } }
+            { $set: { banned: null } },
         );
 
         await request.server.repository.bans.updateOne(
             { _id: player.banned },
-            { $set: { revokedBy: request.user!._id, revokedAt: new Date() } }
+            { $set: { revokedBy: request.user!._id, revokedAt: new Date() } },
         );
 
         const ws = clients.auth.get(player._id);
@@ -56,7 +56,7 @@ export const remove: RouteOptions<
             const message = Envelope.encode({
                 id: 0,
                 timestamp: Date.now(),
-                server: { user: {} }
+                server: { user: {} },
             }).finish();
 
             ws.send(message);
@@ -67,5 +67,5 @@ export const remove: RouteOptions<
             .catch(() => {});
 
         return response.code(204).send();
-    }
+    },
 };

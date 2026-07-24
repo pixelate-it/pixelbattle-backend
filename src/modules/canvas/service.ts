@@ -16,7 +16,7 @@ export class CanvasService {
     private constructor(
         public readonly width: number,
         public readonly height: number,
-        public readonly bitPP = 3
+        public readonly bitPP = 3,
     ) {
         this.colors = new Uint8ClampedArray(width * height * bitPP);
         this.pixels = new Map();
@@ -27,7 +27,7 @@ export class CanvasService {
         await service.init();
         service.syncInterval = setInterval(
             () => service.sync(),
-            config.syncTime
+            config.syncTime,
         );
         return service;
     }
@@ -52,15 +52,15 @@ export class CanvasService {
             raw: {
                 width: this.width,
                 height: this.height,
-                channels: this.bitPP as Channels
-            }
+                channels: this.bitPP as Channels,
+            },
         })
             .withExif({
                 IFD0: {
                     Copyright: "Pixelate It!",
                     Software:
-                        "https://github.com/pixelate-it/pixelbattle-backend"
-                }
+                        "https://github.com/pixelate-it/pixelbattle-backend",
+                },
             })
             .toFormat("png", { compressionLevel: 9, adaptiveFiltering: false })
             .toBuffer();
@@ -70,13 +70,13 @@ export class CanvasService {
         startX: number,
         startY: number,
         endX: number,
-        endY: number
+        endY: number,
     ): Promise<Buffer> {
         const regionWidth = endX - startX;
         const regionHeight = endY - startY;
 
         const regionColors = new Uint8ClampedArray(
-            regionWidth * regionHeight * this.bitPP
+            regionWidth * regionHeight * this.bitPP,
         );
         for (let y = 0; y < regionHeight; y++) {
             const srcOffset = ((startY + y) * this.width + startX) * this.bitPP;
@@ -84,9 +84,9 @@ export class CanvasService {
             regionColors.set(
                 this.colors.subarray(
                     srcOffset,
-                    srcOffset + regionWidth * this.bitPP
+                    srcOffset + regionWidth * this.bitPP,
                 ),
-                dstOffset
+                dstOffset,
             );
         }
 
@@ -94,8 +94,8 @@ export class CanvasService {
             raw: {
                 width: regionWidth,
                 height: regionHeight,
-                channels: this.bitPP as Channels
-            }
+                channels: this.bitPP as Channels,
+            },
         })
             .toFormat("png", { compressionLevel: 9 })
             .toBuffer();
@@ -125,7 +125,7 @@ export class CanvasService {
         endY: number,
         color: number,
         author: bigint | null,
-        tag: bigint | null
+        tag: bigint | null,
     ) {
         for (let y = startY; y < endY; y++) {
             for (let x = startX; x < endX; x++) {
@@ -133,7 +133,7 @@ export class CanvasService {
                     id: this.startPoint({ x, y }),
                     color,
                     author,
-                    tag
+                    tag,
                 });
             }
         }
@@ -164,7 +164,7 @@ export class CanvasService {
     public startPointXY(point: number) {
         return {
             x: point % this.width,
-            y: Math.floor(point / this.width)
+            y: Math.floor(point / this.width),
         } as Point;
     }
 

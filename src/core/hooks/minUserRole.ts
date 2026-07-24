@@ -11,6 +11,6 @@ export const minUserRole = fp<UserRoleOptions>(
     },
     {
         name: "minUserRole",
-        dependencies: ["plugins", "repository", "bindUser", "authRequired"]
-    }
+        dependencies: ["plugins", "repository", "bindUser", "authRequired"],
+    },
 );

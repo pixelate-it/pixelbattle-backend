@@ -15,7 +15,7 @@ export class BanRepository extends BaseRepository<MongoBan> {
         await collection.createIndexes([
             { key: { player: 1 } },
             { key: { until: 1 } },
-            { key: { createdAt: -1 } }
+            { key: { createdAt: -1 } },
         ]);
 
         return new BanRepository(collection);
@@ -27,7 +27,7 @@ export class BanRepository extends BaseRepository<MongoBan> {
             player,
             moderator,
             reason,
-            until
+            until,
         });
     }
 
@@ -38,7 +38,7 @@ export class BanRepository extends BaseRepository<MongoBan> {
         return this.collection.findOne({
             player,
             revokedAt: { $exists: false },
-            $or: [{ until: null }, { until: { $gt: new Date() } }]
+            $or: [{ until: null }, { until: { $gt: new Date() } }],
         });
     }
 
@@ -46,7 +46,7 @@ export class BanRepository extends BaseRepository<MongoBan> {
         return this.collection
             .find({
                 until: { $lte: new Date(), $ne: null },
-                revokedAt: { $exists: false }
+                revokedAt: { $exists: false },
             })
             .toArray();
     }

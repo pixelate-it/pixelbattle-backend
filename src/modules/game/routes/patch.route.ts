@@ -24,7 +24,7 @@ export const patch: RouteOptions<
             properties: {
                 name: { type: "string", minLength: 1, maxLength: 32 },
                 cooldown: { type: "integer", minimum: 100, maximum: 60000 },
-                ended: { type: "boolean" }
+                ended: { type: "boolean" },
                 /*tag: {
                     oneOf: [
                         {
@@ -43,21 +43,21 @@ export const patch: RouteOptions<
                 }*/
             },
             additionalProperties: false,
-            minProperties: 1
-        }
+            minProperties: 1,
+        },
     },
     config: {
         rateLimit: {
             max: 3,
-            timeWindow: "1s"
-        }
+            timeWindow: "1s",
+        },
     },
     async handler(request, response) {
         const updates = request.body;
 
         const updated = await request.server.repository.games.updateOne(
             { _id: request.server.game._id },
-            { $set: updates }
+            { $set: updates },
         );
 
         if (!updated) throw new EntityNotFoundError("game");
@@ -71,16 +71,16 @@ export const patch: RouteOptions<
                 server: {
                     state: {
                         ...(updates.name !== undefined && {
-                            name: updates.name
+                            name: updates.name,
                         }),
                         ...(updates.cooldown !== undefined && {
-                            cooldown: updates.cooldown
+                            cooldown: updates.cooldown,
                         }),
                         ...(updates.ended !== undefined && {
-                            ended: updates.ended
-                        })
-                    }
-                }
+                            ended: updates.ended,
+                        }),
+                    },
+                },
             }).finish();
 
             for (const client of clients.all) {
@@ -91,5 +91,5 @@ export const patch: RouteOptions<
         } catch {}
 
         return response.code(200).send(updated);
-    }
+    },
 };

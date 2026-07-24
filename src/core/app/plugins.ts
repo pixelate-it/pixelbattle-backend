@@ -23,14 +23,14 @@ export const plugins = fp(
     async function plugins(app: FastifyInstance) {
         const [privateKey, publicKey] = await Promise.all([
             Bun.file(
-                join(process.cwd(), config.security.jwt.privateKey)
+                join(process.cwd(), config.security.jwt.privateKey),
             ).text(),
-            Bun.file(join(process.cwd(), config.security.jwt.publicKey)).text()
+            Bun.file(join(process.cwd(), config.security.jwt.publicKey)).text(),
         ]);
 
         await app.register(fastifyHelmet, {
             contentSecurityPolicy: false,
-            crossOriginResourcePolicy: { policy: "cross-origin" }
+            crossOriginResourcePolicy: { policy: "cross-origin" },
         });
 
         await app.register(fastifyCors, {
@@ -39,7 +39,7 @@ export const plugins = fp(
             methods: ["GET", "PUT", "POST", "PATCH", "DELETE", "OPTIONS"],
             allowedHeaders: ["Content-Type"],
             preflightContinue: false,
-            hideOptionsRoute: true
+            hideOptionsRoute: true,
         });
 
         await app.register(fastifyCookie);
@@ -47,16 +47,16 @@ export const plugins = fp(
         await app.register(fastifyJwt, {
             secret: {
                 private: privateKey,
-                public: publicKey
+                public: publicKey,
             },
             decoratorName: "auth",
             sign: {
-                algorithm: config.security.jwt.algorithm
+                algorithm: config.security.jwt.algorithm,
             },
             cookie: {
                 cookieName: "access_token",
-                signed: false
-            }
+                signed: false,
+            },
         });
 
         await app.register(fastifyRateLimit, {
@@ -65,8 +65,8 @@ export const plugins = fp(
             global: true,
             errorResponseBuilder(req, context) {
                 return new RateLimitError(context.after);
-            }
+            },
         });
     },
-    { name: "plugins", dependencies: [] }
+    { name: "plugins", dependencies: [] },
 );

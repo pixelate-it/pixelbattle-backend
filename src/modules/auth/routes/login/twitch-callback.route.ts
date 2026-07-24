@@ -17,11 +17,11 @@ export const twitchCallback: RouteOptions<
             type: "object",
             properties: {
                 code: { type: "string" },
-                state: { type: "string" }
+                state: { type: "string" },
             },
             required: ["code", "state"],
-            additionalProperties: false
-        }
+            additionalProperties: false,
+        },
     },
     config: { rateLimit: { max: 3, timeWindow: "10s" } },
     handler: new (class extends BaseOAuthHandler<TwitchUser> {
@@ -31,7 +31,7 @@ export const twitchCallback: RouteOptions<
         getOAuthToken = async (request: FastifyRequest) => {
             const { token } =
                 await request.server.twitchOauth2.getAccessTokenFromAuthorizationCodeFlow(
-                    request
+                    request,
                 );
             return token;
         };
@@ -40,8 +40,8 @@ export const twitchCallback: RouteOptions<
             return {
                 id: userInfo.id,
                 username: userInfo.display_name || userInfo.login,
-                verified: true
+                verified: true,
             };
         };
-    })().handle
+    })().handle,
 };

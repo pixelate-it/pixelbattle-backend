@@ -26,7 +26,7 @@ export const repository = fp(
             readPreference: "primaryPreferred",
             writeConcern: { w: "majority" },
 
-            useBigInt64: true
+            useBigInt64: true,
         });
 
         await client.connect();
@@ -45,7 +45,7 @@ export const repository = fp(
             UserRepository.init(db.collection("users")),
             TagRepository.init(db.collection("tags")),
             BanRepository.init(db.collection("bans")),
-            SessionRepository.init(db.collection("sessions"))
+            SessionRepository.init(db.collection("sessions")),
         ]);
 
         app.decorate("repository", {
@@ -53,8 +53,8 @@ export const repository = fp(
             users,
             tags,
             bans,
-            sessions
+            sessions,
         });
     },
-    { name: "repository" }
+    { name: "repository" },
 );

@@ -5,7 +5,7 @@ import {
     NotEnoughPrivilegesError,
     AvatarRegionError,
     AvatarShapeError,
-    AvatarSizeError
+    AvatarSizeError,
 } from "@core/errors/api";
 import { UserRole } from "../entity";
 
@@ -38,17 +38,17 @@ export const patch: RouteOptions<
                     oneOf: [
                         {
                             type: "string",
-                            const: "me"
+                            const: "me",
                         },
                         {
                             type: "string",
                             minLength: 16,
                             maxLength: 20,
-                            pattern: "^[1-9][0-9]*$"
-                        }
-                    ]
-                }
-            }
+                            pattern: "^[1-9][0-9]*$",
+                        },
+                    ],
+                },
+            },
         },
         body: {
             type: "object",
@@ -64,20 +64,20 @@ export const patch: RouteOptions<
                                 startX: { type: "integer", minimum: 0 },
                                 startY: { type: "integer", minimum: 0 },
                                 endX: { type: "integer", minimum: 1 },
-                                endY: { type: "integer", minimum: 1 }
-                            }
+                                endY: { type: "integer", minimum: 1 },
+                            },
                         },
-                        { type: "null" }
-                    ]
-                }
-            }
-        }
+                        { type: "null" },
+                    ],
+                },
+            },
+        },
     },
     config: {
         rateLimit: {
             max: 3,
-            timeWindow: "5s"
-        }
+            timeWindow: "5s",
+        },
     },
     async handler(request, response) {
         const isSelf = request.params.id === "me";
@@ -112,7 +112,7 @@ export const patch: RouteOptions<
                     startX,
                     startY,
                     endX,
-                    endY
+                    endY,
                 );
                 const hash = await request.server.avatars.save(buffer);
                 update.avatar = hash;
@@ -125,10 +125,10 @@ export const patch: RouteOptions<
 
         const updated = await request.server.repository.users.updateOne(
             { _id },
-            { $set: update }
+            { $set: update },
         );
         if (!updated) throw new EntityNotFoundError("user");
 
         return response.code(200).send(updated);
-    }
+    },
 };

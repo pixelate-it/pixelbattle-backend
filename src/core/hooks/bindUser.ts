@@ -34,6 +34,6 @@ export const bindUser = fp(
     },
     {
         name: "bindUser",
-        dependencies: ["plugins", "repository"]
-    }
+        dependencies: ["plugins", "repository"],
+    },
 );

@@ -18,11 +18,11 @@ export const discordCallback: RouteOptions<
             type: "object",
             properties: {
                 code: { type: "string" },
-                state: { type: "string" }
+                state: { type: "string" },
             },
             required: ["code", "state"],
-            additionalProperties: false
-        }
+            additionalProperties: false,
+        },
     },
     config: { rateLimit: { max: 3, timeWindow: "10s" } },
     handler: new (class extends BaseOAuthHandler<DiscordUser> {
@@ -32,7 +32,7 @@ export const discordCallback: RouteOptions<
         getOAuthToken = async (request: FastifyRequest) => {
             const { token } =
                 await request.server.discordOauth2.getAccessTokenFromAuthorizationCodeFlow(
-                    request
+                    request,
                 );
             return token;
         };
@@ -41,7 +41,7 @@ export const discordCallback: RouteOptions<
             return {
                 id: userInfo.id,
                 username: userInfo.username,
-                verified: userInfo.verified
+                verified: userInfo.verified,
             };
         };
 
@@ -50,5 +50,5 @@ export const discordCallback: RouteOptions<
                 throw new NotVerifiedEmailError();
             }
         };
-    })().handle
+    })().handle,
 };

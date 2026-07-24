@@ -32,15 +32,15 @@ export const fill: RouteOptions<
                 startY: { type: "integer", minimum: 0 },
                 endX: { type: "integer", minimum: 1 },
                 endY: { type: "integer", minimum: 1 },
-                color: { type: "integer", minimum: 0, maximum: 0xffffff }
-            }
-        }
+                color: { type: "integer", minimum: 0, maximum: 0xffffff },
+            },
+        },
     },
     config: {
         rateLimit: {
             max: 10,
-            timeWindow: "10s"
-        }
+            timeWindow: "10s",
+        },
     },
     async handler(request, response) {
         const { startX, startY, endX, endY, color } = request.body;
@@ -64,7 +64,7 @@ export const fill: RouteOptions<
             endY,
             color,
             request.user!._id,
-            null
+            null,
         );
 
         request.server.log.info(
@@ -76,9 +76,9 @@ export const fill: RouteOptions<
                 id: request.user!._id.toString(),
                 nickname: request.user!.username,
                 color: translate.string(color),
-                ip: getIpAddress(request)
+                ip: getIpAddress(request),
             },
-            "canvas.fill"
+            "canvas.fill",
         );
 
         broadcast(
@@ -86,15 +86,22 @@ export const fill: RouteOptions<
                 id: 0,
                 timestamp: Date.now(),
                 server: {
-                    fill: { startX, startY, endX, endY, color }
-                }
-            }).finish()
+                    fill: { startX, startY, endX, endY, color },
+                },
+            }).finish(),
         );
 
         webhook.moderation
-            .fill({ moderator: request.user!, startX, startY, endX, endY, color })
+            .fill({
+                moderator: request.user!,
+                startX,
+                startY,
+                endX,
+                endY,
+                color,
+            })
             .catch(() => {});
 
         return response.code(200).send({ startX, startY, endX, endY, color });
-    }
+    },
 };

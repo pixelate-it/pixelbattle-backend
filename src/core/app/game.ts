@@ -16,16 +16,16 @@ export const game = fp(
         const game = await app.repository.games.updateOne(
             { _id },
             { $setOnInsert: { _id, ...config.game } },
-            { upsert: true, returnDocument: "after" }
+            { upsert: true, returnDocument: "after" },
         );
 
         if (!game) {
             throw new Error(
-                "Failed to initialize or find the game configuration in database"
+                "Failed to initialize or find the game configuration in database",
             );
         }
 
         app.decorate("game", game);
     },
-    { name: "game", dependencies: ["repository"] }
+    { name: "game", dependencies: ["repository"] },
 );

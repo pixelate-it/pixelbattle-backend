@@ -40,6 +40,6 @@ export const hooks = fp(
     },
     {
         name: "hooks",
-        dependencies: []
-    }
+        dependencies: [],
+    },
 );

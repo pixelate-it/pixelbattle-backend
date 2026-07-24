@@ -49,7 +49,7 @@ class FakeCollection<T extends object> {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         update: any,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        options: any = {}
+        options: any = {},
     ) {
         const doc = this.docs.find((d) => this.matches(d, filter));
 
@@ -66,7 +66,8 @@ class FakeCollection<T extends object> {
 
         const before = { ...doc };
         if (update.$set) Object.assign(doc, update.$set);
-        const result = options.returnDocument === "before" ? before : { ...doc };
+        const result =
+            options.returnDocument === "before" ? before : { ...doc };
 
         await this.wait();
         return result;
@@ -147,7 +148,7 @@ describe("BaseRepository", () => {
         const created = await repo.updateOne(
             { _id: 1 },
             { $setOnInsert: { name: "fresh" } },
-            { upsert: true, returnDocument: "after" }
+            { upsert: true, returnDocument: "after" },
         );
         expect(created).toEqual({ _id: 1, name: "fresh" });
 

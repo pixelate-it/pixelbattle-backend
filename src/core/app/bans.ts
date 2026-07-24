@@ -8,6 +8,6 @@ export const bans = fp(
     },
     {
         name: "bans",
-        dependencies: ["repository"]
-    }
+        dependencies: ["repository"],
+    },
 );

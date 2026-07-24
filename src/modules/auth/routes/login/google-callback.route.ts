@@ -19,11 +19,11 @@ export const googleCallback: RouteOptions<
             type: "object",
             properties: {
                 code: { type: "string" },
-                state: { type: "string" }
+                state: { type: "string" },
             },
             required: ["code", "state"],
-            additionalProperties: false
-        }
+            additionalProperties: false,
+        },
     },
     config: { rateLimit: { max: 3, timeWindow: "10s" } },
     handler: new (class extends BaseOAuthHandler<GoogleUser> {
@@ -33,7 +33,7 @@ export const googleCallback: RouteOptions<
         getOAuthToken = async (request: FastifyRequest) => {
             const { token } =
                 await request.server.googleOauth2.getAccessTokenFromAuthorizationCodeFlow(
-                    request
+                    request,
                 );
             return token;
         };
@@ -46,7 +46,7 @@ export const googleCallback: RouteOptions<
             return {
                 id: userInfo.id,
                 username: correctedName,
-                verified: userInfo.verified_email
+                verified: userInfo.verified_email,
             };
         };
 
@@ -55,5 +55,5 @@ export const googleCallback: RouteOptions<
                 throw new NotVerifiedEmailError();
             }
         };
-    })().handle
+    })().handle,
 };

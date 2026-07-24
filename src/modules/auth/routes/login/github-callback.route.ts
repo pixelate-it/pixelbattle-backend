@@ -17,17 +17,17 @@ export const githubCallback: RouteOptions<
             type: "object",
             properties: {
                 code: { type: "string" },
-                state: { type: "string" }
+                state: { type: "string" },
             },
             required: ["code", "state"],
-            additionalProperties: false
-        }
+            additionalProperties: false,
+        },
     },
     config: {
         rateLimit: {
             max: 3,
-            timeWindow: "10s"
-        }
+            timeWindow: "10s",
+        },
     },
     handler: new //@ts-ignore
     (class extends BaseOAuthHandler<GithubUser> {
@@ -37,7 +37,7 @@ export const githubCallback: RouteOptions<
         getOAuthToken = async (request: FastifyRequest) => {
             const { token } =
                 await request.server.githubOauth2.getAccessTokenFromAuthorizationCodeFlow(
-                    request
+                    request,
                 );
             return token;
         };
@@ -46,8 +46,8 @@ export const githubCallback: RouteOptions<
             return {
                 id: String(userInfo.id),
                 username: userInfo.name || userInfo.login,
-                verified: true
+                verified: true,
             };
         };
-    })().handle
+    })().handle,
 };

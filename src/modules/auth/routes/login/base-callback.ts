@@ -6,7 +6,7 @@ import { accessTokenParameters, refreshTokenParameters } from "../../constants";
 import { config } from "@core/config";
 
 export abstract class BaseOAuthHandler<
-    T extends { id: string; email?: string }
+    T extends { id: string; email?: string },
 > {
     protected request!: FastifyRequest;
     protected server!: FastifyInstance;
@@ -49,7 +49,7 @@ export abstract class BaseOAuthHandler<
 
         await this.updateUser(_id, {
             id,
-            username
+            username,
         });
 
         const refreshToken = generator.generateToken();
@@ -60,12 +60,12 @@ export abstract class BaseOAuthHandler<
             token: refreshToken,
             userId: _id,
             ip: getIpAddress(request),
-            ua: request.headers["user-agent"] || "unknown"
+            ua: request.headers["user-agent"] || "unknown",
         });
 
         const accessToken = this.server.jwt.sign(
             { sub: _id.toString(), sid: sid.toString() },
-            { expiresIn: "15m" }
+            { expiresIn: "15m" },
         );
 
         this.server.log.info(
@@ -73,9 +73,9 @@ export abstract class BaseOAuthHandler<
                 id: _id.toString(),
                 nickname: username,
                 method: this.providerName,
-                ip: getIpAddress(request)
+                ip: getIpAddress(request),
             },
-            "auth.login"
+            "auth.login",
         );
 
         if (helper.postLoginAction) {
@@ -90,13 +90,13 @@ export abstract class BaseOAuthHandler<
 
     private async findUser(id: string) {
         return this.server.repository.users.findOne({
-            [`connections.${this.providerName}.id`]: id
+            [`connections.${this.providerName}.id`]: id,
         });
     }
 
     private async updateUser(
         _id: bigint,
-        data: { id: string; username: string }
+        data: { id: string; username: string },
     ) {
         await this.server.repository.users.upsert(this.providerName, _id, data);
     }

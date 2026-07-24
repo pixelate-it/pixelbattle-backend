@@ -18,20 +18,20 @@ export const getByName: RouteOptions<
                 name: {
                     type: "string",
                     minLength: 1,
-                    maxLength: 12
-                }
-            }
-        }
+                    maxLength: 12,
+                },
+            },
+        },
     },
     config: {
         rateLimit: {
             max: 5,
-            timeWindow: "1s"
-        }
+            timeWindow: "1s",
+        },
     },
     async handler(request, response) {
         const tag = await request.server.repository.tags.findByName(
-            request.params.name
+            request.params.name,
         );
 
         if (!tag) {
@@ -39,5 +39,5 @@ export const getByName: RouteOptions<
         }
 
         return response.code(200).send(tag);
-    }
+    },
 };

@@ -59,7 +59,7 @@ describe("getDifficulty", () => {
     const quietSignals = {
         onlineCount: 0,
         ipConnectionCount: 0,
-        recentViolations: 0
+        recentViolations: 0,
     };
 
     it("returns baseDifficulty when no signal crosses its threshold", () => {
@@ -70,8 +70,8 @@ describe("getDifficulty", () => {
         expect(
             getDifficulty({
                 ...quietSignals,
-                onlineCount: pow.highLoadOnlineThreshold + 1
-            })
+                onlineCount: pow.highLoadOnlineThreshold + 1,
+            }),
         ).toBe(Math.min(pow.baseDifficulty + 1, pow.maxDifficulty));
     });
 
@@ -79,8 +79,8 @@ describe("getDifficulty", () => {
         expect(
             getDifficulty({
                 ...quietSignals,
-                ipConnectionCount: pow.highLoadIpConnectionThreshold
-            })
+                ipConnectionCount: pow.highLoadIpConnectionThreshold,
+            }),
         ).toBe(Math.min(pow.baseDifficulty + 1, pow.maxDifficulty));
     });
 
@@ -88,8 +88,8 @@ describe("getDifficulty", () => {
         expect(
             getDifficulty({
                 ...quietSignals,
-                recentViolations: pow.violationRateThreshold
-            })
+                recentViolations: pow.violationRateThreshold,
+            }),
         ).toBe(Math.min(pow.baseDifficulty + 1, pow.maxDifficulty));
     });
 
@@ -98,8 +98,8 @@ describe("getDifficulty", () => {
             getDifficulty({
                 onlineCount: pow.highLoadOnlineThreshold + 1,
                 ipConnectionCount: pow.highLoadIpConnectionThreshold + 10,
-                recentViolations: pow.violationRateThreshold + 10
-            })
+                recentViolations: pow.violationRateThreshold + 10,
+            }),
         ).toBe(pow.maxDifficulty);
     });
 
@@ -108,8 +108,8 @@ describe("getDifficulty", () => {
             getDifficulty({
                 onlineCount: pow.highLoadOnlineThreshold,
                 ipConnectionCount: pow.highLoadIpConnectionThreshold - 1,
-                recentViolations: pow.violationRateThreshold - 1
-            })
+                recentViolations: pow.violationRateThreshold - 1,
+            }),
         ).toBe(pow.baseDifficulty);
     });
 });

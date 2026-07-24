@@ -13,8 +13,8 @@ export abstract class AuthHelper<T extends SocialAccount> {
             `${this.API_URL}${this.getUserInfoEndpoint()}`,
             {
                 method: "GET",
-                headers: this.getAuthHeaders(token)
-            }
+                headers: this.getAuthHeaders(token),
+            },
         );
 
         const data = (await response.json()) as T;

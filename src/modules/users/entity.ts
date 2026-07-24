@@ -5,7 +5,7 @@ export enum UserRole {
     RESERVED_3 = 3,
     Academy = 4,
     Moderator = 5,
-    Admin = 6
+    Admin = 6,
 }
 
 export interface AuthInfo {

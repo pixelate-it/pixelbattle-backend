@@ -4,7 +4,7 @@ import {
     ApiError,
     NotFoundError,
     ValidationError,
-    type ApiErrorResponse
+    type ApiErrorResponse,
 } from "@core/errors/api";
 
 export const errorHandler = fp(
@@ -27,7 +27,7 @@ export const errorHandler = fp(
                 statusCode,
                 code: error.constructor.name.slice(0, -"Error".length),
                 message: error.message ?? "Internal Server Error",
-                details: error.data
+                details: error.data,
             };
 
             if (statusCode === 500 && !isDev) {
@@ -38,5 +38,5 @@ export const errorHandler = fp(
             response.status(statusCode).send(payload);
         });
     },
-    { name: "errorhandler", dependencies: [] }
+    { name: "errorhandler", dependencies: [] },
 );

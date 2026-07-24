@@ -6,8 +6,8 @@ export const getAll: RouteOptions = {
     config: {
         rateLimit: {
             max: 3,
-            timeWindow: 3000
-        }
+            timeWindow: 3000,
+        },
     },
     async handler(request, response) {
         const canvas = request.server.canvas.cachedImage;
@@ -18,5 +18,5 @@ export const getAll: RouteOptions = {
             .header("Cache-Control", "public, max-age=1")
             .code(200)
             .send(canvas);
-    }
+    },
 };

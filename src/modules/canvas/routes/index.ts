@@ -15,7 +15,7 @@ export async function canvasRoutes(app: FastifyInstance) {
         await app.register(bindUser);
         await app.register(authRequired);
         await app.register(minUserRole, {
-            minRole: UserRole.Moderator
+            minRole: UserRole.Moderator,
         });
 
         app.route(fill);

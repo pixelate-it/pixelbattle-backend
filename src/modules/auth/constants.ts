@@ -14,16 +14,16 @@ const baseOptions: CookieSerializeOptions = {
     path: "/",
     httpOnly: true,
     secure: isProd,
-    sameSite: isProd ? "lax" : "lax"
+    sameSite: isProd ? "lax" : "lax",
 };
 
 export const accessTokenParameters: CookieSerializeOptions = {
     ...baseOptions,
-    maxAge: 60 * 15
+    maxAge: 60 * 15,
 };
 
 export const refreshTokenParameters: CookieSerializeOptions = {
     ...baseOptions,
     path: "/auth",
-    maxAge: 60 * 60 * 24 * 30
+    maxAge: 60 * 60 * 24 * 30,
 };
