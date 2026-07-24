@@ -12,6 +12,8 @@ dist/
 .idea/
 .vscode/
 
+.claude/settings.local.json
+
 *.pem
 recordings/
 scripts/*.json

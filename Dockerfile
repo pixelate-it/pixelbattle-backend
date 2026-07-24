@@ -9,6 +9,7 @@ RUN bun install --frozen-lockfile
 
 COPY src ./src
 COPY assets ./assets
+COPY molten ./molten
 COPY shared ./shared
 COPY proto ./proto
 
