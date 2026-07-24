@@ -35,6 +35,15 @@ export interface EscalatingLockoutOptions {
     violationWindowMs: number;
 }
 
+// Returned by `recordViolation` only on the violation that actually arms or
+// escalates a lockout - the transition worth alerting on, as opposed to the
+// sub-threshold violations that return null. `tier` is 1-based (1 = first
+// lockout, 2 = first escalation, ...).
+export interface LockoutTransition {
+    tier: number;
+    durationMs: number;
+}
+
 export class EscalatingLockout<K> {
     private strikes = new Map<K, { count: number; windowStart: number }>();
     private lockouts: Cooldown<K>;
@@ -44,13 +53,13 @@ export class EscalatingLockout<K> {
         setInterval(() => this.sweep(), opts.violationWindowMs);
     }
 
-    recordViolation(key: K): void {
+    recordViolation(key: K): LockoutTransition | null {
         const now = Date.now();
         const entry = this.strikes.get(key);
 
         if (!entry || now - entry.windowStart > this.opts.violationWindowMs) {
             this.strikes.set(key, { count: 1, windowStart: now });
-            return;
+            return null;
         }
 
         entry.count++;
@@ -59,10 +68,13 @@ export class EscalatingLockout<K> {
             const strikeIndex = entry.count - this.opts.strikesBeforeLockout;
             const duration = Math.min(
                 this.opts.baseDurationMs * this.opts.multiplier ** strikeIndex,
-                this.opts.maxDurationMs
+                this.opts.maxDurationMs,
             );
             this.lockouts.set(key, duration);
+            return { tier: strikeIndex + 1, durationMs: duration };
         }
+
+        return null;
     }
 
     isLockedOut(key: K): boolean {
@@ -78,7 +90,8 @@ export class EscalatingLockout<K> {
         const now = Date.now();
         let total = 0;
         for (const { count, windowStart } of this.strikes.values()) {
-            if (now - windowStart <= this.opts.violationWindowMs) total += count;
+            if (now - windowStart <= this.opts.violationWindowMs)
+                total += count;
         }
         return total;
     }

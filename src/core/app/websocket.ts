@@ -3,7 +3,7 @@ import fastifyWebsocket, { type WebSocket } from "@fastify/websocket";
 import { WebSocketError } from "@core/errors";
 import { bindUser } from "@core/hooks";
 import { Envelope } from "@proto";
-import { broadcast, getIpAddress, pow, TemporaryId } from "@utils";
+import { broadcast, getIpAddress, pow, TemporaryId, webhook } from "@utils";
 import { EscalatingLockout } from "@utils/cooldown";
 import { SocketCloseCode } from "@protocol";
 import type { WebSocketOperation, WebSocketOperationsMap } from "./types";
@@ -15,14 +15,29 @@ import { config } from "@core/config";
 const isValidPacket = (length: number) => length >= 8 && length <= 256;
 const list: WebSocketOperation[] = [ping, pixel];
 const operations: WebSocketOperationsMap = new Map(
-    list.map(({ payload, handler }) => [payload, handler])
+    list.map(({ payload, handler }) => [payload, handler]),
 );
 
 const connectionsByIp = new Map<string, number>();
 
 const ipLockout = new EscalatingLockout<string>(
-    config.security.websocket.lockout
+    config.security.websocket.lockout,
 );
+
+// Records a violation and, only when it actually arms or escalates a lockout,
+// fires the (optional) security webhook. Fire-and-forget with a swallowed
+// catch so a webhook hiccup never touches the socket path.
+function violation(ip: string) {
+    const transition = ipLockout.recordViolation(ip);
+    if (transition)
+        webhook.security
+            .lockout({
+                ip,
+                tier: transition.tier,
+                durationMs: transition.durationMs,
+            })
+            .catch(() => {});
+}
 
 function acquireIpSlot(ip: string): boolean {
     const current = connectionsByIp.get(ip) ?? 0;
@@ -45,8 +60,8 @@ export const websocket = fp(
         await app.register(fastifyWebsocket, {
             options: {
                 clientTracking: true,
-                maxPayload: 512
-            }
+                maxPayload: 512,
+            },
         });
 
         await app.register(async (app) => {
@@ -56,7 +71,7 @@ export const websocket = fp(
                 const origin = request.headers.origin;
 
                 if (!origin || origin !== config.frontend.origin) {
-                    ipLockout.recordViolation(getIpAddress(request));
+                    violation(getIpAddress(request));
                     return reply.code(403).send();
                 }
             });
@@ -68,9 +83,9 @@ export const websocket = fp(
                     config: {
                         rateLimit: {
                             max: 20,
-                            timeWindow: "10s"
-                        }
-                    }
+                            timeWindow: "10s",
+                        },
+                    },
                 },
                 (socket, request) => {
                     const ip = getIpAddress(request);
@@ -91,14 +106,14 @@ export const websocket = fp(
                     const difficulty = pow.getDifficulty({
                         onlineCount: clients.all.size,
                         ipConnectionCount: connectionsByIp.get(ip) ?? 0,
-                        recentViolations: ipLockout.activeViolationCount()
+                        recentViolations: ipLockout.activeViolationCount(),
                     });
 
                     socket.send(
                         JSON.stringify({
                             challenge,
-                            difficulty
-                        })
+                            difficulty,
+                        }),
                     );
 
                     let solved = false;
@@ -107,7 +122,7 @@ export const websocket = fp(
 
                     const timeout = setTimeout(() => {
                         if (!solved) {
-                            ipLockout.recordViolation(ip);
+                            violation(ip);
                             socket.close(1008);
                         }
                     }, pow.TIMEOUT);
@@ -121,8 +136,8 @@ export const websocket = fp(
                             Envelope.encode({
                                 id: 0,
                                 timestamp: Date.now(),
-                                server: { state: { online: clients.all.size } }
-                            }).finish()
+                                server: { state: { online: clients.all.size } },
+                            }).finish(),
                         );
 
                         clearTimeout(timeout);
@@ -134,22 +149,25 @@ export const websocket = fp(
                             const text = new TextDecoder().decode(data);
                             const { nonce } = JSON.parse(text);
 
-                            if (!nonce || !pow.check(challenge, nonce, difficulty)) {
-                                ipLockout.recordViolation(ip);
+                            if (
+                                !nonce ||
+                                !pow.check(challenge, nonce, difficulty)
+                            ) {
+                                violation(ip);
                                 return socket.close(1008);
                             }
 
                             solved = true;
                             clearTimeout(timeout);
                         } catch {
-                            ipLockout.recordViolation(ip);
+                            violation(ip);
                             return socket.close(1007);
                         }
 
                         rotationTimer = setTimeout(() => {
                             socket.close(
                                 SocketCloseCode.SERVICE_RESTART,
-                                "session rotation"
+                                "session rotation",
                             );
                         }, config.security.websocket.rotation.intervalMs);
 
@@ -159,11 +177,11 @@ export const websocket = fp(
                         socket.on("message", (data: Uint8Array, isBinary) => {
                             try {
                                 if (!isBinary) {
-                                    ipLockout.recordViolation(ip);
+                                    violation(ip);
                                     return socket.close(1003);
                                 }
                                 if (!isValidPacket(data.byteLength)) {
-                                    ipLockout.recordViolation(ip);
+                                    violation(ip);
                                     return socket.close(1007);
                                 }
 
@@ -178,19 +196,19 @@ export const websocket = fp(
                                     config.security.websocket
                                         .maxMessagesPerSecond
                                 ) {
-                                    ipLockout.recordViolation(ip);
+                                    violation(ip);
                                     return socket.close(1008, "rate limit");
                                 }
 
                                 const message = Envelope.decode(data);
 
                                 if (!message.timestamp) {
-                                    ipLockout.recordViolation(ip);
+                                    violation(ip);
                                     return socket.close(1003);
                                 }
 
                                 const clientTimestamp = Number(
-                                    message.timestamp
+                                    message.timestamp,
                                 );
                                 const serverTimestamp = Date.now();
 
@@ -204,18 +222,18 @@ export const websocket = fp(
                                             config.security.websocket
                                                 .maxFutureDrift
                                 ) {
-                                    ipLockout.recordViolation(ip);
+                                    violation(ip);
                                     return socket.close(1003);
                                 }
 
                                 if (message.payload !== "client") {
-                                    ipLockout.recordViolation(ip);
+                                    violation(ip);
                                     return socket.close(1003);
                                 }
 
                                 const { op } = message.client;
                                 if (op === undefined || !operations.has(op)) {
-                                    ipLockout.recordViolation(ip);
+                                    violation(ip);
                                     return socket.close(1003);
                                 }
 
@@ -229,7 +247,7 @@ export const websocket = fp(
                                     socket,
                                     request,
                                     message,
-                                    tid
+                                    tid,
                                 }).catch((err) => {
                                     if (!(err instanceof WebSocketError))
                                         return console.error(err);
@@ -240,7 +258,7 @@ export const websocket = fp(
                                         id: tid.nextId,
                                         timestamp: Date.now(),
                                         correlationId: message.id,
-                                        error: buildError(err)
+                                        error: buildError(err),
                                     }).finish();
 
                                     socket.send(errorMessage);
@@ -250,11 +268,11 @@ export const websocket = fp(
                                     dispatched.finally(() =>
                                         socket.close(
                                             SocketCloseCode.SERVICE_RESTART,
-                                            "session rotation"
-                                        )
+                                            "session rotation",
+                                        ),
                                     );
                             } catch {
-                                ipLockout.recordViolation(ip);
+                                violation(ip);
                                 socket.close(1007);
                             }
                         });
@@ -267,7 +285,7 @@ export const websocket = fp(
                                 existing.readyState === existing.OPEN
                             ) {
                                 existing.close(
-                                    SocketCloseCode.DUPLICATE_SESSION
+                                    SocketCloseCode.DUPLICATE_SESSION,
                                 );
                             }
                             clients.auth.set(request.user._id, socket);
@@ -277,20 +295,20 @@ export const websocket = fp(
                             Envelope.encode({
                                 id: 0,
                                 timestamp: Date.now(),
-                                server: { state: { online: clients.all.size } }
-                            }).finish()
+                                server: { state: { online: clients.all.size } },
+                            }).finish(),
                         );
                     });
-                }
+                },
             );
         });
     },
-    { name: "websocket", dependencies: [] }
+    { name: "websocket", dependencies: [] },
 );
 
 export const clients = {
     all: new Set<WebSocket>(),
-    auth: new Map<bigint, WebSocket>()
+    auth: new Map<bigint, WebSocket>(),
 };
 
 function buildError(err: WebSocketError) {

@@ -48,7 +48,7 @@ describe("EscalatingLockout", () => {
         baseDurationMs: 1000,
         multiplier: 4,
         maxDurationMs: 20_000,
-        violationWindowMs: 60_000
+        violationWindowMs: 60_000,
     };
 
     it("does not lock out before the strike threshold is reached", () => {
@@ -99,6 +99,27 @@ describe("EscalatingLockout", () => {
         // 7th violation: base * mult^3 = 64000, capped at maxDurationMs
         lockout.recordViolation("ip1");
         expect(lockout.remainingLockoutMs("ip1")).toBe(20_000);
+    });
+
+    it("returns a lockout transition only on the violations that arm or escalate a lockout", () => {
+        const lockout = new EscalatingLockout<string>(opts);
+        setSystemTime(new Date(BASE));
+
+        // Sub-threshold violations report no transition.
+        expect(lockout.recordViolation("ip1")).toBeNull();
+        expect(lockout.recordViolation("ip1")).toBeNull();
+
+        // Threshold reached: first lockout, tier 1.
+        expect(lockout.recordViolation("ip1")).toEqual({
+            tier: 1,
+            durationMs: 1000,
+        });
+
+        // Each further violation escalates a tier with the same duration curve.
+        expect(lockout.recordViolation("ip1")).toEqual({
+            tier: 2,
+            durationMs: 4000,
+        });
     });
 
     it("resets the strike count once the violation window has passed without new violations", () => {

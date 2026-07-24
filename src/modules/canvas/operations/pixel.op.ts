@@ -2,10 +2,10 @@ import { type WebSocketOperation } from "@core/app";
 import { EntityNotFoundError } from "@core/errors/api";
 import { UserNotFoundError, UserCooldownError } from "@core/errors/websocket";
 import { PixelOutOfBoundsError } from "@core/errors/websocket";
-import { UserRole } from "@modules/users";
+import { UserRole, type MongoUser } from "@modules/users";
 import { Envelope } from "@proto";
 import { Cooldown } from "@utils/cooldown";
-import { broadcast, getIpAddress, translate } from "@utils";
+import { broadcast, getIpAddress, translate, webhook } from "@utils";
 import { config } from "@core/config";
 import type { FastifyRequest } from "fastify";
 
@@ -22,15 +22,15 @@ setInterval(() => {
 }, TIMING_SWEEP_IDLE_MS);
 
 function timingPenalty(
-    userId: bigint,
+    user: MongoUser,
     expectedCooldown: number,
-    request: FastifyRequest
+    request: FastifyRequest,
 ): number {
     const now = Date.now();
-    const state = timing.get(userId);
+    const state = timing.get(user._id);
 
     if (!state) {
-        timing.set(userId, { lastAt: now, streak: 0 });
+        timing.set(user._id, { lastAt: now, streak: 0 });
         return 0;
     }
 
@@ -43,22 +43,35 @@ function timingPenalty(
 
     if (state.streak < config.security.timing.streakThreshold) return 0;
 
-    const strikeIndex = state.streak - config.security.timing.streakThreshold + 1;
+    const strikeIndex =
+        state.streak - config.security.timing.streakThreshold + 1;
     const penalty = Math.min(
         config.security.timing.basePenaltyMs * strikeIndex,
-        config.security.timing.maxPenaltyMs
+        config.security.timing.maxPenaltyMs,
     );
 
     request.server.log.info(
         {
-            id: userId.toString(),
+            id: user._id.toString(),
             streak: state.streak,
             driftMs: drift,
             penaltyMs: penalty,
-            enforced: config.security.timing.enforcePenalty
+            enforced: config.security.timing.enforcePenalty,
         },
-        "pixel.suspicious_timing"
+        "pixel.suspicious_timing",
     );
+
+    // Only alert on the transition (the first placement that crosses the
+    // threshold), not on every subsequent suspicious pixel in the streak -
+    // the log line above still fires every time for the full trail.
+    if (state.streak === config.security.timing.streakThreshold)
+        webhook.security
+            .suspiciousTiming({
+                player: user,
+                streak: state.streak,
+                driftMs: drift,
+            })
+            .catch(() => {});
 
     return config.security.timing.enforcePenalty ? penalty : 0;
 }
@@ -69,13 +82,13 @@ export const pixel: WebSocketOperation = {
         if (!request.auth.sid || !request.user) throw new UserNotFoundError();
 
         const session = await request.server.repository.sessions.findById(
-            BigInt(request.auth.sid)
+            BigInt(request.auth.sid),
         );
         if (!session)
             throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
 
         const user = await request.server.repository.users.findById(
-            request.user._id
+            request.user._id,
         );
         if (!user) throw new UserNotFoundError();
         if (user.banned) return;
@@ -95,7 +108,7 @@ export const pixel: WebSocketOperation = {
             id >= request.server.canvas.width * request.server.canvas.height
         )
             throw new PixelOutOfBoundsError(
-                request.server.canvas.width * request.server.canvas.height - 1
+                request.server.canvas.width * request.server.canvas.height - 1,
             );
 
         const px = request.server.canvas.getPixel(id);
@@ -103,9 +116,9 @@ export const pixel: WebSocketOperation = {
 
         if (user.role < UserRole.Academy) {
             const penalty = timingPenalty(
-                user._id,
+                user,
                 request.server.game.cooldown,
-                request
+                request,
             );
             cooldown.set(user._id, request.server.game.cooldown + penalty);
         }
@@ -118,7 +131,7 @@ export const pixel: WebSocketOperation = {
             id,
             color,
             tag,
-            author: user._id
+            author: user._id,
         });
 
         const { x, y } = request.server.canvas.startPointXY(id);
@@ -131,9 +144,9 @@ export const pixel: WebSocketOperation = {
                 nickname: user.username,
                 tag: tag?.toString() ?? "-",
                 color: translate.string(color),
-                ip: getIpAddress(request)
+                ip: getIpAddress(request),
             },
-            "pixel.place"
+            "pixel.place",
         );
 
         const sp = { id, color };
@@ -145,21 +158,21 @@ export const pixel: WebSocketOperation = {
             server: {
                 pixel: sp,
                 ...(cooldownUntil !== undefined && {
-                    cooldown: { until: cooldownUntil }
-                })
-            }
+                    cooldown: { until: cooldownUntil },
+                }),
+            },
         }).finish();
 
         const broadcastMessage = Envelope.encode({
             id: 0,
             timestamp: Date.now(),
             server: {
-                pixel: sp
-            }
+                pixel: sp,
+            },
         }).finish();
 
         broadcast((client) =>
-            client === socket ? authorMessage : broadcastMessage
+            client === socket ? authorMessage : broadcastMessage,
         );
-    }
+    },
 };
