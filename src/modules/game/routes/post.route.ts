@@ -1,0 +1,82 @@
+import type { RouteOptions } from "fastify";
+import type { IncomingMessage, Server, ServerResponse } from "http";
+import { CanvasTooLargeError, InvalidScheduleError } from "@core/errors/api";
+import { config } from "@core/config";
+// Leaf import - see the note in expand.route.ts.
+import { MAX_CANVAS_AREA } from "@modules/canvas/types";
+import { MAX_TIMESTAMP } from "../entity";
+import { serializeGame } from "./serialize";
+
+interface Body {
+    name?: string;
+    cooldown?: number;
+    width?: number;
+    height?: number;
+    startsAt: number;
+    endsAt?: number | null;
+}
+
+export const post: RouteOptions<
+    Server,
+    IncomingMessage,
+    ServerResponse,
+    { Body: Body }
+> = {
+    method: "POST",
+    url: "/",
+    schema: {
+        body: {
+            type: "object",
+            required: ["startsAt"],
+            additionalProperties: false,
+            properties: {
+                name: { type: "string", minLength: 1, maxLength: 32 },
+                cooldown: { type: "integer", minimum: 100, maximum: 60000 },
+                width: { type: "integer", minimum: 8, maximum: 4096 },
+                height: { type: "integer", minimum: 8, maximum: 4096 },
+                // Epoch ms, matching how every other timestamp crosses the API.
+                startsAt: {
+                    type: "integer",
+                    minimum: 0,
+                    maximum: MAX_TIMESTAMP,
+                },
+                endsAt: {
+                    oneOf: [
+                        {
+                            type: "integer",
+                            minimum: 0,
+                            maximum: MAX_TIMESTAMP,
+                        },
+                        { type: "null" },
+                    ],
+                },
+            },
+        },
+    },
+    config: {
+        rateLimit: {
+            max: 3,
+            timeWindow: "5s",
+        },
+    },
+    async handler(request, response) {
+        const { startsAt, endsAt, ...rest } = request.body;
+
+        if (endsAt != null && endsAt <= startsAt)
+            throw new InvalidScheduleError("endsAt must be after startsAt");
+
+        const width = rest.width ?? config.game.width;
+        const height = rest.height ?? config.game.height;
+
+        if (width * height > MAX_CANVAS_AREA)
+            throw new CanvasTooLargeError(MAX_CANVAS_AREA);
+
+        const game = await request.server.games.schedule({
+            ...rest,
+            startsAt: new Date(startsAt),
+            endsAt: endsAt != null ? new Date(endsAt) : null,
+        });
+
+        return response.code(201).send(serializeGame(game));
+    },
+};

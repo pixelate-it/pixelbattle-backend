@@ -32,11 +32,36 @@ export const config = {
         },
     },
     game: {
-        name: "Pixelate It!",
-        ended: false,
-        cooldown: 500,
-        height: 100,
-        width: 100,
+        // Defaults applied to a newly created game when the admin omits them,
+        // and to the bootstrap game seeded into an empty database.
+        name: import.meta.env.GAME_DEFAULT_NAME ?? "Pixelate It!",
+        cooldown: import.meta.env.GAME_DEFAULT_COOLDOWN
+            ? parseInt(import.meta.env.GAME_DEFAULT_COOLDOWN)
+            : 500,
+        width: import.meta.env.GAME_DEFAULT_WIDTH
+            ? parseInt(import.meta.env.GAME_DEFAULT_WIDTH)
+            : 100,
+        height: import.meta.env.GAME_DEFAULT_HEIGHT
+            ? parseInt(import.meta.env.GAME_DEFAULT_HEIGHT)
+            : 100,
+        // How often the scheduler checks for games to start or end.
+        tickMs: import.meta.env.GAME_TICK_MS
+            ? parseInt(import.meta.env.GAME_TICK_MS)
+            : 15_000,
+        // Discord requires an end time on external scheduled events, but our
+        // games may be open-ended. Open-ended games advertise this much and
+        // get corrected when they actually end.
+        nominalDurationMs: import.meta.env.GAME_NOMINAL_DURATION_MS
+            ? parseInt(import.meta.env.GAME_NOMINAL_DURATION_MS)
+            : 7 * 24 * 60 * 60 * 1000,
+    },
+    discord: {
+        // Mirrors each scheduled game as a guild scheduled event. Needs the
+        // bot to have "Manage Events" in DISCORD_GUILD_ID. Off by default so
+        // local dev doesn't create events on the real server.
+        events: {
+            enabled: import.meta.env.DISCORD_GAME_EVENTS === "true",
+        },
     },
     security: {
         jwt: {
@@ -55,7 +80,7 @@ export const config = {
             maxConnectionsPerIp: import.meta.env
                 .WEBSOCKET_MAX_CONNECTIONS_PER_IP
                 ? parseInt(import.meta.env.WEBSOCKET_MAX_CONNECTIONS_PER_IP)
-                : 20,
+                : 200,
             lockout: {
                 strikesBeforeLockout: import.meta.env.WEBSOCKET_LOCKOUT_STRIKES
                     ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_STRIKES)
@@ -117,8 +142,9 @@ export const config = {
         tokenEntropyBytes: 32,
     },
     recording: {
+        // The season name lives on the game document now and reaches the
+        // recording header through RecordingMeta, not from here.
         dir: import.meta.env.RECORDING_DIR ?? "./recordings",
-        name: import.meta.env.RECORDING_NAME ?? "Pixelate It!",
     },
     avatars: {
         dir: import.meta.env.AVATARS_DIR ?? "./avatars",

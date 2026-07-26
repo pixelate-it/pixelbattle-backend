@@ -10,6 +10,7 @@ export const Canvas = common.v1.Canvas;
 export const UserState = common.v1.UserState;
 export const ErrorMessage = common.v1.Error;
 export const ErrorCode = common.v1.ErrorCode;
+export const GameStatus = common.v1.GameStatus;
 
 export type Envelope = common.v1.Envelope.$Properties;
 export type Pixel = common.v1.Pixel.$Properties;
@@ -19,6 +20,7 @@ export type Canvas = common.v1.Canvas.$Properties;
 export type UserState = common.v1.UserState.$Properties;
 export type ErrorMessage = common.v1.Error.$Properties;
 export type ErrorCode = common.v1.ErrorCode;
+export type GameStatus = common.v1.GameStatus;
 
 // molten.ore
 

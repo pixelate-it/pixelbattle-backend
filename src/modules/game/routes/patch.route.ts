@@ -1,49 +1,70 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { Envelope } from "@proto";
-import { clients } from "@core/app";
-import { EntityNotFoundError } from "@core/errors/api";
-import type { MongoGame } from "../entity";
+import {
+    EntityNotFoundError,
+    InvalidGameStateError,
+    InvalidScheduleError,
+} from "@core/errors/api";
+import { GameStatus, MAX_TIMESTAMP } from "../entity";
+import type { GameEdit } from "../service";
+import { serializeGame } from "./serialize";
 
-const editableFields = ["name", "cooldown", "ended"] as const;
-type EditableField = (typeof editableFields)[number];
-
-type EditableFieldsBody = Partial<Pick<MongoGame, EditableField>>;
+interface Body {
+    name?: string;
+    cooldown?: number;
+    startsAt?: number;
+    endsAt?: number | null;
+}
 
 export const patch: RouteOptions<
     Server,
     IncomingMessage,
     ServerResponse,
-    { Body: EditableFieldsBody }
+    { Params: { id: string }; Body: Body }
 > = {
     method: "PATCH",
-    url: "/",
+    url: "/:id",
     schema: {
-        body: {
+        params: {
             type: "object",
+            required: ["id"],
             properties: {
-                name: { type: "string", minLength: 1, maxLength: 32 },
-                cooldown: { type: "integer", minimum: 100, maximum: 60000 },
-                ended: { type: "boolean" },
-                /*tag: {
+                id: {
                     oneOf: [
+                        { type: "string", const: "current" },
                         {
                             type: "string",
                             minLength: 16,
                             maxLength: 20,
-                            pattern: "^[1-9][0-9]*$"
+                            pattern: "^[1-9][0-9]*$",
                         },
-                        {
-                            type: "string",
-                            minLength: 2,
-                            maxLength: 12,
-                            pattern: "^[a-zA-Z0-9._-]+$"
-                        }
-                    ]
-                }*/
+                    ],
+                },
             },
+        },
+        body: {
+            type: "object",
             additionalProperties: false,
             minProperties: 1,
+            properties: {
+                name: { type: "string", minLength: 1, maxLength: 32 },
+                cooldown: { type: "integer", minimum: 100, maximum: 60000 },
+                startsAt: {
+                    type: "integer",
+                    minimum: 0,
+                    maximum: MAX_TIMESTAMP,
+                },
+                endsAt: {
+                    oneOf: [
+                        {
+                            type: "integer",
+                            minimum: 0,
+                            maximum: MAX_TIMESTAMP,
+                        },
+                        { type: "null" },
+                    ],
+                },
+            },
         },
     },
     config: {
@@ -53,43 +74,52 @@ export const patch: RouteOptions<
         },
     },
     async handler(request, response) {
-        const updates = request.body;
+        const { server } = request;
 
-        const updated = await request.server.repository.games.updateOne(
-            { _id: request.server.game._id },
-            { $set: updates },
+        const game =
+            request.params.id === "current"
+                ? server.game
+                : await server.repository.games.findById(
+                      BigInt(request.params.id),
+                  );
+
+        if (!game) throw new EntityNotFoundError("game");
+
+        const { startsAt, endsAt, ...rest } = request.body;
+
+        if (startsAt !== undefined && game.status !== GameStatus.Scheduled) {
+            throw new InvalidGameStateError(
+                "Only a scheduled game can be moved to a different start time",
+            );
+        }
+
+        const changes: GameEdit = { ...rest };
+        if (startsAt !== undefined) changes.startsAt = new Date(startsAt);
+        if (endsAt !== undefined)
+            changes.endsAt = endsAt === null ? null : new Date(endsAt);
+
+        const resolvedStart = changes.startsAt ?? game.startsAt;
+        const resolvedEnd =
+            changes.endsAt !== undefined ? changes.endsAt : game.endsAt;
+
+        if (resolvedEnd && resolvedEnd <= resolvedStart)
+            throw new InvalidScheduleError("endsAt must be after startsAt");
+
+        /* Moving the start time is only legal while the game is Scheduled, so
+         * make the status part of the write rather than trusting the read
+         * above - the scheduler can start it in between. */
+        const updated = await server.games.edit(
+            game,
+            changes,
+            startsAt !== undefined ? GameStatus.Scheduled : undefined,
         );
 
-        if (!updated) throw new EntityNotFoundError("game");
+        if (!updated) {
+            throw new InvalidGameStateError(
+                "Only a scheduled game can be moved to a different start time",
+            );
+        }
 
-        Object.assign(request.server.game, updates);
-
-        try {
-            const message = Envelope.encode({
-                id: 0,
-                timestamp: Date.now(),
-                server: {
-                    state: {
-                        ...(updates.name !== undefined && {
-                            name: updates.name,
-                        }),
-                        ...(updates.cooldown !== undefined && {
-                            cooldown: updates.cooldown,
-                        }),
-                        ...(updates.ended !== undefined && {
-                            ended: updates.ended,
-                        }),
-                    },
-                },
-            }).finish();
-
-            for (const client of clients.all) {
-                if (client.readyState === client.OPEN) {
-                    client.send(message);
-                }
-            }
-        } catch {}
-
-        return response.code(200).send(updated);
+        return response.code(200).send(serializeGame(updated));
     },
 };

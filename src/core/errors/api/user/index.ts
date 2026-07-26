@@ -15,6 +15,11 @@ export class TokenBannedError extends ApiError {
     public message = "You are banned from PixelBattle";
 }
 
+export class UsernameTakenError extends ApiError {
+    public statusCode = 409;
+    public message = "This username is already taken";
+}
+
 export class UserCooldownError extends ApiError {
     public statusCode = 400;
     public message = "Wait a few seconds";

@@ -1,0 +1,604 @@
+import type { FastifyInstance } from "fastify";
+import { config } from "@core/config";
+import { broadcast, snowflake } from "@utils";
+import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
+import type { CanvasAnchor, CanvasService } from "@modules/canvas";
+import { GameStatus, type MongoGame } from "./entity";
+import { EventStatus, GameEvents } from "./discord";
+
+/** Fields an admin may supply when scheduling a game. */
+export interface GameDraft {
+    name?: string;
+    cooldown?: number;
+    width?: number;
+    height?: number;
+    startsAt: Date;
+    endsAt?: Date | null;
+}
+
+/** Fields an admin may change on an existing game. */
+export type GameEdit = Partial<
+    Pick<MongoGame, "name" | "cooldown" | "startsAt" | "endsAt">
+>;
+
+const STATUS_TO_PROTO: Record<GameStatus, ProtoGameStatus> = {
+    [GameStatus.Scheduled]: ProtoGameStatus.GAME_STATUS_SCHEDULED,
+    [GameStatus.Running]: ProtoGameStatus.GAME_STATUS_RUNNING,
+    [GameStatus.Ended]: ProtoGameStatus.GAME_STATUS_ENDED,
+    [GameStatus.Cancelled]: ProtoGameStatus.GAME_STATUS_CANCELLED,
+};
+
+/**
+ * Owns the game schedule and the lifecycle transitions that follow from it.
+ *
+ * The database is the source of truth; Discord is a mirror. A tick starts
+ * games whose time has come, ends games whose time is up, and retries any
+ * Discord push that failed earlier.
+ */
+export class GameService {
+    private interval?: Timer;
+    private canvas?: CanvasService;
+    private readonly events: GameEvents;
+
+    /* A tick awaits canvas work and Discord round-trips, either of which can
+     * outlast config.game.tickMs - and two ticks racing on the same due game
+     * would start it twice. */
+    private ticking = false;
+
+    /* Failed Discord creates per game, so a permanently-rejected one stops
+     * being retried. Cleared on success; bounded by the schedule's size. */
+    private readonly eventAttempts = new Map<bigint, number>();
+    private static readonly maxEventAttempts = 5;
+
+    /**
+     * The game whose canvas is currently in memory. Stays pointed at the last
+     * Ended game between seasons - that is what keeps the finished artwork
+     * served while placement is rejected.
+     */
+    public current!: MongoGame;
+
+    private constructor(private readonly app: FastifyInstance) {
+        this.events = new GameEvents(app.log);
+    }
+
+    static async create(app: FastifyInstance) {
+        const service = new GameService(app);
+
+        await service.migrate();
+        service.current = await service.resolveCurrent();
+
+        return service;
+    }
+
+    /**
+     * Arms the scheduler. Called once the canvas and its recording exist,
+     * since starting a game has to reset one and roll the other.
+     */
+    public async attach(canvas: CanvasService) {
+        this.canvas = canvas;
+
+        /* recover() trusts the recording over the database for canvas size, so
+         * a season expanded before an unclean shutdown comes back at its real
+         * size. Reconcile the two - but only ever upwards, on both sides: a
+         * canvas is grow-only, so whichever source is larger is the one that
+         * saw the expansion, and the smaller one is missing history rather
+         * than describing a shrink. */
+        const stored = `${this.current.width}x${this.current.height}`;
+        const recovered = `${canvas.width}x${canvas.height}`;
+
+        if (
+            canvas.width > this.current.width ||
+            canvas.height > this.current.height
+        ) {
+            this.app.log.warn(
+                { game: this.current._id.toString(), stored, recovered },
+                "game.canvas_size_reconciled",
+            );
+
+            this.current = await this.save(this.current._id, {
+                width: Math.max(canvas.width, this.current.width),
+                height: Math.max(canvas.height, this.current.height),
+            });
+        } else if (
+            canvas.width < this.current.width ||
+            canvas.height < this.current.height
+        ) {
+            /* The recording never got the expansion the database recorded -
+             * lost or truncated. Grow the canvas back instead of writing the
+             * smaller size over the real one, and keyframe it so the recording
+             * agrees from here on. Top-left keeps every (x, y) where it was. */
+            this.app.log.error(
+                { game: this.current._id.toString(), stored, recovered },
+                "game.canvas_size_regrown",
+            );
+
+            await canvas.exclusive(async () => {
+                canvas.resize(
+                    this.current.width,
+                    this.current.height,
+                    "top-left",
+                );
+                await canvas.recording?.writeResize();
+            });
+
+            await canvas.buildImage();
+        }
+
+        this.interval = setInterval(() => this.tick(), config.game.tickMs);
+    }
+
+    destroy() {
+        clearInterval(this.interval);
+    }
+
+    // -- scheduling ------------------------------------------------------
+
+    private async tick() {
+        if (this.ticking) return;
+        this.ticking = true;
+
+        try {
+            const now = new Date();
+
+            if (
+                this.current.status === GameStatus.Running &&
+                this.current.endsAt &&
+                this.current.endsAt <= now
+            ) {
+                await this.end(this.current);
+            }
+
+            const [due] = await this.app.repository.games.findDue(now);
+            if (due) await this.start(due);
+
+            await this.reconcileEvents(now);
+        } catch (err) {
+            this.app.log.error({ err }, "game.tick_failed");
+        } finally {
+            this.ticking = false;
+        }
+    }
+
+    /**
+     * Retries Discord pushes that failed when the game was created.
+     *
+     * Two things bound the retrying, because a tick that hammers a doomed
+     * request every 15s for a whole season is worse than no mirror at all:
+     * games whose start time has already passed are skipped outright (Discord
+     * refuses a scheduled event starting in the past, so those can only ever
+     * fail), and everything else gives up after `maxEventAttempts`.
+     */
+    private async reconcileEvents(now: Date) {
+        const pending =
+            await this.app.repository.games.findMissingDiscordEvent();
+
+        for (const game of pending) {
+            if (game.startsAt <= now) continue;
+
+            const attempts = this.eventAttempts.get(game._id) ?? 0;
+            if (attempts >= GameService.maxEventAttempts) continue;
+
+            const discordEventId = await this.events.create(game);
+
+            if (!discordEventId) {
+                this.eventAttempts.set(game._id, attempts + 1);
+                continue;
+            }
+
+            this.eventAttempts.delete(game._id);
+
+            const saved = await this.save(game._id, { discordEventId });
+            if (saved._id === this.current._id) this.current = saved;
+        }
+    }
+
+    // -- transitions -----------------------------------------------------
+
+    /** Starts a game: blank canvas at its size, fresh recording, announce. */
+    public async start(game: MongoGame) {
+        const canvas = this.requireCanvas();
+
+        // Only one game is live at a time; wind down whatever is running.
+        if (
+            this.current.status === GameStatus.Running &&
+            this.current._id !== game._id
+        ) {
+            await this.end(this.current);
+        }
+
+        const startedAt = new Date();
+
+        /* Claim the game with the status as part of the filter, not from a
+         * prior read: that is what makes "exactly one start" hold against a
+         * concurrent tick or an admin route racing us. */
+        const started = await this.app.repository.games.updateOne(
+            { _id: game._id, status: GameStatus.Scheduled },
+            { $set: { status: GameStatus.Running, startedAt } },
+        );
+
+        if (!started) {
+            this.app.log.warn(
+                { game: game._id.toString() },
+                "game.start_lost_race",
+            );
+
+            return;
+        }
+
+        /* Point `current` at the new game before the canvas work, so nothing
+         * in that window reads the previous season as live - and remember the
+         * old one, because a failure has to put everything back. */
+        const previous = this.current;
+        this.current = started;
+
+        let filename: string;
+
+        try {
+            filename = await canvas.exclusive(async () => {
+                canvas.reset(started.width, started.height);
+
+                return canvas.recording!.roll({
+                    gameId: started._id,
+                    name: started.name,
+                    cooldown: started.cooldown,
+                    startedAt,
+                    endsAt: started.endsAt,
+                });
+            });
+
+            await canvas.buildImage();
+        } catch (err) {
+            /* Without this the game is stranded: no longer Scheduled so
+             * findDue() skips it, and never `current` so the end-check skips
+             * it too - only a restart would recover. Put it back and let the
+             * next tick retry. */
+            this.app.log.error(
+                { err, game: game._id.toString() },
+                "game.start_failed",
+            );
+
+            this.current = previous;
+
+            await this.save(game._id, {
+                status: GameStatus.Scheduled,
+                startedAt: null,
+            }).catch((rollbackErr) =>
+                this.app.log.error(
+                    { err: rollbackErr, game: game._id.toString() },
+                    "game.start_rollback_failed",
+                ),
+            );
+
+            throw err;
+        }
+
+        this.current = await this.save(game._id, { recording: filename });
+
+        this.app.log.info(
+            {
+                game: this.current._id.toString(),
+                name: this.current.name,
+                canvas: `${this.current.width}x${this.current.height}`,
+                recording: filename,
+            },
+            "game.started",
+        );
+
+        /* Clients first: events.update() can sit on a 429 back-off for up to
+         * ten seconds, and nobody should wait on Discord to learn the season
+         * started. */
+        this.broadcastState();
+        await this.events.update(this.current, EventStatus.Active);
+    }
+
+    /** Ends a game: flush and close the recording, freeze the canvas. */
+    public async end(game: MongoGame) {
+        const canvas = this.requireCanvas();
+
+        await canvas.exclusive(async () => {
+            await canvas.flush();
+            await canvas.recording?.close();
+        });
+
+        this.current = await this.save(game._id, {
+            status: GameStatus.Ended,
+            endedAt: new Date(),
+        });
+
+        this.app.log.info(
+            { game: game._id.toString(), name: game.name },
+            "game.ended",
+        );
+
+        this.broadcastState();
+        await this.events.update(this.current, EventStatus.Completed);
+    }
+
+    /**
+     * Grows the live canvas, keeping existing art at `anchor`.
+     *
+     * Order matters and is enforced under one lock: flush the pending deltas
+     * while they still mean the old width, remap, then record the resize
+     * keyframe that molten reads as "new segment, this is the whole canvas".
+     */
+    public async expand(width: number, height: number, anchor: CanvasAnchor) {
+        const canvas = this.requireCanvas();
+
+        /* Captured before the awaits: a tick starting the next season in the
+         * middle of this would otherwise send the new size to whichever game
+         * `current` had become. */
+        const game = this.current;
+
+        const offset = await canvas.exclusive(async () => {
+            await canvas.flush();
+
+            const offset = canvas.resize(width, height, anchor);
+            await canvas.recording!.writeResize();
+
+            return offset;
+        });
+
+        await canvas.buildImage();
+
+        const updated = await this.save(game._id, { width, height });
+        if (this.current._id === updated._id) this.current = updated;
+
+        this.app.log.info(
+            {
+                game: updated._id.toString(),
+                canvas: `${width}x${height}`,
+                anchor,
+                offset,
+            },
+            "game.expanded",
+        );
+
+        this.broadcastState();
+        await this.events.update(updated);
+
+        return updated;
+    }
+
+    // -- admin operations ------------------------------------------------
+
+    public async schedule(draft: GameDraft) {
+        const game: MongoGame = {
+            _id: snowflake.generate(),
+            name: draft.name ?? config.game.name,
+            status: GameStatus.Scheduled,
+            cooldown: draft.cooldown ?? config.game.cooldown,
+            width: draft.width ?? config.game.width,
+            height: draft.height ?? config.game.height,
+            startsAt: draft.startsAt,
+            endsAt: draft.endsAt ?? null,
+            startedAt: null,
+            endedAt: null,
+            recording: null,
+            discordEventId: null,
+        };
+
+        await this.app.repository.games.insertOne(game);
+
+        const discordEventId = await this.events.create(game);
+        if (!discordEventId) return game;
+
+        return this.save(game._id, { discordEventId });
+    }
+
+    /**
+     * Applies an admin's edit.
+     *
+     * `requireStatus` makes the write conditional on the game still being in
+     * that state, so a status the caller checked a moment ago cannot have
+     * changed under it - the scheduler runs concurrently with every route.
+     * Returns null when the game moved on; the caller decides what that means.
+     */
+    public async edit(
+        game: MongoGame,
+        changes: GameEdit,
+        requireStatus?: GameStatus,
+    ): Promise<MongoGame | null> {
+        const updated = await this.app.repository.games.updateOne(
+            requireStatus === undefined
+                ? { _id: game._id }
+                : { _id: game._id, status: requireStatus },
+            { $set: changes },
+        );
+
+        if (!updated) return null;
+
+        if (updated._id === this.current._id) this.current = updated;
+
+        /* Any edit to the game whose canvas is live changes what clients
+         * display - not just a running one, since a finished season keeps
+         * being served with its name and end time on screen. */
+        if (updated._id === this.current._id) this.broadcastState();
+
+        await this.events.update(updated);
+
+        return updated;
+    }
+
+    /**
+     * Cancels a scheduled game. Returns null if it is no longer Scheduled -
+     * the tick may have started it since the caller looked.
+     */
+    public async cancel(game: MongoGame): Promise<MongoGame | null> {
+        /* Database first, Discord second: the class contract is that the
+         * database is the source of truth and Discord is a mirror. The old
+         * order could delete the event and then fail the write, leaving a
+         * live game pointing at an event that no longer exists. */
+        const updated = await this.app.repository.games.updateOne(
+            { _id: game._id, status: GameStatus.Scheduled },
+            { $set: { status: GameStatus.Cancelled } },
+        );
+
+        if (!updated) return null;
+
+        if (updated._id === this.current._id) this.current = updated;
+
+        // Deleted outright, so the id it held is stale - drop it.
+        if (await this.events.cancel(updated)) {
+            const cleared = await this.save(updated._id, {
+                discordEventId: null,
+            });
+
+            if (cleared._id === this.current._id) this.current = cleared;
+
+            return cleared;
+        }
+
+        return updated;
+    }
+
+    // -- state -----------------------------------------------------------
+
+    /** The GameState payload broadcast on every lifecycle change. */
+    public state() {
+        return {
+            name: this.current.name,
+            cooldown: this.current.cooldown,
+            // Superseded by `status`, kept for clients that predate it. Means
+            // "not placeable" - see the note in routes/serialize.ts.
+            ended: this.current.status !== GameStatus.Running,
+            status: STATUS_TO_PROTO[this.current.status],
+            startsAt: this.current.startsAt.getTime(),
+            endsAt: this.current.endsAt?.getTime(),
+            canvas: {
+                width: this.current.width,
+                height: this.current.height,
+            },
+        };
+    }
+
+    private broadcastState() {
+        try {
+            broadcast(
+                Envelope.encode({
+                    id: 0,
+                    timestamp: Date.now(),
+                    server: { state: this.state() },
+                }).finish(),
+            );
+        } catch (err) {
+            this.app.log.error({ err }, "game.state_broadcast_failed");
+        }
+    }
+
+    // -- persistence -----------------------------------------------------
+
+    private async save(_id: bigint, changes: Partial<MongoGame>) {
+        const updated = await this.app.repository.games.updateOne(
+            { _id },
+            { $set: changes },
+        );
+
+        if (!updated) throw new Error(`game ${_id} vanished while updating`);
+
+        return updated;
+    }
+
+    private requireCanvas() {
+        if (!this.canvas)
+            throw new Error("GameService used before attach(canvas)");
+
+        return this.canvas;
+    }
+
+    /**
+     * Picks the game whose canvas should be in memory: the live one, else the
+     * most recent finished one, else the next announced one, else a bootstrap
+     * game for a genuinely empty database.
+     */
+    private async resolveCurrent(): Promise<MongoGame> {
+        const running = await this.app.repository.games.findRunning();
+        if (running) return running;
+
+        const ended = await this.app.repository.games.findLastEnded();
+        if (ended) return ended;
+
+        /* An admin who pre-scheduled the first season before anything ever ran
+         * still needs `current` to point somewhere. Adopting the upcoming game
+         * keeps GET /game truthful ("starts at X") and, because it is not
+         * Running, placement stays rejected until the tick actually starts it.
+         * Bootstrapping instead would invent a season the tick then kills. */
+        const [upcoming] = await this.app.repository.games.findUpcoming(1);
+        if (upcoming) return upcoming;
+
+        const now = new Date();
+        const game: MongoGame = {
+            _id: snowflake.generate(),
+            name: config.game.name,
+            status: GameStatus.Running,
+            cooldown: config.game.cooldown,
+            width: config.game.width,
+            height: config.game.height,
+            startsAt: now,
+            endsAt: null,
+            startedAt: now,
+            endedAt: null,
+            recording: null,
+            discordEventId: null,
+        };
+
+        await this.app.repository.games.insertOne(game);
+
+        this.app.log.info({ game: game._id.toString() }, "game.bootstrapped");
+
+        return game;
+    }
+
+    /**
+     * Brings pre-scheduling documents up to the current shape.
+     *
+     * The old boot code upserted with $setOnInsert, so an existing document
+     * would never gain the new fields on its own.
+     */
+    private async migrate() {
+        const legacy =
+            (await this.app.repository.games.findUnmigrated()) as (MongoGame & {
+                ended?: boolean;
+            })[];
+
+        if (!legacy.length) return;
+
+        /* At most one game may be Running, but the legacy schema had no such
+         * constraint - several documents can carry `ended: false`. Only the
+         * most recent of them takes over as the live season; the rest are
+         * recorded as finished. Newest first, so index 0 is the survivor. */
+        const live = legacy
+            .filter((game) => !game.ended)
+            .sort(
+                (a, b) =>
+                    (b.startsAt?.getTime() ?? 0) - (a.startsAt?.getTime() ?? 0),
+            );
+
+        const running = live[0];
+
+        for (const game of legacy) {
+            const startsAt = game.startsAt ?? new Date();
+            const isRunning = running !== undefined && game._id === running._id;
+
+            await this.app.repository.games.updateOne({ _id: game._id }, {
+                $set: {
+                    status: isRunning ? GameStatus.Running : GameStatus.Ended,
+                    startsAt,
+                    endsAt: null,
+                    startedAt: startsAt,
+                    /* Deliberately null rather than "now": we do not know when
+                     * these ended, and stamping the boot time would make an
+                     * ancient season out-rank a real one in findLastEnded. */
+                    endedAt: null,
+                    recording: null,
+                    discordEventId: null,
+                },
+                $unset: { ended: "" },
+            } as object);
+
+            this.app.log.info(
+                { game: game._id.toString(), running: isRunning },
+                "game.migrated",
+            );
+        }
+    }
+}

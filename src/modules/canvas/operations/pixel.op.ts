@@ -1,7 +1,13 @@
 import { type WebSocketOperation } from "@core/app";
 import { EntityNotFoundError } from "@core/errors/api";
 import { UserNotFoundError, UserCooldownError } from "@core/errors/websocket";
-import { PixelOutOfBoundsError } from "@core/errors/websocket";
+import {
+    GameNotRunningError,
+    PixelOutOfBoundsError,
+} from "@core/errors/websocket";
+// Leaf import, not the barrel: the game module's routes import the canvas
+// module, so going through @modules/game would close an import cycle.
+import { GameStatus } from "@modules/game/entity";
 import { UserRole, type MongoUser } from "@modules/users";
 import { Envelope } from "@proto";
 import { Cooldown } from "@utils/cooldown";
@@ -80,6 +86,13 @@ export const pixel: WebSocketOperation = {
     payload: "pixel",
     async handler({ message, socket, request, tid }) {
         if (!request.auth.sid || !request.user) throw new UserNotFoundError();
+
+        /* Cheap, but deliberately behind the identity check: an unauthenticated
+         * socket has no business learning the season's state from which error
+         * it gets back. Still ahead of the session and user lookups, so a
+         * closed season costs no database round-trip. */
+        if (request.server.game.status !== GameStatus.Running)
+            throw new GameNotRunningError();
 
         const session = await request.server.repository.sessions.findById(
             BigInt(request.auth.sid),

@@ -1,6 +1,12 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { FillOutOfBoundsError, FillTooLargeError } from "@core/errors/api";
+import {
+    EndedError,
+    FillOutOfBoundsError,
+    FillTooLargeError,
+} from "@core/errors/api";
+// Leaf import - see the note in operations/pixel.op.ts.
+import { GameStatus } from "@modules/game/entity";
 import { Envelope } from "@proto";
 import { broadcast, getIpAddress, translate, webhook } from "@utils";
 
@@ -45,6 +51,9 @@ export const fill: RouteOptions<
     async handler(request, response) {
         const { startX, startY, endX, endY, color } = request.body;
         const canvas = request.server.canvas;
+
+        if (request.server.game.status !== GameStatus.Running)
+            throw new EndedError();
 
         if (
             startX >= endX ||

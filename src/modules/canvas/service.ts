@@ -1,8 +1,21 @@
 import sharp, { type Channels } from "sharp";
-import type { Pixel, PixelMeta, Point } from "./types";
+import type { FastifyBaseLogger } from "fastify";
+import {
+    anchorOffset,
+    type CanvasAnchor,
+    type Pixel,
+    type PixelMeta,
+    type Point,
+} from "./types";
 import { translate } from "@utils";
 import { config } from "@core/config";
 import type { RecordingService } from "./record";
+
+/* zlib level for the served canvas PNG, re-rendered every second and served
+ * with max-age=1. On a realistic canvas at the size cap, 9 costs 458ms against
+ * 164ms for 6 - 2.8x - and buys 3.5% fewer bytes. Level 9 works hardest on
+ * exactly the partly-compressible mix a real canvas is. See BENCHMARKS.md §3. */
+const PNG_COMPRESSION = 6;
 
 export class CanvasService {
     private changes: Set<number> = new Set();
@@ -13,41 +26,207 @@ export class CanvasService {
     public cachedImage: Buffer | null = null;
     public recording?: RecordingService;
 
+    /* Assigned by the canvas plugin once Fastify exists. The intervals are
+     * armed before that, so it is read at call time, not captured. */
+    public logger?: FastifyBaseLogger;
+
+    /* Whether anything has changed since the last PNG render. Deliberately not
+     * `changes`, which is the recording's pending-delta set and gets emptied
+     * by flush() every syncTime - it says nothing about what the last *image*
+     * did or did not already contain. */
+    private dirty = true;
+
+    /* Tail of the serial task queue - see exclusive(). */
+    private tail: Promise<unknown> = Promise.resolve();
+
     private constructor(
-        public readonly width: number,
-        public readonly height: number,
+        public width: number,
+        public height: number,
         public readonly bitPP = 3,
     ) {
-        this.colors = new Uint8ClampedArray(width * height * bitPP);
+        this.colors = new Uint8ClampedArray(0);
         this.pixels = new Map();
+
+        this.blank(width, height);
     }
 
     static async create(width: number, height: number, bitPP = 3) {
         const service = new CanvasService(width, height, bitPP);
         await service.init();
         service.syncInterval = setInterval(
-            () => service.sync(),
+            () => void service.report(service.sync(), "canvas.sync_failed"),
             config.syncTime,
         );
         return service;
     }
 
     public async init() {
-        const size = this.width * this.height;
-
-        for (let i = 0; i < size; i++) {
-            const from = i * this.bitPP;
-            this.colors[from] = 255;
-            this.colors[from + 1] = 255;
-            this.colors[from + 2] = 255;
-            this.pixels.set(i, { id: i, author: null, tag: null });
-        }
-
         await this.buildImage();
-        this.buildInterval = setInterval(() => this.buildImage(), 1000);
+        this.buildInterval = setInterval(
+            () => void this.report(this.buildImage(), "canvas.build_failed"),
+            1000,
+        );
     }
 
+    /**
+     * Swallows and logs a rejection from an interval callback. Without this an
+     * ENOSPC from the recording, or a sharp failure, surfaces as an unhandled
+     * rejection - which Bun treats as fatal.
+     */
+    private async report(task: Promise<unknown>, event: string) {
+        try {
+            await task;
+        } catch (err) {
+            if (this.logger) this.logger.error({ err }, event);
+            else console.error(event, err);
+        }
+    }
+
+    /**
+     * Runs `task` with exclusive access to the pixel buffers, serialised
+     * against every other exclusive task.
+     *
+     * `sync()` reads colours *after* awaiting the recording write, so a resize
+     * landing mid-flush would make it encode old pixel ids against the new
+     * width. Everything that mutates or snapshots the whole canvas goes
+     * through here so that cannot interleave.
+     */
+    public exclusive<T>(task: () => Promise<T>): Promise<T> {
+        const run = this.tail.then(task, task);
+
+        // Keep the chain alive regardless of how this task settled.
+        this.tail = run.catch(() => {});
+
+        return run;
+    }
+
+    /* Allocates a fresh all-white canvas of the given size. Synchronous on
+     * purpose: callers rely on there being no await between the old buffers
+     * going away and the new ones being in place. */
+    private blank(width: number, height: number) {
+        const size = width * height;
+
+        this.width = width;
+        this.height = height;
+        this.colors = new Uint8ClampedArray(size * this.bitPP).fill(255);
+        this.pixels = new Map();
+
+        for (let id = 0; id < size; id++) {
+            this.pixels.set(id, { id, author: null, tag: null });
+        }
+
+        // Replaces the buffer wholesale, so setColor never sees it.
+        this.dirty = true;
+    }
+
+    /** Wipes the canvas back to blank at a new size, for a fresh game. */
+    public reset(width: number, height: number) {
+        this.blank(width, height);
+        this.changes.clear();
+    }
+
+    /**
+     * Grows the canvas, keeping existing artwork intact at `anchor`.
+     *
+     * Grow-only: shrinking would discard recorded pixels, and the molten
+     * format has no way to express that loss. Fully synchronous so it is
+     * atomic against `setPixel` on Bun's single JS thread - callers must still
+     * wrap it in `exclusive()` together with the surrounding flush/record.
+     *
+     * Returns where the old top-left corner ended up.
+     */
+    public resize(width: number, height: number, anchor: CanvasAnchor): Point {
+        if (width < this.width || height < this.height) {
+            throw new RangeError(
+                `canvas can only grow: ${this.width}x${this.height} -> ${width}x${height}`,
+            );
+        }
+
+        const offset = anchorOffset(anchor, this, { width, height });
+
+        if (width === this.width && height === this.height) return offset;
+
+        const { bitPP } = this;
+        const oldWidth = this.width;
+        const oldHeight = this.height;
+        const oldColors = this.colors;
+        const oldPixels = this.pixels;
+        const oldChanges = this.changes;
+
+        const colors = new Uint8ClampedArray(width * height * bitPP).fill(255);
+        const pixels = new Map<number, PixelMeta>();
+
+        for (let id = 0; id < width * height; id++) {
+            pixels.set(id, { id, author: null, tag: null });
+        }
+
+        const remap = (id: number) => {
+            const x = id % oldWidth;
+            const y = Math.floor(id / oldWidth);
+
+            return (y + offset.y) * width + (x + offset.x);
+        };
+
+        for (let y = 0; y < oldHeight; y++) {
+            const srcRow = y * oldWidth;
+            const dstRow = (y + offset.y) * width + offset.x;
+
+            // Whole row of colours moves as one contiguous copy.
+            colors.set(
+                oldColors.subarray(srcRow * bitPP, (srcRow + oldWidth) * bitPP),
+                dstRow * bitPP,
+            );
+
+            for (let x = 0; x < oldWidth; x++) {
+                const meta = oldPixels.get(srcRow + x);
+                if (!meta || (meta.author === null && meta.tag === null))
+                    continue;
+
+                const id = dstRow + x;
+                pixels.set(id, { id, author: meta.author, tag: meta.tag });
+            }
+        }
+
+        /* Pending ids were addressed against the old width. Callers flush
+         * before resizing, so this is normally empty - remap it anyway rather
+         * than silently recording pixels at the wrong coordinates. */
+        const changes = new Set<number>();
+        for (const id of oldChanges) changes.add(remap(id));
+
+        this.width = width;
+        this.height = height;
+        this.colors = colors;
+        this.pixels = pixels;
+        this.changes = changes;
+
+        // Same as blank(): the buffer is swapped, not written through.
+        this.dirty = true;
+
+        return offset;
+    }
+
+    /**
+     * Re-renders the cached PNG, if the canvas has actually moved since the
+     * last one. Between seasons nothing may be placed, so without this guard
+     * the server re-encodes a byte-identical image once a second forever.
+     */
     public async buildImage() {
+        if (!this.dirty) return;
+
+        /* Cleared before the await, not after: a pixel placed while sharp is
+         * working has to leave the canvas dirty for the next tick rather than
+         * be swallowed by the render that was already in flight. */
+        this.dirty = false;
+
+        try {
+            await this.render();
+        } catch (err) {
+            this.dirty = true;
+            throw err;
+        }
+    }
+
+    private async render() {
         this.cachedImage = await sharp(this.colors, {
             raw: {
                 width: this.width,
@@ -62,7 +241,10 @@ export class CanvasService {
                         "https://github.com/pixelate-it/pixelbattle-backend",
                 },
             })
-            .toFormat("png", { compressionLevel: 9, adaptiveFiltering: false })
+            .toFormat("png", {
+                compressionLevel: PNG_COMPRESSION,
+                adaptiveFiltering: false,
+            })
             .toBuffer();
     }
 
@@ -90,24 +272,52 @@ export class CanvasService {
             );
         }
 
-        return sharp(regionColors, {
-            raw: {
-                width: regionWidth,
-                height: regionHeight,
-                channels: this.bitPP as Channels,
-            },
-        })
-            .toFormat("png", { compressionLevel: 9 })
-            .toBuffer();
+        return (
+            sharp(regionColors, {
+                raw: {
+                    width: regionWidth,
+                    height: regionHeight,
+                    channels: this.bitPP as Channels,
+                },
+            })
+                /* Deliberately not PNG_COMPRESSION: an avatar is a few hundred
+                 * pixels, encoded once, then served immutable for a year. Paying
+                 * the slowest level once is free here, unlike the canvas. */
+                .toFormat("png", { compressionLevel: 9 })
+                .toBuffer()
+        );
     }
 
+    /** Periodic flush. Takes the lock; do not call from inside exclusive(). */
     public async sync() {
+        if (!this.changes.size) return;
+
+        await this.exclusive(() => this.flush());
+    }
+
+    /**
+     * Writes pending changes to the recording. Unlocked - the caller must
+     * already hold exclusive(), which is how a resize can flush the old
+     * coordinates before remapping without deadlocking on itself.
+     */
+    public async flush() {
         if (!this.changes.size) return;
 
         const snapshot = new Set(this.changes);
         this.changes.clear();
 
-        await this.recording?.writeDelta(snapshot);
+        try {
+            await this.recording?.writeDelta(snapshot);
+        } catch (err) {
+            /* Cleared up front so placements made during the write are not
+             * swallowed by it - but a failed write must not take the batch
+             * with it, so put the ids back and let the next tick retry. Ids
+             * are positions, so re-adding one that has since been repainted
+             * just records the newer colour. */
+            for (const id of snapshot) this.changes.add(id);
+
+            throw err;
+        }
     }
 
     public setPixel(pixel: Pixel) {
@@ -150,11 +360,22 @@ export class CanvasService {
         this.colors[index] = R;
         this.colors[index + 1] = G;
         this.colors[index + 2] = B;
+
+        /* The one choke point every colour change goes through - setPixel and
+         * fillRegion call it, and so does the recording replay. */
+        this.dirty = true;
     }
 
     public getColor(point: number) {
         const index = this.startIndex(point);
-        return translate.RGB(this.colors.slice(index, index + this.bitPP));
+
+        /* Read the channels directly instead of slicing: keyframes scan every
+         * pixel on the canvas, and a copy per pixel is a lot of garbage. */
+        return (
+            (this.colors[index]! << 16) |
+            (this.colors[index + 1]! << 8) |
+            this.colors[index + 2]!
+        );
     }
 
     public startPoint({ x, y }: Point) {

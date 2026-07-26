@@ -1,0 +1,286 @@
+import { describe, expect, test } from "bun:test";
+import { CanvasService } from "./service";
+import { anchorOffset, type CanvasAnchor } from "./types";
+
+/* CanvasService.create() arms two intervals and renders a PNG; the resize
+ * logic itself needs none of that, so tests drive a bare instance through the
+ * private constructor. */
+const makeCanvas = (width: number, height: number) =>
+    new (
+        CanvasService as unknown as new (
+            width: number,
+            height: number,
+            bitPP?: number,
+        ) => CanvasService
+    )(width, height);
+
+describe("anchorOffset", () => {
+    const from = { width: 10, height: 10 };
+    const to = { width: 20, height: 30 };
+
+    test.each<[CanvasAnchor, number, number]>([
+        ["top-left", 0, 0],
+        ["top-right", 10, 0],
+        ["bottom-left", 0, 20],
+        ["bottom-right", 10, 20],
+        ["center", 5, 10],
+    ])("places %s at (%i, %i)", (anchor, x, y) => {
+        expect(anchorOffset(anchor, from, to)).toEqual({ x, y });
+    });
+
+    test("floors an odd centre rather than landing between pixels", () => {
+        expect(
+            anchorOffset(
+                "center",
+                { width: 10, height: 10 },
+                {
+                    width: 15,
+                    height: 15,
+                },
+            ),
+        ).toEqual({ x: 2, y: 2 });
+    });
+
+    test("never returns a negative offset for a non-growing axis", () => {
+        expect(
+            anchorOffset(
+                "bottom-right",
+                { width: 10, height: 10 },
+                {
+                    width: 4,
+                    height: 4,
+                },
+            ),
+        ).toEqual({ x: 0, y: 0 });
+    });
+});
+
+describe("CanvasService.resize", () => {
+    /* One red pixel at (1, 1) of a 4x4 canvas, with author/tag metadata so the
+     * remap of `pixels` is covered alongside the colour buffer. */
+    const seeded = () => {
+        const canvas = makeCanvas(4, 4);
+
+        canvas.setPixel({
+            id: canvas.startPoint({ x: 1, y: 1 }),
+            color: 0xff0000,
+            author: 7n,
+            tag: 9n,
+        });
+
+        return canvas;
+    };
+
+    test.each<[CanvasAnchor, number, number]>([
+        ["top-left", 1, 1],
+        ["top-right", 5, 1],
+        ["bottom-left", 1, 3],
+        ["bottom-right", 5, 3],
+        ["center", 3, 2],
+    ])("moves artwork to (%i, %i) when anchored %s", (anchor, x, y) => {
+        const canvas = seeded();
+        canvas.resize(8, 6, anchor);
+
+        expect(canvas.width).toBe(8);
+        expect(canvas.height).toBe(6);
+
+        const id = canvas.startPoint({ x, y });
+
+        expect(canvas.getColor(id)).toBe(0xff0000);
+        expect(canvas.getPixel(id)).toEqual({ id, author: 7n, tag: 9n });
+    });
+
+    test("leaves the new area blank and unowned", () => {
+        const canvas = seeded();
+        canvas.resize(8, 6, "top-left");
+
+        const id = canvas.startPoint({ x: 7, y: 5 });
+
+        expect(canvas.getColor(id)).toBe(0xffffff);
+        expect(canvas.getPixel(id)).toEqual({ id, author: null, tag: null });
+    });
+
+    test("keeps every pre-existing pixel addressable after the remap", () => {
+        const canvas = makeCanvas(3, 2);
+
+        // Distinct colour per pixel so a mis-mapped row is unmissable.
+        for (let y = 0; y < 2; y++) {
+            for (let x = 0; x < 3; x++) {
+                canvas.setPixel({
+                    id: canvas.startPoint({ x, y }),
+                    color: (x + 1) * 0x010000 + (y + 1),
+                    author: null,
+                    tag: null,
+                });
+            }
+        }
+
+        canvas.resize(5, 4, "center");
+
+        for (let y = 0; y < 2; y++) {
+            for (let x = 0; x < 3; x++) {
+                const id = canvas.startPoint({ x: x + 1, y: y + 1 });
+                expect(canvas.getColor(id)).toBe((x + 1) * 0x010000 + (y + 1));
+            }
+        }
+    });
+
+    test("refuses to shrink on either axis", () => {
+        expect(() => makeCanvas(4, 4).resize(2, 4, "top-left")).toThrow(
+            RangeError,
+        );
+        expect(() => makeCanvas(4, 4).resize(4, 2, "top-left")).toThrow(
+            RangeError,
+        );
+    });
+
+    test("is a no-op at the same size", () => {
+        const canvas = seeded();
+        const before = canvas.startPoint({ x: 1, y: 1 });
+
+        expect(canvas.resize(4, 4, "center")).toEqual({ x: 0, y: 0 });
+        expect(canvas.getColor(before)).toBe(0xff0000);
+    });
+
+    test("remaps pending changes instead of recording stale ids", async () => {
+        const canvas = seeded();
+
+        const written: number[][] = [];
+        canvas.recording = {
+            writeDelta: async (ids: Set<number>) => {
+                written.push([...ids]);
+            },
+        } as never;
+
+        canvas.resize(8, 6, "bottom-right");
+        await canvas.sync();
+
+        // (1,1) of the old 4x4 is (5,3) of the new 8x6 -> 3*8 + 5.
+        expect(written).toEqual([[29]]);
+    });
+});
+
+describe("CanvasService.buildImage", () => {
+    /** Renders are counted by the cached buffer changing identity. */
+    const renders = async (canvas: CanvasService, run: () => void) => {
+        const before = canvas.cachedImage;
+        run();
+        await canvas.buildImage();
+
+        return canvas.cachedImage !== before;
+    };
+
+    test("skips the encode when nothing has changed", async () => {
+        const canvas = makeCanvas(8, 8);
+
+        // First render always happens - there is no cached image yet.
+        expect(await renders(canvas, () => {})).toBe(true);
+
+        // Between seasons the canvas is static; re-encoding it is pure waste.
+        expect(await renders(canvas, () => {})).toBe(false);
+        expect(await renders(canvas, () => {})).toBe(false);
+    });
+
+    test("re-encodes after a pixel, a reset and a resize", async () => {
+        const canvas = makeCanvas(8, 8);
+        await canvas.buildImage();
+
+        expect(
+            await renders(canvas, () =>
+                canvas.setPixel({
+                    id: 3,
+                    color: 0x00ff00,
+                    author: 1n,
+                    tag: null,
+                }),
+            ),
+        ).toBe(true);
+
+        expect(await renders(canvas, () => canvas.reset(8, 8))).toBe(true);
+        expect(
+            await renders(canvas, () => canvas.resize(16, 16, "center")),
+        ).toBe(true);
+    });
+});
+
+describe("CanvasService.flush", () => {
+    test("re-queues the batch when the recording write fails", async () => {
+        const canvas = makeCanvas(4, 4);
+        canvas.setPixel({ id: 5, color: 0x00ff00, author: 1n, tag: null });
+
+        let attempts = 0;
+        const written: number[][] = [];
+
+        canvas.recording = {
+            writeDelta: async (ids: Set<number>) => {
+                attempts++;
+                // Fail the first write, the way a full disk would.
+                if (attempts === 1) throw new Error("no space left on device");
+                written.push([...ids]);
+            },
+        } as never;
+
+        await expect(canvas.sync()).rejects.toThrow("no space left on device");
+
+        // The batch is still pending, so the next tick picks it back up.
+        await canvas.sync();
+
+        expect(attempts).toBe(2);
+        expect(written).toEqual([[5]]);
+    });
+});
+
+describe("CanvasService.reset", () => {
+    test("blanks the canvas at a new size and drops pending changes", async () => {
+        const canvas = makeCanvas(4, 4);
+        canvas.setPixel({
+            id: 5,
+            color: 0x00ff00,
+            author: 1n,
+            tag: null,
+        });
+
+        let wrote = false;
+        canvas.recording = {
+            writeDelta: async () => {
+                wrote = true;
+            },
+        } as never;
+
+        canvas.reset(6, 6);
+
+        expect(canvas.width).toBe(6);
+        expect(canvas.getColor(5)).toBe(0xffffff);
+        expect(canvas.getPixel(5)).toEqual({ id: 5, author: null, tag: null });
+
+        await canvas.sync();
+        expect(wrote).toBe(false);
+    });
+});
+
+describe("CanvasService.exclusive", () => {
+    test("serialises tasks and survives a rejected one", async () => {
+        const canvas = makeCanvas(2, 2);
+        const order: string[] = [];
+
+        const slow = canvas.exclusive(async () => {
+            await Bun.sleep(20);
+            order.push("first");
+        });
+
+        const failing = canvas
+            .exclusive(async () => {
+                order.push("second");
+                throw new Error("boom");
+            })
+            .catch(() => order.push("caught"));
+
+        const last = canvas.exclusive(async () => {
+            order.push("third");
+        });
+
+        await Promise.all([slow, failing, last]);
+
+        expect(order).toEqual(["first", "second", "caught", "third"]);
+    });
+});

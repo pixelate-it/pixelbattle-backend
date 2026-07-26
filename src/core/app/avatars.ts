@@ -18,6 +18,11 @@ export const avatars = fp(
         await app.register(fastifyStatic, {
             root: dir,
             prefix: "/avatars",
+            /* Filenames are the sha256 of their own contents, so a given URL
+             * can never change. Letting the CDN and the browser keep them
+             * forever is most of what a separate avatar service would buy. */
+            maxAge: 31536000000,
+            immutable: true,
         });
 
         app.addHook("onClose", () => service.destroy());

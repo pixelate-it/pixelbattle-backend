@@ -1,17 +1,26 @@
-import { copyFile, mkdir, open, opendir } from "fs/promises";
+import { copyFile, mkdir, open, opendir, stat, truncate } from "fs/promises";
+import { createReadStream } from "fs";
 import type { FileHandle } from "fs/promises";
 import { basename, join } from "path";
 import Long from "long";
 import type { FastifyBaseLogger } from "fastify";
-import { RecordingChunk } from "@proto";
+import { RecordingChunk, type PixelData } from "@proto";
 import type { CanvasService } from "./service";
 import { config } from "@core/config";
 
-const KEYFRAME_PIXEL_THRESHOLD = 50_000;
-const KEYFRAME_MAX_INTERVAL_MS = 60_000 * 10;
+/* molten.ore. Bumped from 2 when the header gained the game parameters. */
+const FORMAT_VERSION = 3;
 
 const LEGACY_EXTENSION = ".pbr";
 const EXTENSION = ".mltn";
+
+/* Matches molten's own reader (internal/format/reader.go). A length outside
+ * this range means the file is corrupt, not that the chunk is large. */
+const MAX_CHUNK_SIZE = 64 << 20;
+
+/* Recovery reads the whole delta log now that periodic keyframes are gone, so
+ * it streams in blocks instead of issuing two syscalls per chunk. */
+const READ_BLOCK_SIZE = 1 << 20;
 
 // Only the "newest recording file" filename shape - epoch-ms timestamp plus
 // either the current or legacy extension. Anything else in the recordings
@@ -28,23 +37,46 @@ const fromLong = (value: Long | number | null | undefined): bigint | null => {
     return value.toBigInt();
 };
 
+/**
+ * The slice of a game that is fixed for a whole recording, and therefore
+ * belongs in the header. Deliberately not `MongoGame` - the canvas module must
+ * not depend on the game module, and canvas size is excluded because it can
+ * change mid-recording (that is what a resize keyframe is for).
+ */
+export interface RecordingMeta {
+    gameId: bigint;
+    name: string;
+    cooldown: number;
+    startedAt: Date;
+    endsAt: Date | null;
+}
+
 export class RecordingService {
     private file: FileHandle | null = null;
-    private deltasSinceKeyframe = 0;
-    private lastKeyframeAt = 0;
+
+    /** Basename of the file currently being appended to. */
+    public filename: string | null = null;
+
+    /* Byte offset just past the last chunk that parsed cleanly, so a corrupt
+     * or half-written tail can be cut off before the file is appended to. */
+    private recoveredBytes = 0;
 
     private constructor(
         private readonly canvas: CanvasService,
         private readonly logger: FastifyBaseLogger,
     ) {}
 
-    static async create(canvas: CanvasService, logger: FastifyBaseLogger) {
+    static async create(
+        canvas: CanvasService,
+        logger: FastifyBaseLogger,
+        meta: RecordingMeta,
+    ) {
         const service = new RecordingService(canvas, logger);
-        await service.init();
+        await service.init(meta);
         return service;
     }
 
-    private async init() {
+    private async init(meta: RecordingMeta) {
         await mkdir(config.recording.dir, { recursive: true });
 
         let lastFile = await this.findLastRecording(EXTENSION);
@@ -60,41 +92,76 @@ export class RecordingService {
             if (legacyFile) lastFile = await this.migrateLegacyFile(legacyFile);
         }
 
-        if (lastFile) {
-            await this.recover(lastFile);
+        if (lastFile && (await this.recover(lastFile, meta))) {
+            /* Anything past the last chunk that parsed is unreachable to every
+             * reader, us and molten alike - and appending after it would bury
+             * this session's deltas behind the same wall. Cut it off first. */
+            await this.truncateTail(lastFile);
+
             this.file = await open(lastFile, "a");
-        } else {
-            const filename = join(
-                config.recording.dir,
-                `${Date.now()}${EXTENSION}`,
-            );
-            this.file = await open(filename, "a");
+            this.filename = basename(lastFile);
 
-            await this.writeChunk(
-                RecordingChunk.encode({
-                    header: {
-                        version: 2,
-                        name: config.recording.name,
-                        startedAt: Long.fromNumber(Date.now()),
-                    },
-                }).finish(),
-            );
-
-            /* the header no longer carries width/height, so the first
-             * keyframe of a fresh recording establishes them instead;
-             * pixels are omitted since the canvas is still blank */
-            await this.writeChunk(
-                RecordingChunk.encode({
-                    keyframe: {
-                        timestamp: Long.fromNumber(Date.now()),
-                        width: this.canvas.width,
-                        height: this.canvas.height,
-                    },
-                }).finish(),
-            );
-
-            this.lastKeyframeAt = Date.now();
+            return;
         }
+
+        await this.roll(meta);
+    }
+
+    /**
+     * Drops a partially-written trailing chunk, so the file ends on a record
+     * boundary and can be appended to.
+     */
+    private async truncateTail(filepath: string) {
+        const { size } = await stat(filepath);
+        if (size <= this.recoveredBytes) return;
+
+        this.logger.warn(
+            { file: basename(filepath), from: size, to: this.recoveredBytes },
+            "recording.tail_truncated",
+        );
+
+        await truncate(filepath, this.recoveredBytes);
+    }
+
+    /**
+     * Closes the current recording and starts a fresh one for `meta`. Called
+     * when a new game begins; each game owns exactly one file.
+     */
+    public async roll(meta: RecordingMeta): Promise<string> {
+        await this.close();
+
+        const filename = `${Date.now()}${EXTENSION}`;
+        const filepath = join(config.recording.dir, filename);
+
+        this.file = await open(filepath, "a");
+        this.filename = filename;
+
+        await this.writeChunk(
+            RecordingChunk.encode({
+                header: {
+                    version: FORMAT_VERSION,
+                    name: meta.name,
+                    startedAt: Long.fromNumber(meta.startedAt.getTime()),
+                    gameId: Long.fromBigInt(meta.gameId),
+                    cooldown: meta.cooldown,
+                    endsAt: meta.endsAt
+                        ? Long.fromNumber(meta.endsAt.getTime())
+                        : undefined,
+                },
+            }).finish(),
+        );
+
+        /* The header no longer carries width/height, so the first keyframe of
+         * a fresh recording establishes them instead. molten requires it to be
+         * chunk #2 and refuses to render a file without it. */
+        await this.writeKeyframe();
+
+        this.logger.info(
+            { file: filename, game: meta.gameId.toString() },
+            "recording.rolled",
+        );
+
+        return filename;
     }
 
     private async migrateLegacyFile(legacyPath: string): Promise<string> {
@@ -126,7 +193,7 @@ export class RecordingService {
                     continue;
                 }
 
-                const ts = parseInt(match[1]);
+                const ts = parseInt(match[1]!);
                 if (ts > lastTs) {
                     lastTs = ts;
                     last = join(config.recording.dir, entry.name);
@@ -139,119 +206,207 @@ export class RecordingService {
         }
     }
 
-    private async recover(filepath: string) {
-        const file = await open(filepath, "r");
+    /**
+     * Streams the file and applies every chunk to the canvas in order.
+     *
+     * With periodic keyframes gone a recording is one header, one sizing
+     * keyframe, one keyframe per resize, and deltas for everything else - so
+     * there is nothing to skip ahead to and replaying the whole log *is* the
+     * cheapest correct recovery. Applying as we read also means no
+     * accumulator: the previous implementation buffered every delta in memory
+     * so it could drop them if a later keyframe showed up.
+     *
+     * The recording is authoritative for canvas size here. A season may have
+     * been expanded since it started, so the size in the database is only a
+     * starting point; the last resize keyframe in the file is the truth.
+     */
+    private async recover(filepath: string, meta: RecordingMeta) {
+        let version: number | undefined;
+        let name: string | undefined;
+        let sized = false;
+        let deltas = 0;
+        let resizes = 0;
+
+        this.recoveredBytes = 0;
+
+        for await (const chunk of this.readChunks(filepath)) {
+            if (chunk.header) {
+                const { width, height } = chunk.header;
+
+                version = chunk.header.version ?? undefined;
+                name = chunk.header.name ?? undefined;
+
+                /* Belongs to a different game. That happens when the database
+                 * was reset or restored out from under the recordings
+                 * directory - replaying it would resurrect a dead season's art
+                 * and, via attach()'s size reconcile, its dimensions too. The
+                 * header is chunk #1, so bailing here has mutated nothing.
+                 * Legacy files carry no game id and are still trusted. */
+                const gameId = fromLong(chunk.header.gameId);
+
+                if (gameId !== null && gameId !== meta.gameId) {
+                    this.logger.warn(
+                        {
+                            file: basename(filepath),
+                            recorded: gameId.toString(),
+                            current: meta.gameId.toString(),
+                        },
+                        "recording.recover_foreign_game",
+                    );
+
+                    return false;
+                }
+
+                /* record.v1 (.pbr) put the canvas size on the header, and
+                 * those files are still around after the .mltn migration.
+                 * molten's format.InitialSize prefers the header for exactly
+                 * this reason - match it, or a legacy recording recovers
+                 * nothing. */
+                if (width != null && height != null) {
+                    this.canvas.reset(width, height);
+                    sized = true;
+                }
+
+                continue;
+            }
+
+            if (chunk.keyframe) {
+                const { width, height, pixels } = chunk.keyframe;
+
+                if (width != null && height != null) {
+                    /* Matches molten's State.Resize: a sized keyframe starts
+                     * from a blank canvas and carries everything that should
+                     * survive, so it is safe (and required) to wipe first. */
+                    this.canvas.reset(width, height);
+
+                    if (sized) resizes++;
+                    sized = true;
+                }
+
+                this.applyPixels(pixels);
+                continue;
+            }
+
+            if (chunk.delta) {
+                this.applyPixels(chunk.delta.changes);
+                deltas++;
+            }
+        }
+
+        if (!sized) {
+            /* molten's format.ReadHeader refuses such a file too, so there is
+             * nothing to carry on from - start a fresh recording rather than
+             * appending to one no renderer will ever read. */
+            this.logger.error(
+                { file: basename(filepath) },
+                "recording.recover_missing_initial_keyframe",
+            );
+
+            return false;
+        }
+
+        this.logger.info(
+            {
+                file: basename(filepath),
+                version,
+                name,
+                deltas,
+                resizes,
+                width: this.canvas.width,
+                height: this.canvas.height,
+            },
+            "recording.recovered",
+        );
+
+        return true;
+    }
+
+    private applyPixels(pixels: PixelData[] | null | undefined) {
+        for (const pixel of pixels ?? []) {
+            /* Unreachable at runtime - non-optional proto3 scalars decode to 0,
+             * never null - but the generated $Properties types both as
+             * optional, so this is the narrowing that keeps them numbers. */
+            if (pixel.id == null || pixel.color == null) continue;
+
+            const meta = this.canvas.getPixel(pixel.id);
+            // Out of bounds for the size the recording itself declared.
+            if (!meta) continue;
+
+            this.canvas.setColor(pixel.id, pixel.color);
+            meta.author = fromLong(pixel.author);
+            meta.tag = fromLong(pixel.tag);
+        }
+    }
+
+    /**
+     * Yields decoded chunks from a length-prefixed recording, stopping at the
+     * first truncated or corrupt one so a partially-written tail costs at most
+     * the last chunk rather than the whole file.
+     */
+    private async *readChunks(filepath: string) {
+        const stream = createReadStream(filepath, {
+            highWaterMark: READ_BLOCK_SIZE,
+        });
+
+        // Bytes read but not yet consumed by a complete chunk.
+        let buffered: Buffer = Buffer.alloc(0);
+
+        this.recoveredBytes = 0;
 
         try {
-            let lastKeyframePixels: Map<
-                number,
-                {
-                    color: number;
-                    author: bigint | null;
-                    tag: bigint | null;
-                }
-            > | null = null;
+            for await (const block of stream) {
+                buffered = buffered.length
+                    ? Buffer.concat([buffered, block as Buffer])
+                    : Buffer.from(block as Buffer);
 
-            let pendingDeltas: Array<
-                {
-                    id: number;
-                    color: number;
-                    author: bigint | null;
-                    tag: bigint | null;
-                }[]
-            > = [];
+                let offset = 0;
 
-            const lengthBuf = Buffer.alloc(4);
+                while (buffered.length - offset >= 4) {
+                    const length = buffered.readUInt32BE(offset);
 
-            while (true) {
-                const { bytesRead } = await file.read(lengthBuf, 0, 4);
-                if (bytesRead === 0) break; // clean EOF, nothing more to read
-
-                if (bytesRead < 4) {
-                    this.logger.warn(
-                        { file: filepath, bytesRead },
-                        "recording.truncated_chunk_length",
-                    );
-                    break;
-                }
-
-                const chunkLen = lengthBuf.readUInt32BE();
-                const chunkBuf = Buffer.alloc(chunkLen);
-                const { bytesRead: chunkRead } = await file.read(
-                    chunkBuf,
-                    0,
-                    chunkLen,
-                );
-                if (chunkRead < chunkLen) {
-                    this.logger.warn(
-                        { file: filepath, chunkLen, chunkRead },
-                        "recording.truncated_chunk_body",
-                    );
-                    break;
-                }
-
-                try {
-                    const chunk = RecordingChunk.decode(chunkBuf);
-
-                    if (chunk.keyframe) {
-                        lastKeyframePixels = new Map(
-                            (chunk.keyframe.pixels ?? [])
-                                .filter((p) => p.id != null && p.color != null)
-                                .map((p) => [
-                                    p.id!,
-                                    {
-                                        color: p.color!,
-                                        author: fromLong(p.author),
-                                        tag: fromLong(p.tag),
-                                    },
-                                ]),
+                    if (length === 0 || length > MAX_CHUNK_SIZE) {
+                        this.logger.warn(
+                            { file: filepath, length },
+                            "recording.corrupt_chunk_length",
                         );
-                        pendingDeltas = [];
-                    } else if (chunk.delta) {
-                        const changes = (chunk.delta.changes ?? [])
-                            .filter((c) => c.id != null && c.color != null)
-                            .map((c) => ({
-                                id: c.id!,
-                                color: c.color!,
-                                author: fromLong(c.author),
-                                tag: fromLong(c.tag),
-                            }));
-                        pendingDeltas.push(changes);
+                        return;
                     }
-                } catch (err) {
-                    this.logger.warn(
-                        { file: filepath, err },
-                        "recording.corrupt_chunk",
+
+                    if (buffered.length - offset - 4 < length) break;
+
+                    const body = buffered.subarray(
+                        offset + 4,
+                        offset + 4 + length,
                     );
-                    break;
-                }
-            }
 
-            if (!lastKeyframePixels) return;
-
-            for (const [id, pixel] of lastKeyframePixels) {
-                this.canvas.setColor(id, pixel.color);
-                const existing = this.canvas.getPixel(id);
-                if (existing) {
-                    existing.author = pixel.author;
-                    existing.tag = pixel.tag;
-                }
-            }
-
-            for (const changes of pendingDeltas) {
-                for (const change of changes) {
-                    this.canvas.setColor(change.id, change.color);
-                    const existing = this.canvas.getPixel(change.id);
-                    if (existing) {
-                        existing.author = change.author;
-                        existing.tag = change.tag;
+                    let chunk: RecordingChunk;
+                    try {
+                        chunk = RecordingChunk.decode(body);
+                    } catch (err) {
+                        this.logger.warn(
+                            { file: filepath, err },
+                            "recording.corrupt_chunk",
+                        );
+                        return;
                     }
+
+                    offset += 4 + length;
+                    this.recoveredBytes += 4 + length;
+
+                    yield chunk;
                 }
+
+                buffered = buffered.subarray(offset);
             }
 
-            this.lastKeyframeAt = Date.now();
+            if (buffered.length) {
+                this.logger.warn(
+                    { file: filepath, trailing: buffered.length },
+                    "recording.truncated_tail",
+                );
+            }
         } finally {
-            await file.close();
+            stream.destroy();
         }
     }
 
@@ -285,50 +440,79 @@ export class RecordingService {
             }).finish(),
         );
 
-        this.deltasSinceKeyframe += changedPixelIds.size;
-
-        const shouldKeyframe =
-            Date.now() - this.lastKeyframeAt >= KEYFRAME_MAX_INTERVAL_MS ||
-            this.deltasSinceKeyframe >= KEYFRAME_PIXEL_THRESHOLD;
-
-        if (shouldKeyframe) await this.writeKeyframe();
+        /* Keyframes used to be the only fsync point, at up to ten minutes
+         * apart. Deltas are written once per config.syncTime, so syncing here
+         * costs one flush every 15s and bounds crash loss to a single tick. */
+        await this.file.datasync();
     }
 
+    /**
+     * Records a canvas expansion. A sized keyframe is molten's *only* resize
+     * signal - the renderer cuts a new video segment for it and rebuilds its
+     * image from scratch, so this chunk has to carry the full canvas.
+     *
+     * Call this after CanvasService.resize(), with the pending deltas already
+     * flushed under the old width.
+     */
+    public async writeResize() {
+        await this.writeKeyframe();
+    }
+
+    /**
+     * Pixels worth recording: everything a blank canvas would not already
+     * have. molten fills a resized canvas with white, so white pixels nobody
+     * has touched are pure padding.
+     */
+    private sparsePixels() {
+        const pixels: PixelData[] = [];
+
+        for (const [id, pixel] of this.canvas.pixels) {
+            const color = this.canvas.getColor(id);
+
+            if (
+                pixel.author === null &&
+                pixel.tag === null &&
+                color === 0xffffff
+            )
+                continue;
+
+            pixels.push({
+                id,
+                color,
+                author: toLong(pixel.author),
+                tag: toLong(pixel.tag),
+            });
+        }
+
+        return pixels;
+    }
+
+    /**
+     * Writes a keyframe stamped with the canvas dimensions.
+     *
+     * Every keyframe this format still emits is a sized one - the opening
+     * keyframe of a recording and a resize, nothing else. molten reads *any*
+     * sized keyframe as a resize and cuts a new video segment for it, which is
+     * exactly why there is no unsized variant to call by mistake.
+     */
     private async writeKeyframe() {
         if (!this.file) {
             this.logger.error({}, "recording.write_skipped_no_file_handle");
             return;
         }
 
-        const pixels = Array.from(this.canvas.pixels.entries())
-            .filter(
-                ([id, pixel]) =>
-                    pixel.author !== null ||
-                    pixel.tag !== null ||
-                    this.canvas.getColor(id) !== 0xffffff,
-            )
-            .map(([id, pixel]) => ({
-                id,
-                color: this.canvas.getColor(id),
-                author: toLong(pixel.author),
-                tag: toLong(pixel.tag),
-            }));
-
-        /* width/height are only set on the bridging keyframe written
-         * right after a fresh header, or on a future resize; routine
-         * re-keyframing doesn't need to repeat them */
         await this.writeChunk(
             RecordingChunk.encode({
                 keyframe: {
                     timestamp: Long.fromNumber(Date.now()),
-                    pixels,
+                    pixels: this.sparsePixels(),
+                    width: this.canvas.width,
+                    height: this.canvas.height,
                 },
             }).finish(),
         );
-        await this.file.datasync();
 
-        this.lastKeyframeAt = Date.now();
-        this.deltasSinceKeyframe = 0;
+        await this.file.datasync();
     }
 
     private async writeChunk(data: Uint8Array) {
@@ -355,5 +539,6 @@ export class RecordingService {
         await this.file.close();
 
         this.file = null;
+        this.filename = null;
     }
 }

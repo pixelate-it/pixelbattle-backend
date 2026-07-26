@@ -1,14 +1,6 @@
 import type { RouteOptions } from "fastify";
 import { clients } from "@core/app";
-import type { MongoGame } from "../entity";
-
-interface GameRoute extends Omit<MongoGame, "width" | "height"> {
-    canvas: {
-        width: number;
-        height: number;
-    };
-    online: number;
-}
+import { serializeGame } from "./serialize";
 
 export const get: RouteOptions = {
     method: "GET",
@@ -20,19 +12,14 @@ export const get: RouteOptions = {
         },
     },
     handler(request, response) {
-        const {
-            game: { _id, name, cooldown, ended, ...canvas },
-        } = request.server;
-
-        const game: GameRoute = {
-            _id,
-            name,
-            cooldown,
-            ended,
-            canvas,
-            online: clients.auth.size,
-        };
-
-        return response.code(200).send(game);
+        return response.code(200).send({
+            ...serializeGame(request.server.game),
+            /* Connected sockets, matching what the WebSocket broadcasts on
+             * every connect and disconnect. Clients keep one `online` field,
+             * so the two sources have to agree - serving registered players
+             * here made the number jump the first time a socket event
+             * overwrote it. */
+            online: clients.all.size,
+        });
     },
 };

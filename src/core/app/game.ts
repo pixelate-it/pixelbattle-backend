@@ -1,31 +1,33 @@
 import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
-import type { MongoGame } from "@modules/game";
-import { config } from "@core/config";
+import { GameService, type MongoGame } from "@modules/game";
 
 declare module "fastify" {
     interface FastifyInstance {
+        /** Owns the schedule and the lifecycle transitions. */
+        games: GameService;
+        /** The game whose canvas is in memory. Never null - see resolveCurrent. */
         game: MongoGame;
     }
 }
 
 export const game = fp(
     async function game(app: FastifyInstance) {
-        const _id = BigInt("433866403552854016");
+        const service = await GameService.create(app);
 
-        const game = await app.repository.games.updateOne(
-            { _id },
-            { $setOnInsert: { _id, ...config.game } },
-            { upsert: true, returnDocument: "after" },
-        );
+        app.addHook("onClose", () => service.destroy());
 
-        if (!game) {
-            throw new Error(
-                "Failed to initialize or find the game configuration in database",
-            );
-        }
+        app.decorate("games", service);
 
-        app.decorate("game", game);
+        /* Reads all over the app want the current game, not the service, so it
+         * stays a decorator - but backed by the service instead of a snapshot
+         * that only the PATCH route knew how to keep up to date.
+         *
+         * The scheduler is armed later, from the canvas plugin: starting a
+         * game needs a canvas to reset and a recording to roll. */
+        app.decorate("game", {
+            getter: () => service.current,
+        });
     },
     { name: "game", dependencies: ["repository"] },
 );
