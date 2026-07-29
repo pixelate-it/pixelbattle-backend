@@ -6,6 +6,7 @@ import { getOne } from "./get-one.route";
 import { fill } from "./fill.route";
 import { getTags } from "./get-tags.route";
 import { getHistory } from "./get-history.route";
+import { rollback } from "./rollback.route";
 
 export async function canvasRoutes(app: FastifyInstance) {
     app.route(getAll);
@@ -21,5 +22,6 @@ export async function canvasRoutes(app: FastifyInstance) {
         });
 
         app.route(fill);
+        app.route(rollback);
     });
 }

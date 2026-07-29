@@ -1,16 +1,12 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { clients } from "@core/app";
 import {
     EntityNotFoundError,
     InvalidDateError,
     NotAllowedError,
     AlreadyBannedError,
 } from "@core/errors/api";
-import { Envelope } from "@proto";
-import { webhook } from "@utils";
-
-import Long from "long";
+import { issueBan } from "../issue";
 
 export const post: RouteOptions<
     Server,
@@ -74,34 +70,12 @@ export const post: RouteOptions<
             }
         }
 
-        const ban = await request.server.repository.bans.create({
-            player: player._id,
-            moderator: request.user!._id,
+        const ban = await issueBan(request.server, {
+            player,
+            moderator: request.user!,
             reason,
             until: until !== null ? new Date(until) : null,
         });
-
-        await request.server.repository.users.updateOne(
-            { _id: player._id },
-            {
-                $set: { banned: ban._id },
-            },
-        );
-
-        const ws = clients.auth.get(player._id);
-        if (ws && ws.readyState === ws.OPEN) {
-            const message = Envelope.encode({
-                id: 0,
-                timestamp: Date.now(),
-                server: { user: { banned: Long.fromBigInt(ban._id) } },
-            }).finish();
-
-            ws.send(message);
-        }
-
-        webhook.moderation
-            .ban({ moderator: request.user!, player, ban })
-            .catch(() => {});
 
         return response.code(200).send(ban);
     },

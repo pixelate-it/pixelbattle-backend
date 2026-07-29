@@ -83,6 +83,46 @@ class ModerationWebhook extends DiscordWebhook {
         });
     }
 
+    rollback({
+        moderator,
+        player,
+        hours,
+        pixels,
+        ban,
+    }: {
+        moderator: MongoUser;
+        player: MongoUser;
+        hours: number;
+        pixels: number;
+        ban: MongoBan | null;
+    }) {
+        return this.send({
+            title: "Пиксели игрока откачены",
+            fields: [
+                {
+                    name: "Модератор",
+                    value:
+                        `ID: \`${moderator._id}\`\n` +
+                        `Ник: \`${moderator.username}\``,
+                },
+                {
+                    name: "Игрок",
+                    value:
+                        `ID: \`${player._id}\`\n` +
+                        `Ник: \`${player.username}\``,
+                },
+                {
+                    name: "Откат",
+                    value:
+                        `Период: \`${hours} ч\`\n` +
+                        `Пикселей: \`${pixels}\`\n` +
+                        `Блокировка: ${ban ? `\`${ban._id}\`` : "нет"}`,
+                },
+            ],
+            color: 0xf39051,
+        });
+    }
+
     unban({ moderator, player }: { moderator: MongoUser; player: MongoUser }) {
         return this.send({
             title: "Игрок разблокирован",

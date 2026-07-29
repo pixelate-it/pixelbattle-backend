@@ -88,6 +88,22 @@ export const config = {
             ? parseInt(import.meta.env.STATS_HEATMAP_TTL_MS)
             : 2_000,
     },
+    moderation: {
+        rollback: {
+            // Longest window a single rollback may cover. A rollback replays
+            // the season from the start whatever the window, so this bounds
+            // the blast radius rather than the cost.
+            maxHours: import.meta.env.ROLLBACK_MAX_HOURS
+                ? parseInt(import.meta.env.ROLLBACK_MAX_HOURS)
+                : 24,
+            // Most pixels one rollback may rewrite. Every one is broadcast and
+            // lands in the next delta, so an unbounded revert is a way to
+            // rewrite the whole canvas in one request.
+            maxPixels: import.meta.env.ROLLBACK_MAX_PIXELS
+                ? parseInt(import.meta.env.ROLLBACK_MAX_PIXELS)
+                : 100_000,
+        },
+    },
     discord: {
         // Mirrors each scheduled game as a guild scheduled event. Needs the
         // bot to have "Manage Events" in DISCORD_GUILD_ID. Off by default so
