@@ -102,4 +102,78 @@ export class GameRepository extends BaseRepository<MongoGame> {
             .find({ status: { $exists: false } } as object)
             .toArray();
     }
+
+    /**
+     * The next finished season whose stats still need aggregating.
+     *
+     * `staleBefore` reclaims a run that died partway: the claim is stamped
+     * before the work starts, so without this a crash would strand the season.
+     */
+    async findPendingStats(staleBefore: Date) {
+        return this.collection
+            .find({
+                status: GameStatus.Ended,
+                statsComputedAt: null,
+                $or: [
+                    { statsStartedAt: null },
+                    { statsStartedAt: { $lt: staleBefore } },
+                ],
+            } as object)
+            .sort({ endedAt: 1 })
+            .limit(1)
+            .toArray();
+    }
+
+    /**
+     * Claims a game for aggregation, conditionally.
+     *
+     * Same idiom as `GameService.start()`: the filter re-asserts everything
+     * `findPendingStats` matched on, so two processes cannot both take it.
+     * Null means someone else won.
+     */
+    async claimStats(_id: bigint, staleBefore: Date) {
+        return this.updateOne(
+            {
+                _id,
+                statsComputedAt: null,
+                $or: [
+                    { statsStartedAt: null },
+                    { statsStartedAt: { $lt: staleBefore } },
+                ],
+            } as object,
+            { $set: { statsStartedAt: new Date() } } as object,
+        );
+    }
+
+    /**
+     * Fills in per-season settings added after a document was written.
+     *
+     * `findUnmigrated` only matches documents from before the lifecycle work,
+     * so anything already migrated would never gain a field added later. This
+     * is the catch-up for those, and is a no-op once it has run.
+     */
+    async backfillSettings() {
+        const [tags, stats] = await Promise.all([
+            this.collection.updateMany(
+                { tagsEnabled: { $exists: false } } as object,
+                // Seasons predating the toggle all ran with attribution on.
+                { $set: { tagsEnabled: true } } as object,
+            ),
+            this.collection.updateMany(
+                { statsComputedAt: { $exists: false } } as object,
+                /* Left pending rather than marked done: a season whose
+                 * recording is still on disk is worth aggregating, and the job
+                 * marks the ones that aren't. */
+                {
+                    $set: {
+                        statsComputedAt: null,
+                        statsStartedAt: null,
+                        statsError: null,
+                    },
+                } as object,
+            ),
+        ]);
+
+        return tags.modifiedCount + stats.modifiedCount;
+    }
 }

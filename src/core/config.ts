@@ -44,6 +44,10 @@ export const config = {
         height: import.meta.env.GAME_DEFAULT_HEIGHT
             ? parseInt(import.meta.env.GAME_DEFAULT_HEIGHT)
             : 100,
+        // Whether a new season attributes pixels to their author's tag.
+        // Opt-out rather than opt-in: a season without a tag war is the
+        // exception, so anything but an explicit "false" leaves it on.
+        tagsEnabled: import.meta.env.GAME_DEFAULT_TAGS_ENABLED !== "false",
         // How often the scheduler checks for games to start or end.
         tickMs: import.meta.env.GAME_TICK_MS
             ? parseInt(import.meta.env.GAME_TICK_MS)
@@ -54,6 +58,35 @@ export const config = {
         nominalDurationMs: import.meta.env.GAME_NOMINAL_DURATION_MS
             ? parseInt(import.meta.env.GAME_NOMINAL_DURATION_MS)
             : 7 * 24 * 60 * 60 * 1000,
+    },
+    stats: {
+        // How often the aggregator looks for a finished season to process.
+        // Its own timer rather than the game tick: a multi-second replay must
+        // not delay a season start or the Discord reconcile.
+        pollMs: import.meta.env.STATS_POLL_MS
+            ? parseInt(import.meta.env.STATS_POLL_MS)
+            : 60_000,
+        // A claim older than this is assumed to belong to a crashed run and
+        // is taken over. Comfortably longer than the slowest plausible replay.
+        staleClaimMs: import.meta.env.STATS_STALE_CLAIM_MS
+            ? parseInt(import.meta.env.STATS_STALE_CLAIM_MS)
+            : 10 * 60 * 1000,
+        // How long the live standings of a running season are cached. Each
+        // rebuild scans every pixel on the canvas.
+        liveTtlMs: import.meta.env.STATS_LIVE_TTL_MS
+            ? parseInt(import.meta.env.STATS_LIVE_TTL_MS)
+            : 30_000,
+        /* Separate from liveTtlMs, and much shorter: the heatmap is watched
+         * *while* people paint, so it has to feel live.
+         *
+         * This is only a floor against bursts, not a staleness budget - a
+         * re-render happens solely when the canvas actually changed (see
+         * Heatmap.version), so an idle season costs nothing however low this
+         * goes. It exists because a render walks every pixel, which is ~0.2s
+         * at the MAX_CANVAS_AREA cap. */
+        heatmapTtlMs: import.meta.env.STATS_HEATMAP_TTL_MS
+            ? parseInt(import.meta.env.STATS_HEATMAP_TTL_MS)
+            : 2_000,
     },
     discord: {
         // Mirrors each scheduled game as a guild scheduled event. Needs the

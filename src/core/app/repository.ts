@@ -2,9 +2,10 @@ import fp from "fastify-plugin";
 import { MongoClient } from "mongodb";
 import { GameRepository } from "@modules/game";
 import { UserRepository } from "@modules/users";
-import { TagRepository } from "@modules/tags";
+import { TagRepository, TagRequestRepository } from "@modules/tags";
 import { BanRepository } from "@modules/bans";
 import { SessionRepository } from "@modules/auth";
+import { SeasonStatsRepository, UserStatsRepository } from "@modules/stats";
 import { config } from "@core/config";
 
 declare module "fastify" {
@@ -13,6 +14,9 @@ declare module "fastify" {
             games: GameRepository;
             users: UserRepository;
             tags: TagRepository;
+            tagRequests: TagRequestRepository;
+            seasonStats: SeasonStatsRepository;
+            userStats: UserStatsRepository;
             bans: BanRepository;
             sessions: SessionRepository;
         };
@@ -40,10 +44,22 @@ export const repository = fp(
             await client.close();
         });
 
-        const [games, users, tags, bans, sessions] = await Promise.all([
+        const [
+            games,
+            users,
+            tags,
+            tagRequests,
+            seasonStats,
+            userStats,
+            bans,
+            sessions,
+        ] = await Promise.all([
             GameRepository.init(db.collection("games")),
             UserRepository.init(db.collection("users")),
             TagRepository.init(db.collection("tags")),
+            TagRequestRepository.init(db.collection("tag_requests")),
+            SeasonStatsRepository.init(db.collection("user_season_stats")),
+            UserStatsRepository.init(db.collection("user_stats")),
             BanRepository.init(db.collection("bans")),
             SessionRepository.init(db.collection("sessions")),
         ]);
@@ -52,6 +68,9 @@ export const repository = fp(
             games,
             users,
             tags,
+            tagRequests,
+            seasonStats,
+            userStats,
             bans,
             sessions,
         });

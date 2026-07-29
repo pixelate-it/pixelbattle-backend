@@ -1,0 +1,419 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
+import Long from "long";
+import type { FastifyInstance } from "fastify";
+import { RecordingChunk } from "@proto";
+import { config } from "@core/config";
+import { GameStatus, type MongoGame } from "@modules/game/entity";
+import { StatsService } from "./service";
+import type { MongoUserSeasonStats, MongoUserStats } from "./entity";
+
+const NOW = new Date("2026-07-26T12:00:00.000Z").getTime();
+
+let dir: string;
+let previousDir: string;
+
+beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "pixelbattle-stats-"));
+    previousDir = config.recording.dir;
+    config.recording.dir = dir;
+});
+
+afterEach(async () => {
+    config.recording.dir = previousDir;
+    await rm(dir, { recursive: true, force: true });
+});
+
+/** Writes a minimal but valid recording: header, sizing keyframe, deltas. */
+async function writeRecording(
+    name: string,
+    deltas: { at: number; changes: object[] }[],
+) {
+    const chunks: RecordingChunk[] = [
+        RecordingChunk.create({
+            header: {
+                version: 3,
+                name: "Season",
+                startedAt: Long.fromNumber(NOW),
+            },
+        }),
+        RecordingChunk.create({
+            keyframe: {
+                timestamp: Long.fromNumber(NOW),
+                pixels: [],
+                width: 4,
+                height: 4,
+            },
+        }),
+        ...deltas.map((delta) =>
+            RecordingChunk.create({
+                delta: {
+                    timestamp: Long.fromNumber(delta.at),
+                    changes: delta.changes as never,
+                },
+            }),
+        ),
+    ];
+
+    const buffer = Buffer.concat(
+        chunks.map((chunk) => {
+            const body = RecordingChunk.encode(chunk).finish();
+            const prefix = Buffer.allocUnsafe(4);
+            prefix.writeUInt32BE(body.byteLength);
+            return Buffer.concat([prefix, Buffer.from(body)]);
+        }),
+    );
+
+    await writeFile(join(dir, name), buffer);
+
+    return name;
+}
+
+const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
+    _id: 1n,
+    name: "Season 1",
+    status: GameStatus.Ended,
+    cooldown: 500,
+    width: 4,
+    height: 4,
+    startsAt: new Date(NOW),
+    endsAt: null,
+    startedAt: new Date(NOW),
+    endedAt: new Date(NOW + 3_600_000),
+    tagsEnabled: true,
+    statsComputedAt: null,
+    statsStartedAt: null,
+    statsError: null,
+    recording: null,
+    discordEventId: null,
+    ...over,
+});
+
+/**
+ * In-memory stand-ins. The important part, as in game/service.test.ts, is that
+ * `claimStats` honours its filter - a stand-in that ignored it would make the
+ * race tests pass without proving anything.
+ */
+function makeApp(seed: MongoGame[]) {
+    const games = new Map(seed.map((game) => [game._id, game]));
+    const seasonRows: MongoUserSeasonStats[] = [];
+    const userRows = new Map<bigint, MongoUserStats>();
+
+    const app = {
+        log: { info() {}, warn() {}, error() {}, debug() {} },
+        game: seed[0],
+        repository: {
+            games: {
+                findPendingStats: async (staleBefore: Date) =>
+                    [...games.values()]
+                        .filter(
+                            (game) =>
+                                game.status === GameStatus.Ended &&
+                                game.statsComputedAt === null &&
+                                (game.statsStartedAt === null ||
+                                    game.statsStartedAt < staleBefore),
+                        )
+                        .slice(0, 1),
+                claimStats: async (_id: bigint, staleBefore: Date) => {
+                    const game = games.get(_id);
+
+                    if (
+                        !game ||
+                        game.statsComputedAt !== null ||
+                        (game.statsStartedAt !== null &&
+                            game.statsStartedAt >= staleBefore)
+                    )
+                        return null;
+
+                    const next = { ...game, statsStartedAt: new Date() };
+                    games.set(_id, next);
+                    return next;
+                },
+                updateOne: async (
+                    filter: { _id: bigint },
+                    update: { $set: Partial<MongoGame> },
+                ) => {
+                    const game = games.get(filter._id);
+                    if (!game) return null;
+
+                    const next = { ...game, ...update.$set };
+                    games.set(filter._id, next);
+                    return next;
+                },
+            },
+            seasonStats: {
+                writeSeason: async (
+                    game: bigint,
+                    rows: Omit<MongoUserSeasonStats, "_id" | "game">[],
+                ) => {
+                    for (const row of rows) {
+                        const index = seasonRows.findIndex(
+                            (existing) =>
+                                existing.user === row.user &&
+                                existing.game === game,
+                        );
+
+                        const doc = {
+                            _id: BigInt(seasonRows.length + 1),
+                            game,
+                            ...row,
+                        } as MongoUserSeasonStats;
+
+                        // Upsert on { user, game }, mirroring the unique index.
+                        if (index >= 0)
+                            seasonRows[index] = {
+                                ...seasonRows[index]!,
+                                ...row,
+                            };
+                        else seasonRows.push(doc);
+                    }
+
+                    return rows.length;
+                },
+                rollup: async (users: bigint[]) => {
+                    const totals = new Map<
+                        bigint,
+                        {
+                            _id: bigint;
+                            placed: number;
+                            survived: number;
+                            seasons: number;
+                        }
+                    >();
+
+                    for (const row of seasonRows) {
+                        if (!users.includes(row.user)) continue;
+
+                        const current = totals.get(row.user) ?? {
+                            _id: row.user,
+                            placed: 0,
+                            survived: 0,
+                            seasons: 0,
+                        };
+
+                        current.placed += row.placed;
+                        current.survived += row.survived;
+                        current.seasons += 1;
+
+                        totals.set(row.user, current);
+                    }
+
+                    return [...totals.values()];
+                },
+            },
+            userStats: {
+                write: async (
+                    rows: {
+                        _id: bigint;
+                        placed: number;
+                        survived: number;
+                        seasons: number;
+                    }[],
+                ) => {
+                    for (const row of rows) {
+                        userRows.set(row._id, {
+                            ...row,
+                            achievements:
+                                userRows.get(row._id)?.achievements ?? 0,
+                        });
+                    }
+
+                    return rows.length;
+                },
+            },
+        },
+    } as unknown as FastifyInstance;
+
+    return { app, games, seasonRows, userRows };
+}
+
+/** Builds the service without arming its interval. */
+const makeService = (app: FastifyInstance) =>
+    new (StatsService as unknown as new (app: FastifyInstance) => StatsService)(
+        app,
+    );
+
+/* author/tag are uint64 on the wire, so they have to go in as Longs - a raw
+ * bigint encodes as nothing and the pixel comes back unauthored. */
+const px = (id: number, author: bigint, tag: bigint | null = null) => ({
+    id,
+    color: 0x112233,
+    author: Long.fromBigInt(author),
+    ...(tag === null ? {} : { tag: Long.fromBigInt(tag) }),
+});
+
+describe("StatsService.runPending", () => {
+    test("aggregates a finished season into rows and lifetime totals", async () => {
+        const recording = await writeRecording("1.mltn", [
+            { at: NOW + 1000, changes: [px(0, 7n), px(1, 8n)] },
+            { at: NOW + 2000, changes: [px(0, 8n)] },
+        ]);
+
+        const { app, games, seasonRows, userRows } = makeApp([
+            makeGame({ recording }),
+        ]);
+
+        await makeService(app).runPending();
+
+        expect(seasonRows).toHaveLength(2);
+
+        const eight = seasonRows.find((row) => row.user === 8n)!;
+        const seven = seasonRows.find((row) => row.user === 7n)!;
+
+        // 8n placed twice and holds both pixels; 7n's single pixel was taken.
+        expect(eight).toMatchObject({ placed: 2, survived: 2, rank: 1 });
+        expect(seven).toMatchObject({ placed: 1, survived: 0, rank: 2 });
+
+        expect(userRows.get(8n)).toMatchObject({ placed: 2, seasons: 1 });
+
+        // Stamped last, and only after every write landed.
+        expect(games.get(1n)!.statsComputedAt).toBeInstanceOf(Date);
+        expect(games.get(1n)!.statsStartedAt).toBeNull();
+    });
+
+    test("a second run produces identical rows", async () => {
+        const recording = await writeRecording("1.mltn", [
+            { at: NOW + 1000, changes: [px(0, 7n), px(1, 8n)] },
+        ]);
+
+        const { app, games, seasonRows, userRows } = makeApp([
+            makeGame({ recording }),
+        ]);
+
+        const service = makeService(app);
+        await service.runPending();
+
+        const first = JSON.stringify(seasonRows, (_, v) =>
+            typeof v === "bigint" ? v.toString() : v,
+        );
+        const lifetime = userRows.get(7n)!.placed;
+
+        // Force a re-run the way a crashed claim would be reclaimed.
+        games.set(1n, {
+            ...games.get(1n)!,
+            statsComputedAt: null,
+            statsStartedAt: null,
+        });
+
+        await service.runPending();
+
+        expect(
+            JSON.stringify(seasonRows, (_, v) =>
+                typeof v === "bigint" ? v.toString() : v,
+            ),
+        ).toBe(first);
+
+        /* The crux: lifetime totals are re-derived from the season rows, so a
+         * retry cannot double-count the way $inc would. */
+        expect(userRows.get(7n)!.placed).toBe(lifetime);
+    });
+
+    test("only one of two concurrent runs claims the season", async () => {
+        const recording = await writeRecording("1.mltn", [
+            { at: NOW + 1000, changes: [px(0, 7n)] },
+        ]);
+
+        const { app, seasonRows } = makeApp([makeGame({ recording })]);
+        const service = makeService(app);
+
+        await Promise.all([service.runPending(), service.runPending()]);
+
+        // One row, not two - the loser bailed before doing any work.
+        expect(seasonRows).toHaveLength(1);
+        expect(seasonRows[0]!.placed).toBe(1);
+    });
+
+    test("leaves the claim stamped when aggregation throws", async () => {
+        const { app, games } = makeApp([
+            makeGame({ recording: "missing-but-claimed.mltn" }),
+        ]);
+
+        // Make the write blow up after the claim but before completion.
+        (app.repository.seasonStats as { writeSeason: unknown }).writeSeason =
+            async () => {
+                throw new Error("mongo is down");
+            };
+
+        await writeRecording("missing-but-claimed.mltn", [
+            { at: NOW + 1000, changes: [px(0, 7n)] },
+        ]);
+
+        expect(makeService(app).runPending()).rejects.toThrow("mongo is down");
+
+        const game = games.get(1n)!;
+
+        // Not marked done, so the next poll retries it once the claim ages out.
+        expect(game.statsComputedAt).toBeNull();
+    });
+
+    test("abandons a season whose recording is gone rather than retrying forever", async () => {
+        const { app, games, seasonRows } = makeApp([
+            makeGame({ recording: "nope.mltn" }),
+        ]);
+
+        await makeService(app).runPending();
+
+        expect(seasonRows).toHaveLength(0);
+        expect(games.get(1n)!.statsError).toBe("recording_missing");
+        // Marked done so the job stops picking it up.
+        expect(games.get(1n)!.statsComputedAt).toBeInstanceOf(Date);
+    });
+
+    test("abandons a season that never had a recording", async () => {
+        const { app, games } = makeApp([makeGame({ recording: null })]);
+
+        await makeService(app).runPending();
+
+        expect(games.get(1n)!.statsError).toBe("no_recording");
+    });
+
+    test("skips a season that has already been aggregated", async () => {
+        const { app, seasonRows } = makeApp([
+            makeGame({
+                recording: "x.mltn",
+                statsComputedAt: new Date(NOW),
+            }),
+        ]);
+
+        await makeService(app).runPending();
+
+        expect(seasonRows).toHaveLength(0);
+    });
+
+    test("reclaims a run whose claim has gone stale", async () => {
+        const recording = await writeRecording("1.mltn", [
+            { at: NOW + 1000, changes: [px(0, 7n)] },
+        ]);
+
+        const { app, seasonRows } = makeApp([
+            makeGame({
+                recording,
+                // Older than staleClaimMs: whoever held it is gone.
+                statsStartedAt: new Date(
+                    Date.now() - config.stats.staleClaimMs - 60_000,
+                ),
+            }),
+        ]);
+
+        await makeService(app).runPending();
+
+        expect(seasonRows).toHaveLength(1);
+    });
+
+    test("ranks deterministically, breaking ties by first placement", async () => {
+        const recording = await writeRecording("1.mltn", [
+            // Same count each; 9n got there first.
+            { at: NOW + 1000, changes: [px(0, 9n)] },
+            { at: NOW + 2000, changes: [px(1, 5n)] },
+        ]);
+
+        const { app, seasonRows } = makeApp([makeGame({ recording })]);
+
+        await makeService(app).runPending();
+
+        expect(seasonRows.find((row) => row.user === 9n)!.rank).toBe(1);
+        expect(seasonRows.find((row) => row.user === 5n)!.rank).toBe(2);
+    });
+});

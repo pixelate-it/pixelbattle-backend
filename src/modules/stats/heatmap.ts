@@ -1,0 +1,168 @@
+import sharp from "sharp";
+
+/**
+ * Per-pixel placement counts - how contested each part of the canvas is.
+ *
+ * A `Uint32Array`, not a Map: one flat counter per pixel is 4 bytes, so even
+ * at the MAX_CANVAS_AREA cap this is 6 MB, and a contested pixel in a long
+ * season can be repainted far past what 16 bits would hold.
+ *
+ * Grow-only, matching the canvas itself. A resize re-addresses every pixel
+ * (ids are `y * width + x`), so the counts are remapped rather than reset -
+ * losing the history of the busiest area at the exact moment a season gets
+ * interesting would defeat the point.
+ */
+export class Heatmap {
+    public counts: Uint32Array = new Uint32Array(0);
+    public width = 0;
+    public height = 0;
+
+    /** Highest count seen, so rendering does not have to rescan to normalise. */
+    public peak = 0;
+
+    /**
+     * Bumped on every recorded placement.
+     *
+     * Lets a cache tell "nothing has happened" from "the window elapsed": a
+     * quiet canvas can serve the same render indefinitely, while a busy one
+     * re-renders as soon as its window is up.
+     */
+    public version = 0;
+
+    public reset(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+        this.counts = new Uint32Array(width * height);
+        this.peak = 0;
+        this.version++;
+    }
+
+    /**
+     * Re-addresses the counts for a grown canvas.
+     *
+     * `offset` is where the old top-left corner lands, exactly as
+     * `anchorOffset` reports it for the canvas itself.
+     */
+    public resize(
+        width: number,
+        height: number,
+        offset: { x: number; y: number } = { x: 0, y: 0 },
+    ) {
+        if (width === this.width && height === this.height) return;
+
+        const counts = new Uint32Array(width * height);
+
+        for (let y = 0; y < this.height; y++) {
+            for (let x = 0; x < this.width; x++) {
+                const from = y * this.width + x;
+                if (!this.counts[from]) continue;
+
+                counts[(y + offset.y) * width + (x + offset.x)] =
+                    this.counts[from]!;
+            }
+        }
+
+        this.width = width;
+        this.height = height;
+        this.counts = counts;
+        this.version++;
+    }
+
+    public record(id: number) {
+        if (id < 0 || id >= this.counts.length) return;
+
+        const next = (this.counts[id] ?? 0) + 1;
+
+        this.counts[id] = next;
+        this.version++;
+
+        if (next > this.peak) this.peak = next;
+    }
+
+    public get total() {
+        return this.counts.length;
+    }
+
+    /**
+     * Renders the heat as an opaque RGB PNG - a *view* of the canvas, not a
+     * layer over it.
+     *
+     * It started as a translucent overlay and that was a mistake: blending a
+     * hue ramp over arbitrary artwork produced colours belonging to neither,
+     * and a freshly placed pixel (the coldest heat, blue) was impossible to
+     * tell from a genuinely blue pixel underneath. Replacing the canvas
+     * outright means every colour on screen means exactly one thing.
+     *
+     * Heat runs cold-to-hot through blue, green, yellow, red - a hue ramp
+     * rather than a single-colour fade, so neighbouring intensities stay
+     * distinguishable. Never-painted pixels get a dark background, which both
+     * reads as "nothing happened here" and keeps the cold end legible.
+     *
+     * The scale is logarithmic: placement counts are heavily skewed (a handful
+     * of contested pixels see hundreds of repaints while most see one), and a
+     * linear ramp would render all but the worst few as the same cold blue.
+     */
+    public async render(): Promise<Buffer> {
+        const rgb = Buffer.alloc(this.counts.length * 3);
+
+        // Dark, but not pure black - the coldest ramp stop still has to show.
+        rgb.fill(0x14);
+
+        /* Anchored so a pixel painted *once* is the coldest colour and the
+         * most-repainted one is the hottest - `log`, not `log1p`, precisely
+         * because log(1) is 0. log1p put a single placement at 0.43 of the
+         * ramp on a canvas whose peak was 4, painting almost everything the
+         * same mid-green and hiding the handful of genuinely contested spots.
+         *
+         * That makes the scale relative to this season: "hot" means contested
+         * compared to the rest of this canvas, not against an absolute count. */
+        const scale = this.peak > 1 ? Math.log(this.peak) : 0;
+
+        for (let id = 0; id < this.counts.length; id++) {
+            const count = this.counts[id]!;
+            if (!count) continue;
+
+            const heat = scale ? Math.min(Math.log(count) / scale, 1) : 0;
+            const [r, g, b] = ramp(heat);
+            const index = id * 3;
+
+            rgb[index] = r;
+            rgb[index + 1] = g;
+            rgb[index + 2] = b;
+        }
+
+        return sharp(rgb, {
+            raw: { width: this.width, height: this.height, channels: 3 },
+        })
+            .png({ compressionLevel: 6, adaptiveFiltering: false })
+            .toBuffer();
+    }
+}
+
+/** Blue → cyan → green → yellow → red, for `heat` in [0, 1]. */
+function ramp(heat: number): [number, number, number] {
+    const stops: [number, [number, number, number]][] = [
+        [0, [40, 60, 220]],
+        [0.25, [0, 190, 220]],
+        [0.5, [40, 200, 70]],
+        [0.75, [240, 210, 40]],
+        [1, [230, 40, 40]],
+    ];
+
+    for (let i = 1; i < stops.length; i++) {
+        const [toStop, to] = stops[i]!;
+        if (heat > toStop) continue;
+
+        const [fromStop, from] = stops[i - 1]!;
+        const span = toStop - fromStop || 1;
+        const t = (heat - fromStop) / span;
+
+        return [
+            Math.round(from[0] + (to[0] - from[0]) * t),
+            Math.round(from[1] + (to[1] - from[1]) * t),
+            Math.round(from[2] + (to[2] - from[2]) * t),
+        ];
+    }
+
+    return stops.at(-1)![1];
+}

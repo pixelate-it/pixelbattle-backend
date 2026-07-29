@@ -7,7 +7,8 @@ import { gameRoutes } from "@modules/game";
 import { authRoutes } from "@modules/auth";
 import { banRoutes } from "@modules/bans";
 import { moderatorsRoutes } from "@modules/moderators";
-//import { tagRoutes } from "@modules/tags";
+import { tagRoutes } from "@modules/tags";
+import { statsRoutes } from "@modules/stats";
 import { userRoutes } from "@modules/users";
 
 export const routes = fp(
@@ -18,7 +19,8 @@ export const routes = fp(
         await app.register(authRoutes, { prefix: "/auth" });
         await app.register(banRoutes, { prefix: "/bans" });
         await app.register(moderatorsRoutes, { prefix: "/moderators" });
-        //await app.register(tagRoutes, { prefix: "/tags" });
+        await app.register(tagRoutes, { prefix: "/tags" });
+        await app.register(statsRoutes, { prefix: "/stats" });
         await app.register(userRoutes, { prefix: "/users" });
     },
     {

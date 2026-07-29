@@ -14,6 +14,7 @@ import {
     plugins,
     repository,
     routes,
+    stats,
     websocket,
 } from "@core/app";
 
@@ -48,6 +49,7 @@ const app = fastify({
         canvas,
         bans,
         errorHandler,
+        stats,
         oauth2,
         websocket,
         hooks,

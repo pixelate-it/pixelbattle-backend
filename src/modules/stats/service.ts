@@ -1,0 +1,220 @@
+import { access } from "fs/promises";
+import type { FastifyInstance } from "fastify";
+import { config } from "@core/config";
+import { readRecordingEvents, recordingPath } from "@modules/canvas/reader";
+import type { Point } from "@modules/canvas";
+import { GameStatus, type MongoGame } from "@modules/game/entity";
+import { aggregateSeason } from "./aggregate";
+import { LiveStats } from "./live";
+
+/**
+ * Turns finished seasons into per-player rows and lifetime totals.
+ *
+ * Runs on its own timer rather than inside `GameService.tick()`: a replay is
+ * seconds of CPU, and the tick's re-entrancy flag is held for its whole body -
+ * hanging this off it would delay season starts and the Discord reconcile by
+ * however long the aggregation took.
+ */
+export class StatsService {
+    private interval?: Timer;
+    private running = false;
+    private stopped = false;
+
+    public readonly live = new LiveStats();
+
+    private constructor(private readonly app: FastifyInstance) {}
+
+    static create(app: FastifyInstance) {
+        const service = new StatsService(app);
+
+        service.interval = setInterval(
+            () => void service.guard(),
+            config.stats.pollMs,
+        );
+
+        // Don't make boot wait on it.
+        void service.guard();
+        void service.seedLive();
+
+        return service;
+    }
+
+    public destroy() {
+        this.stopped = true;
+        clearInterval(this.interval);
+    }
+
+    /**
+     * Swallows and logs, because Bun treats an unhandled rejection as fatal
+     * and this is called from an interval with nobody to catch it.
+     */
+    private async guard() {
+        if (this.running || this.stopped) return;
+        this.running = true;
+
+        try {
+            await this.runPending();
+        } catch (err) {
+            this.app.log.error({ err }, "stats.job_failed");
+        } finally {
+            this.running = false;
+        }
+    }
+
+    /** Restores the running season's placement counts after a restart. */
+    private async seedLive() {
+        const game = this.app.game;
+
+        if (game.status !== GameStatus.Running) return;
+
+        /* The recording service knows which file is actually being appended
+         * to; the game document only holds what was stamped when the season
+         * started, and a migrated season has null there while its recording
+         * sits happily on disk. Prefer the live handle, fall back to the
+         * document. */
+        const filename = this.app.canvas.recording?.filename ?? game.recording;
+
+        if (!filename) return;
+
+        try {
+            await this.live.seed(game._id, filename, this.app.canvas);
+
+            this.app.log.info(
+                { game: game._id.toString() },
+                "stats.live_seeded",
+            );
+        } catch (err) {
+            // Counts start from zero for this session - degraded, not broken.
+            this.app.log.error({ err }, "stats.live_seed_failed");
+        }
+    }
+
+    /** Called by the game service when a new season starts. */
+    public onSeasonStart(game: MongoGame) {
+        this.live.reset(game._id, game.width, game.height);
+    }
+
+    /** Called after an expansion, so the heat keeps its pre-growth history. */
+    public onCanvasResize(width: number, height: number, offset: Point) {
+        this.live.heat.resize(width, height, offset);
+    }
+
+    /**
+     * Aggregates one pending season, if there is one.
+     *
+     * Deliberately one per tick: a replay is expensive, and there is never a
+     * backlog in normal operation.
+     */
+    public async runPending() {
+        const staleBefore = new Date(Date.now() - config.stats.staleClaimMs);
+
+        const [game] =
+            await this.app.repository.games.findPendingStats(staleBefore);
+        if (!game) return;
+
+        /* Claim conditionally before doing any work - two processes polling
+         * the same database must not both replay the same season. */
+        const claimed = await this.app.repository.games.claimStats(
+            game._id,
+            staleBefore,
+        );
+
+        if (!claimed) {
+            this.app.log.debug(
+                { game: game._id.toString() },
+                "stats.claim_lost",
+            );
+            return;
+        }
+
+        await this.aggregate(claimed);
+    }
+
+    private async aggregate(game: MongoGame) {
+        const started = Date.now();
+
+        if (!game.recording) return this.abandon(game, "no_recording");
+
+        const filepath = recordingPath(game.recording);
+
+        try {
+            await access(filepath);
+        } catch {
+            /* The file is gone. Retrying every poll for the rest of the
+             * process' life is worse than recording that it cannot be done. */
+            return this.abandon(game, "recording_missing");
+        }
+
+        const result = await aggregateSeason(readRecordingEvents(filepath));
+
+        /* Ties broken deterministically, or a re-run would hand the same data
+         * different ranks and the idempotency guarantee would be a lie. */
+        const ranked = [...result.authors.entries()].sort(
+            ([userA, a], [userB, b]) =>
+                b.placed - a.placed ||
+                a.firstAt - b.firstAt ||
+                (userA < userB ? -1 : userA > userB ? 1 : 0),
+        );
+
+        // Substituted for players whose placements carried no timestamp.
+        const fallback = game.endedAt ?? game.startedAt ?? game.startsAt;
+
+        const rows = ranked.map(([user, tally], index) => ({
+            user,
+            placed: tally.placed,
+            survived: tally.survived,
+            firstAt: tally.firstAt ? new Date(tally.firstAt) : fallback,
+            lastAt: tally.lastAt ? new Date(tally.lastAt) : fallback,
+            tag: tally.lastTag,
+            rank: index + 1,
+        }));
+
+        await this.app.repository.seasonStats.writeSeason(game._id, rows);
+
+        /* Lifetime totals are re-derived from the season rows, never $inc'd:
+         * an increment that ran halfway before a crash would double-count on
+         * the retry, permanently and undetectably. */
+        const totals = await this.app.repository.seasonStats.rollup(
+            rows.map((row) => row.user),
+        );
+
+        await this.app.repository.userStats.write(totals);
+
+        // Stamped last, so anything that failed above is simply retried.
+        await this.app.repository.games.updateOne({ _id: game._id }, {
+            $set: {
+                statsComputedAt: new Date(),
+                statsStartedAt: null,
+                statsError: null,
+            },
+        } as object);
+
+        this.app.log.info(
+            {
+                game: game._id.toString(),
+                name: game.name,
+                players: rows.length,
+                placed: result.totalPlaced,
+                survived: result.totalSurvived,
+                ms: Date.now() - started,
+            },
+            "stats.aggregated",
+        );
+    }
+
+    /** Marks a season as un-aggregatable so the job stops retrying it. */
+    private async abandon(game: MongoGame, reason: string) {
+        await this.app.repository.games.updateOne({ _id: game._id }, {
+            $set: {
+                statsComputedAt: new Date(),
+                statsStartedAt: null,
+                statsError: reason,
+            },
+        } as object);
+
+        this.app.log.warn(
+            { game: game._id.toString(), reason },
+            "stats.abandoned",
+        );
+    }
+}

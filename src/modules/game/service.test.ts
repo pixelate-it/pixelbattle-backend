@@ -22,6 +22,10 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     endsAt: null,
     startedAt: null,
     endedAt: null,
+    tagsEnabled: true,
+    statsComputedAt: null,
+    statsStartedAt: null,
+    statsError: null,
     recording: null,
     discordEventId: null,
     ...over,
@@ -64,6 +68,21 @@ function makeApp(seed: MongoGame[]) {
             [...store.values()].filter(
                 (game) => (game as Partial<MongoGame>).status === undefined,
             ),
+        /* Catch-up pass for per-season settings added after a document was
+         * written. Mirrors the real updateMany: only documents missing the
+         * field are touched, so an explicit `false` is never overwritten. */
+        backfillSettings: async () => {
+            let modified = 0;
+
+            for (const [_id, game] of store) {
+                if (game.tagsEnabled !== undefined) continue;
+
+                store.set(_id, { ...game, tagsEnabled: true });
+                modified++;
+            }
+
+            return modified;
+        },
         findById: async (_id: bigint) => store.get(_id) ?? null,
         insertOne: async (game: MongoGame) => {
             store.set(game._id, game);
@@ -285,6 +304,48 @@ describe("GameService bootstrap", () => {
 
         // Fabricating an end time would out-rank genuinely recent seasons.
         expect(store.get(1n)!.endedAt).toBeNull();
+    });
+
+    test("records a migrated season as having had tags on", async () => {
+        const legacy = {
+            _id: 99n,
+            name: "Old",
+            cooldown: 500,
+            width: 100,
+            height: 100,
+            ended: true,
+        };
+
+        const { app, store } = makeApp([legacy as unknown as MongoGame]);
+        await GameService.create(app);
+
+        // Per-season tags did not exist then; those seasons all attributed.
+        expect(store.get(99n)!.tagsEnabled).toBe(true);
+    });
+
+    test("backfills a game that migrated before the setting existed", async () => {
+        /* findUnmigrated only matches pre-lifecycle documents, so a game
+         * migrated back then would never gain a field added later. */
+        const { tagsEnabled: _drop, ...withoutSetting } = makeGame({
+            _id: 5n,
+            status: GameStatus.Ended,
+        });
+
+        const { app, store } = makeApp([withoutSetting as MongoGame]);
+        await GameService.create(app);
+
+        expect(store.get(5n)!.tagsEnabled).toBe(true);
+    });
+
+    test("leaves an explicit tag-war-off season alone", async () => {
+        const { app, store } = makeApp([
+            makeGame({ _id: 7n, status: GameStatus.Ended, tagsEnabled: false }),
+        ]);
+
+        await GameService.create(app);
+
+        // The backfill fills gaps; it must not overwrite a deliberate false.
+        expect(store.get(7n)!.tagsEnabled).toBe(false);
     });
 });
 

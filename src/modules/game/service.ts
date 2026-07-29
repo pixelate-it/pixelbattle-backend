@@ -3,6 +3,7 @@ import { config } from "@core/config";
 import { broadcast, snowflake } from "@utils";
 import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
 import type { CanvasAnchor, CanvasService } from "@modules/canvas";
+import { resetHistorySessions } from "@modules/canvas/routes/get-history.route";
 import { GameStatus, type MongoGame } from "./entity";
 import { EventStatus, GameEvents } from "./discord";
 
@@ -14,11 +15,12 @@ export interface GameDraft {
     height?: number;
     startsAt: Date;
     endsAt?: Date | null;
+    tagsEnabled?: boolean;
 }
 
 /** Fields an admin may change on an existing game. */
 export type GameEdit = Partial<
-    Pick<MongoGame, "name" | "cooldown" | "startsAt" | "endsAt">
+    Pick<MongoGame, "name" | "cooldown" | "startsAt" | "endsAt" | "tagsEnabled">
 >;
 
 const STATUS_TO_PROTO: Record<GameStatus, ProtoGameStatus> = {
@@ -284,6 +286,15 @@ export class GameService {
             "game.started",
         );
 
+        /* A fresh season starts everyone's live totals at zero - the canvas
+         * has just been blanked, so carrying the old counts over would credit
+         * placements that are no longer on it. */
+        this.app.stats?.onSeasonStart(this.current);
+
+        /* Time-travel cursors point at the previous season's recording, and
+         * their cached frames are of a canvas that no longer exists. */
+        resetHistorySessions();
+
         /* Clients first: events.update() can sit on a 429 back-off for up to
          * ten seconds, and nobody should wait on Discord to learn the season
          * started. */
@@ -340,6 +351,12 @@ export class GameService {
 
         await canvas.buildImage();
 
+        /* The heat map is addressed by pixel id, and an id is `y * width + x` -
+         * changing the width re-addresses every one of them. Remapped rather
+         * than reset, or an expansion would erase the record of exactly the
+         * area that got busy enough to need expanding around. */
+        this.app.stats?.onCanvasResize(width, height, offset);
+
         const updated = await this.save(game._id, { width, height });
         if (this.current._id === updated._id) this.current = updated;
 
@@ -373,6 +390,10 @@ export class GameService {
             endsAt: draft.endsAt ?? null,
             startedAt: null,
             endedAt: null,
+            tagsEnabled: draft.tagsEnabled ?? config.game.tagsEnabled,
+            statsComputedAt: null,
+            statsStartedAt: null,
+            statsError: null,
             recording: null,
             discordEventId: null,
         };
@@ -537,6 +558,10 @@ export class GameService {
             endsAt: null,
             startedAt: now,
             endedAt: null,
+            tagsEnabled: config.game.tagsEnabled,
+            statsComputedAt: null,
+            statsStartedAt: null,
+            statsError: null,
             recording: null,
             discordEventId: null,
         };
@@ -555,6 +580,18 @@ export class GameService {
      * would never gain the new fields on its own.
      */
     private async migrate() {
+        /* Documents from before the lifecycle work are handled below, but
+         * anything migrated *then* never sees a field added later - so settings
+         * introduced since get their own catch-up pass. */
+        const backfilled = await this.app.repository.games.backfillSettings();
+
+        if (backfilled) {
+            this.app.log.info(
+                { games: backfilled },
+                "game.settings_backfilled",
+            );
+        }
+
         const legacy =
             (await this.app.repository.games.findUnmigrated()) as (MongoGame & {
                 ended?: boolean;
@@ -589,6 +626,15 @@ export class GameService {
                      * these ended, and stamping the boot time would make an
                      * ancient season out-rank a real one in findLastEnded. */
                     endedAt: null,
+                    // Tags per season did not exist yet; these all ran with
+                    // attribution on, so that is what they are recorded as.
+                    tagsEnabled: true,
+                    /* Their recordings are long gone, so there is nothing to
+                     * aggregate - mark them done rather than have the job
+                     * retry a missing file for every one, forever. */
+                    statsComputedAt: new Date(),
+                    statsStartedAt: null,
+                    statsError: "no_recording",
                     recording: null,
                     discordEventId: null,
                 },
