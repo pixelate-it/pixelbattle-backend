@@ -130,15 +130,25 @@ export async function disband(app: FastifyInstance, tag: MongoTag) {
         $set: { disbandedAt: new Date(), memberCount: 0 },
     } as object);
 
-    /* BaseRepository has no updateMany, so this goes straight to the driver
-     * and therefore misses the user cache: a member may keep painting under
-     * the disbanded tag for up to its TTL. Harmless because the document still
-     * exists and still resolves to a name - just noted rather than papered
-     * over. */
+    /* Read before the write, because the cache has to be evicted by document
+     * and the secondary keys have to be the ones it is actually holding. */
+    const members = await app.repository.users.collection
+        .find({ tag: tag._id })
+        .toArray();
+
+    // BaseRepository has no updateMany, so this goes straight to the driver.
     const { modifiedCount } = await app.repository.users.collection.updateMany(
         { tag: tag._id },
         { $set: { tag: null } },
     );
+
+    /* Which the cache never hears about. Without this every member - the owner
+     * first among them - keeps reading back `tag: <disbanded id>` for a full
+     * TTL: the profile still shows the tag, `POST /tags` refuses with
+     * AlreadyInTag, and leaving fails because the database already says they
+     * left. A minute of being unable to do anything about a tag that no longer
+     * exists. */
+    app.repository.users.invalidate(members);
 
     const cancelled = await app.repository.tagRequests.cancelAllFor(tag._id);
 

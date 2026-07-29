@@ -222,6 +222,11 @@ export class UserStatsRepository extends BaseRepository<MongoUserStats> {
                 );
 
             if (operations.length) await this.collection.bulkWrite(operations);
+
+            /* bulkWrite bypasses the cache, so a profile read within the TTL
+             * would show pre-season totals. `_id` is this repository's only
+             * cache key, so the rows being written identify what to drop. */
+            this.invalidate(batch);
         }
 
         return rows.length;

@@ -60,6 +60,7 @@ function makeApp(
     const tagStore = new Map(tags.map((tag) => [tag._id, tag]));
     const userStore = new Map(users.map((user) => [user._id, user]));
     const reqStore = new Map(reqs.map((item) => [item._id, item]));
+    const invalidated: MongoUser[] = [];
 
     const matches = (
         doc: Record<string, unknown>,
@@ -103,7 +104,20 @@ function makeApp(
                 findById: async (_id: bigint) => userStore.get(_id) ?? null,
                 updateOne: async (filter: never, change: never) =>
                     update(userStore, filter, change),
+                /* Records what was handed to it. A bulk write bypasses the
+                 * repository cache, so anything that issues one has to say
+                 * which documents went stale - and the point of asserting on
+                 * this is that forgetting leaves a member unable to leave,
+                 * rejoin or found a tag for a full TTL. */
+                invalidate: (documents: MongoUser[]) =>
+                    invalidated.push(...documents),
                 collection: {
+                    find: (filter: { tag: bigint }) => ({
+                        toArray: async () =>
+                            [...userStore.values()].filter(
+                                (user) => user.tag === filter.tag,
+                            ),
+                    }),
                     countDocuments: async (filter: { tag: bigint }) =>
                         [...userStore.values()].filter(
                             (user) => user.tag === filter.tag,
@@ -186,7 +200,7 @@ function makeApp(
         },
     } as unknown as FastifyInstance;
 
-    return { app, tagStore, userStore, reqStore };
+    return { app, tagStore, userStore, reqStore, invalidated };
 }
 
 describe("tag membership", () => {
@@ -315,6 +329,34 @@ describe("tag disband", () => {
         expect(userStore.get(OWNER)!.tag).toBeNull();
         expect(userStore.get(MEMBER)!.tag).toBeNull();
         expect(reqStore.get(100n)!.status).toBe(TagRequestStatus.Cancelled);
+    });
+
+    test("drops every ex-member from the repository cache", async () => {
+        /* Clearing the members is an updateMany, which goes straight to the
+         * driver and leaves the cache holding documents that still name the
+         * disbanded tag. Until this eviction, the owner's own profile kept
+         * showing it, founding a new tag was refused as AlreadyInTag, and
+         * leaving failed because the database already said they had - for a
+         * full cache TTL, with nothing they could do about it. */
+        const tag = makeTag();
+        const { app, invalidated } = makeApp(
+            [tag],
+            [
+                makeUser(OWNER, 10n),
+                makeUser(MEMBER, 10n),
+                makeUser(OUTSIDER, null),
+            ],
+        );
+
+        await disband(app, tag);
+
+        expect(invalidated.map((user) => user._id).sort()).toEqual([
+            OWNER,
+            MEMBER,
+        ]);
+
+        // Read before the write, or the eviction misses the secondary keys.
+        expect(invalidated.every((user) => user.tag === 10n)).toBe(true);
     });
 });
 

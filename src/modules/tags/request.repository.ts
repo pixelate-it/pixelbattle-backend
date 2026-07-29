@@ -91,16 +91,21 @@ export class TagRequestRepository extends BaseRepository<MongoTagRequest> {
 
     /** Cancels everything still outstanding for a tag, on disband. */
     async cancelAllFor(tag: bigint) {
-        const { modifiedCount } = await this.collection.updateMany(
-            { tag, status: TagRequestStatus.Pending },
-            {
-                $set: {
-                    status: TagRequestStatus.Cancelled,
-                    resolvedAt: new Date(),
-                    resolvedBy: null,
-                },
+        const filter = { tag, status: TagRequestStatus.Pending };
+
+        // Read first: the cache is evicted by document, not by filter.
+        const pending = await this.collection.find(filter).toArray();
+
+        const { modifiedCount } = await this.collection.updateMany(filter, {
+            $set: {
+                status: TagRequestStatus.Cancelled,
+                resolvedAt: new Date(),
+                resolvedBy: null,
             },
-        );
+        });
+
+        // updateMany goes straight to the driver, so nothing else would.
+        this.invalidate(pending);
 
         return modifiedCount;
     }

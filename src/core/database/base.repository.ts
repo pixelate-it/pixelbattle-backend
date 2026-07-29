@@ -81,6 +81,26 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
         }
     }
 
+    /**
+     * Drops cached copies of documents changed behind this repository's back.
+     *
+     * There is no `updateMany` here, so a bulk write has to go through the
+     * driver - and the cache never hears about it. Every such caller **must**
+     * call this with the documents it touched, read *before* the write so the
+     * secondary keys are still the ones the cache is holding.
+     *
+     * The stale window is otherwise a full `cacheTTL`, during which reads
+     * return the pre-write document. That is not cosmetic: a request handler
+     * deciding on `user.tag` would enforce a membership the database no longer
+     * has, and the caller cannot tell the difference.
+     */
+    public invalidate(documents: readonly T[]): void {
+        // One sequence for the batch: they all belong to the same write.
+        const seq = this.nextSeq();
+
+        for (const document of documents) this.evictCache(document, seq);
+    }
+
     private resolveCached(value: T | string | null): T | null {
         if (
             typeof value === "string" &&

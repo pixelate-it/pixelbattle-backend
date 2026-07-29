@@ -85,8 +85,13 @@ export const rollback: RouteOptions<
         },
     },
     config: {
+        /* Roomier than a destructive route would normally get, because most
+         * calls are previews: the ban form asks for a count whenever the
+         * window changes, and a rejected preview leaves the moderator staring
+         * at a number that never arrives. Each one is still a full replay, so
+         * the form debounces rather than leaning on this. */
         rateLimit: {
-            max: 3,
+            max: 6,
             timeWindow: "10s",
         },
     },
