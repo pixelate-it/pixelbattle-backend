@@ -9,6 +9,7 @@ import {
     UsernameTakenError,
 } from "@core/errors/api";
 import { UserRole } from "../entity";
+import { serializeProfile } from "./serialize";
 
 /* Kept in sync with USERNAME_PATTERN in the frontend's src/utils/username.ts -
  * the client validates for feedback, this is the one that actually matters. */
@@ -172,6 +173,11 @@ export const patch: RouteOptions<
 
         if (!updated) throw new EntityNotFoundError("user");
 
-        return response.code(200).send(updated);
+        /* The same shape GET sends. The client replaces its whole profile
+         * object with this response, so anything shaped differently here shows
+         * up as the profile losing whatever this route left out. */
+        return response
+            .code(200)
+            .send(await serializeProfile(request.server, updated, isSelf));
     },
 };
