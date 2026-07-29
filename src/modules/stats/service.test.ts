@@ -7,6 +7,7 @@ import type { FastifyInstance } from "fastify";
 import { RecordingChunk } from "@proto";
 import { config } from "@core/config";
 import { GameStatus, type MongoGame } from "@modules/game/entity";
+import { achievements } from "./achievements";
 import { StatsService } from "./service";
 import type { MongoUserSeasonStats, MongoUserStats } from "./entity";
 
@@ -180,6 +181,7 @@ function makeApp(seed: MongoGame[]) {
                             placed: number;
                             survived: number;
                             seasons: number;
+                            earned: (string | null)[];
                         }
                     >();
 
@@ -191,11 +193,13 @@ function makeApp(seed: MongoGame[]) {
                             placed: 0,
                             survived: 0,
                             seasons: 0,
+                            earned: [],
                         };
 
                         current.placed += row.placed;
                         current.survived += row.survived;
                         current.seasons += 1;
+                        current.earned.push(row.achievements ?? null);
 
                         totals.set(row.user, current);
                     }
@@ -204,21 +208,8 @@ function makeApp(seed: MongoGame[]) {
                 },
             },
             userStats: {
-                write: async (
-                    rows: {
-                        _id: bigint;
-                        placed: number;
-                        survived: number;
-                        seasons: number;
-                    }[],
-                ) => {
-                    for (const row of rows) {
-                        userRows.set(row._id, {
-                            ...row,
-                            achievements:
-                                userRows.get(row._id)?.achievements ?? 0,
-                        });
-                    }
+                write: async (rows: MongoUserStats[]) => {
+                    for (const row of rows) userRows.set(row._id, { ...row });
 
                     return rows.length;
                 },
@@ -271,6 +262,34 @@ describe("StatsService.runPending", () => {
         // Stamped last, and only after every write landed.
         expect(games.get(1n)!.statsComputedAt).toBeInstanceOf(Date);
         expect(games.get(1n)!.statsStartedAt).toBeNull();
+    });
+
+    test("stamps achievements on both the season and the lifetime row", async () => {
+        const recording = await writeRecording("1.mltn", [
+            // Placed a minute in, which is inside the early-bird window.
+            { at: NOW + 60_000, changes: [px(0, 7n, 3n)] },
+        ]);
+
+        const { app, seasonRows, userRows } = makeApp([
+            makeGame({ recording }),
+        ]);
+
+        await makeService(app).runPending();
+
+        const season = seasonRows.find((row) => row.user === 7n)!;
+
+        expect(achievements.decode(season.achievements)).toEqual([
+            "early-bird",
+            "team-player",
+        ]);
+
+        /* A one-player season ranks nobody, so rank 1 earns nothing - and the
+         * lifetime row still picks up the milestone plus the season's own. */
+        expect(achievements.decode(userRows.get(7n)!.achievements)).toEqual([
+            "first-pixel",
+            "early-bird",
+            "team-player",
+        ]);
     });
 
     test("a second run produces identical rows", async () => {

@@ -35,6 +35,16 @@ export interface MongoUserSeasonStats {
 
     /** 1-based, by `placed` descending. See the tie-break note in service.ts. */
     rank: number;
+
+    /**
+     * What this season earned them, as a `FlagsGenerator` bitfield.
+     *
+     * Held per season rather than only on the lifetime row so the season-scoped
+     * awards can be decided here, where the game document is on hand, and so a
+     * profile can say *which* season a badge came from. The lifetime row is
+     * just these OR'd together with the lifetime-only ones.
+     */
+    achievements: string;
 }
 
 /**
@@ -50,9 +60,15 @@ export interface MongoUserStats {
     seasons: number;
 
     /**
-     * Reserved for achievements. Nothing sets bits yet; the rollup only ever
-     * `$set`s the three derived fields above, so whatever writes this later
-     * cannot be clobbered by a re-run.
+     * Every achievement they hold, as a `FlagsGenerator` bitfield.
+     *
+     * A decimal string rather than a number: the field is append-only and a
+     * bitfield outgrows Number's 53 safe bits long before it outgrows a bigint.
+     * Rows written before this was populated hold the number `0` - read through
+     * `normalizeAchievements`.
+     *
+     * Recomputed from the season rows on every rollup, never OR'd in place, for
+     * the same reason `placed` is summed rather than incremented.
      */
-    achievements: number;
+    achievements: string;
 }

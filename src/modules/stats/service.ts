@@ -4,6 +4,7 @@ import { config } from "@core/config";
 import { readRecordingEvents, recordingPath } from "@modules/canvas/reader";
 import type { Point } from "@modules/canvas";
 import { GameStatus, type MongoGame } from "@modules/game/entity";
+import { lifetimeAchievements, seasonAchievements } from "./achievements";
 import { aggregateSeason } from "./aggregate";
 import { LiveStats } from "./live";
 
@@ -159,6 +160,9 @@ export class StatsService {
         // Substituted for players whose placements carried no timestamp.
         const fallback = game.endedAt ?? game.startedAt ?? game.startsAt;
 
+        const startedAt = (game.startedAt ?? game.startsAt).getTime();
+        const endedAt = (game.endedAt ?? fallback).getTime();
+
         const rows = ranked.map(([user, tally], index) => ({
             user,
             placed: tally.placed,
@@ -167,18 +171,43 @@ export class StatsService {
             lastAt: tally.lastAt ? new Date(tally.lastAt) : fallback,
             tag: tally.lastTag,
             rank: index + 1,
+            achievements: seasonAchievements({
+                rank: index + 1,
+                placed: tally.placed,
+                survived: tally.survived,
+                firstAt: tally.firstAt,
+                lastAt: tally.lastAt,
+                tag: tally.lastTag,
+                players: ranked.length,
+                startedAt,
+                endedAt,
+                /* Zero means the recording carried no timestamps at all, so
+                 * the dates above are the season's own bounds rather than
+                 * anything this player did. */
+                timed: tally.firstAt > 0 && tally.lastAt > 0,
+            }),
         }));
 
         await this.app.repository.seasonStats.writeSeason(game._id, rows);
 
         /* Lifetime totals are re-derived from the season rows, never $inc'd:
          * an increment that ran halfway before a crash would double-count on
-         * the retry, permanently and undetectably. */
+         * the retry, permanently and undetectably. Achievements ride the same
+         * pass for the same reason - an OR is just as un-retryable. */
         const totals = await this.app.repository.seasonStats.rollup(
             rows.map((row) => row.user),
         );
 
-        await this.app.repository.userStats.write(totals);
+        await this.app.repository.userStats.write(
+            totals.map(({ earned, ...total }) => ({
+                ...total,
+                achievements: lifetimeAchievements({
+                    placed: total.placed,
+                    seasons: total.seasons,
+                    earned,
+                }),
+            })),
+        );
 
         // Stamped last, so anything that failed above is simply retried.
         await this.app.repository.games.updateOne({ _id: game._id }, {

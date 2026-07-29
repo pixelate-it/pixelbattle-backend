@@ -1,4 +1,5 @@
 import type { MongoUser } from "@modules/users/entity";
+import { achievements, normalizeAchievements } from "../achievements";
 import type { MongoUserSeasonStats, MongoUserStats } from "../entity";
 
 export type PlayerRef = Pick<MongoUser, "_id" | "username" | "role" | "avatar">;
@@ -40,6 +41,9 @@ export function serializeSeasonRow(row: MongoUserSeasonStats) {
         firstAt: row.firstAt,
         lastAt: row.lastAt,
         tag: row.tag,
+        achievements: achievements.decode(
+            normalizeAchievements(row.achievements),
+        ),
     };
 }
 
@@ -48,6 +52,11 @@ export function serializeLifetime(stats: MongoUserStats | null) {
         placed: stats?.placed ?? 0,
         survived: stats?.survived ?? 0,
         seasons: stats?.seasons ?? 0,
-        achievements: stats?.achievements ?? 0,
+        /* Decoded to names rather than sent as the raw bitfield: the client
+         * would otherwise need its own copy of the bit order, and that order is
+         * a persisted format nobody should be able to drift from. */
+        achievements: achievements.decode(
+            normalizeAchievements(stats?.achievements),
+        ),
     };
 }

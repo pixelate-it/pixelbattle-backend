@@ -1,6 +1,7 @@
 import { BaseRepository } from "@core/database";
 import type { AnyBulkWriteOperation, Collection } from "mongodb";
 import { snowflake } from "@utils";
+import { NO_ACHIEVEMENTS } from "./achievements";
 import type { MongoUserSeasonStats, MongoUserStats } from "./entity";
 
 /** Bulk writes go out in batches this size rather than one huge command. */
@@ -24,6 +25,13 @@ export class SeasonStatsRepository extends BaseRepository<MongoUserSeasonStats> 
             // A player's own season history, newest first.
             { key: { user: 1, game: -1 } },
         ]);
+
+        /* Rows written before achievements existed. The rollup folds every
+         * row's bitfield together, and a missing one would read as `null` -
+         * harmless, but the backfill keeps the collection one shape. */
+        await collection.updateMany({ achievements: { $exists: false } }, {
+            $set: { achievements: NO_ACHIEVEMENTS },
+        } as object);
 
         return new SeasonStatsRepository(collection);
     }
@@ -82,6 +90,7 @@ export class SeasonStatsRepository extends BaseRepository<MongoUserSeasonStats> 
                                         lastAt: row.lastAt,
                                         tag: row.tag,
                                         rank: row.rank,
+                                        achievements: row.achievements,
                                     },
                                     $setOnInsert: {
                                         _id: snowflake.generate(),
@@ -113,6 +122,8 @@ export class SeasonStatsRepository extends BaseRepository<MongoUserSeasonStats> 
                 placed: number;
                 survived: number;
                 seasons: number;
+                /** Every season's bitfield, OR'd together by the caller. */
+                earned: (string | null)[];
             }>([
                 { $match: { user: { $in: users } } },
                 {
@@ -121,6 +132,10 @@ export class SeasonStatsRepository extends BaseRepository<MongoUserSeasonStats> 
                         placed: { $sum: "$placed" },
                         survived: { $sum: "$survived" },
                         seasons: { $sum: 1 },
+                        /* Pushed rather than OR'd in the pipeline: the values
+                         * are decimal strings wider than Mongo's 64-bit
+                         * `$bitOr`, and a player's season count is small. */
+                        earned: { $push: "$achievements" },
                     },
                 },
             ])
@@ -137,6 +152,25 @@ export class UserStatsRepository extends BaseRepository<MongoUserStats> {
         // `_id` is the user, so the only index worth adding is the ranking one.
         await collection.createIndexes([{ key: { placed: -1 } }]);
 
+        /* The field started life as a reserved number and is now a decimal
+         * string. `FlagsGenerator` parses either, but leaving both types in one
+         * collection makes every query that touches it type-dependent. */
+        await collection.updateMany(
+            { achievements: { $not: { $type: "string" } } },
+            [
+                {
+                    $set: {
+                        // $ifNull, because the filter also matches a row that
+                        // has no such field at all - $toString would hand back
+                        // missing and leave it exactly as it was.
+                        achievements: {
+                            $toString: { $ifNull: ["$achievements", 0] },
+                        },
+                    },
+                },
+            ] as object,
+        );
+
         return new UserStatsRepository(collection);
     }
 
@@ -152,8 +186,9 @@ export class UserStatsRepository extends BaseRepository<MongoUserStats> {
     /**
      * Overwrites the derived totals for each player.
      *
-     * Only the three computed fields are touched - `achievements` is written
-     * by unrelated code and must survive a stats re-run untouched.
+     * `achievements` is included because it is derived too - recomputed from
+     * the season rows on every rollup rather than OR'd in place, so a re-run
+     * converges instead of accumulating.
      */
     async write(
         rows: {
@@ -161,6 +196,7 @@ export class UserStatsRepository extends BaseRepository<MongoUserStats> {
             placed: number;
             survived: number;
             seasons: number;
+            achievements: string;
         }[],
     ) {
         for (let i = 0; i < rows.length; i += BATCH) {
@@ -177,8 +213,8 @@ export class UserStatsRepository extends BaseRepository<MongoUserStats> {
                                         placed: row.placed,
                                         survived: row.survived,
                                         seasons: row.seasons,
+                                        achievements: row.achievements,
                                     },
-                                    $setOnInsert: { achievements: 0 },
                                 },
                                 upsert: true,
                             },
