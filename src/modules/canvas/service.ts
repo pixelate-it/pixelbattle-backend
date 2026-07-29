@@ -96,7 +96,7 @@ export class CanvasService {
      * Runs `task` with exclusive access to the pixel buffers, serialised
      * against every other exclusive task.
      *
-     * `sync()` reads colours *after* awaiting the recording write, so a resize
+     * `sync()` reads colors *after* awaiting the recording write, so a resize
      * landing mid-flush would make it encode old pixel ids against the new
      * width. Everything that mutates or snapshots the whole canvas goes
      * through here so that cannot interleave.
@@ -186,7 +186,7 @@ export class CanvasService {
             const srcRow = y * oldWidth;
             const dstRow = (y + offset.y) * width + offset.x;
 
-            // Whole row of colours moves as one contiguous copy.
+            // Whole row of colors moves as one contiguous copy.
             colors.set(
                 oldColors.subarray(srcRow * bitPP, (srcRow + oldWidth) * bitPP),
                 dstRow * bitPP,
@@ -346,7 +346,7 @@ export class CanvasService {
              * swallowed by it - but a failed write must not take the batch
              * with it, so put the ids back and let the next tick retry. Ids
              * are positions, so re-adding one that has since been repainted
-             * just records the newer colour. */
+             * just records the newer color. */
             for (const id of snapshot) this.changes.add(id);
 
             throw err;
@@ -405,7 +405,7 @@ export class CanvasService {
         this.colors[index + 1] = G;
         this.colors[index + 2] = B;
 
-        /* The one choke point every colour change goes through - setPixel and
+        /* The one choke point every color change goes through - setPixel and
          * fillRegion call it, and so does the recording replay. */
         this.dirty = true;
     }

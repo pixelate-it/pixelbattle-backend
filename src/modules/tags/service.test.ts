@@ -27,7 +27,7 @@ const makeTag = (over: Partial<MongoTag> = {}): MongoTag => ({
     creator: OWNER,
     owner: OWNER,
     joinMode: TagJoinMode.Public,
-    colour: null,
+    color: null,
     memberCount: 2,
     createdAt: new Date("2026-07-26T12:00:00.000Z"),
     disbandedAt: null,

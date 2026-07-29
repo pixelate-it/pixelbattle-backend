@@ -61,7 +61,7 @@ const PLACED_AT = 1_700_000_000_000;
 
 describe("CanvasService.resize", () => {
     /* One red pixel at (1, 1) of a 4x4 canvas, with author/tag metadata so the
-     * remap of `pixels` is covered alongside the colour buffer. */
+     * remap of `pixels` is covered alongside the color buffer. */
     const seeded = () => {
         const canvas = makeCanvas(4, 4);
 
@@ -120,7 +120,7 @@ describe("CanvasService.resize", () => {
     test("keeps every pre-existing pixel addressable after the remap", () => {
         const canvas = makeCanvas(3, 2);
 
-        // Distinct colour per pixel so a mis-mapped row is unmissable.
+        // Distinct color per pixel so a mis-mapped row is unmissable.
         for (let y = 0; y < 2; y++) {
             for (let x = 0; x < 3; x++) {
                 canvas.setPixel({

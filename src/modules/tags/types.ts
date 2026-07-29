@@ -38,7 +38,7 @@ export const SEARCH_SCHEMA = {
     pattern: "^[a-zA-Z0-9_-]+$",
 } as const;
 
-export const COLOUR_SCHEMA = {
+export const COLOR_SCHEMA = {
     oneOf: [{ type: "string", pattern: "^#[0-9a-fA-F]{6}$" }, { type: "null" }],
 } as const;
 

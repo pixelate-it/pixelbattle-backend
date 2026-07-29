@@ -3,7 +3,7 @@ import type { FastifyInstance, RouteOptions } from "fastify";
 interface TagStanding {
     id: string;
     name: string | null;
-    colour: string | null;
+    color: string | null;
     count: number;
 }
 
@@ -56,10 +56,10 @@ async function build(app: FastifyInstance): Promise<Leaderboard> {
      * they were painted under. */
     const documents = await app.repository.tags.collection
         .find({ _id: { $in: [...counts.keys()] } })
-        .project<{ _id: bigint; name: string; colour: string | null }>({
+        .project<{ _id: bigint; name: string; color: string | null }>({
             _id: 1,
             name: 1,
-            colour: 1,
+            color: 1,
         })
         .toArray();
 
@@ -89,7 +89,7 @@ async function build(app: FastifyInstance): Promise<Leaderboard> {
         tags: top.map(([id, count]) => ({
             id: id.toString(),
             name: byId.get(id)!.name,
-            colour: byId.get(id)!.colour,
+            color: byId.get(id)!.color,
             count,
         })),
     };

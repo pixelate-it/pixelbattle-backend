@@ -10,7 +10,7 @@ const TAG: MongoTag = {
     creator: 1n,
     owner: 1n,
     joinMode: TagJoinMode.Public,
-    colour: "#ff0000",
+    color: "#ff0000",
     memberCount: 1,
     createdAt: new Date("2026-07-26T12:00:00.000Z"),
     disbandedAt: null,
@@ -54,7 +54,7 @@ describe("serializeProfile", () => {
         expect(profile.tag).toEqual({
             _id: 10n,
             name: "void",
-            colour: "#ff0000",
+            color: "#ff0000",
         });
     });
 

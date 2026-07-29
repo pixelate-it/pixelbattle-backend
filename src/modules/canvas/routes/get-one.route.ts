@@ -73,7 +73,7 @@ export const getOne: RouteOptions<
             /* Projected rather than passed through: the tag document carries
              * ownership and membership fields that have no business on a public
              * pixel lookup. */
-            tag: tag && { _id: tag._id, name: tag.name, colour: tag.colour },
+            tag: tag && { _id: tag._id, name: tag.name, color: tag.color },
             color: request.server.canvas.getColor(point),
             /* Numbers, not Dates: the preSerialization hook turns Dates into
              * epoch ms anyway, so the two are wire-identical. `placedAtExact`

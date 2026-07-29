@@ -3,7 +3,7 @@ import type { PixelData } from "@proto";
 import { pixelPlacedAt, type RecordingEvent } from "./reader";
 import { placementTime, type PixelMeta } from "./types";
 
-/** Colour a pixel reverts to when the recording never saw it painted. */
+/** Color a pixel reverts to when the recording never saw it painted. */
 export const BLANK_COLOR = 0xffffff;
 
 /** One pixel restored to the state it held at the cutoff. */

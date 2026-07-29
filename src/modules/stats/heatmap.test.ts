@@ -44,7 +44,7 @@ describe("Heatmap", () => {
         expect(heat.peak).toBe(0);
     });
 
-    test("gives never-painted pixels the background, not a ramp colour", async () => {
+    test("gives never-painted pixels the background, not a ramp color", async () => {
         const heat = new Heatmap();
         heat.reset(2, 2);
         heat.record(0);
@@ -58,7 +58,7 @@ describe("Heatmap", () => {
             b: BACKGROUND,
         });
 
-        // The painted one is a real colour, not the background.
+        // The painted one is a real color, not the background.
         expect((await pixelAt(png, 0)).b).toBeGreaterThan(BACKGROUND);
     });
 
@@ -75,7 +75,7 @@ describe("Heatmap", () => {
         expect(channels).toBe(3);
     });
 
-    test("renders a once-painted pixel as the coldest colour", async () => {
+    test("renders a once-painted pixel as the coldest color", async () => {
         /* The bug this pins down: with log1p and a small peak, a single
          * placement landed mid-ramp and the whole canvas read as contested. */
         const heat = new Heatmap();

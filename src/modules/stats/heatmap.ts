@@ -88,13 +88,13 @@ export class Heatmap {
      * layer over it.
      *
      * It started as a translucent overlay and that was a mistake: blending a
-     * hue ramp over arbitrary artwork produced colours belonging to neither,
+     * hue ramp over arbitrary artwork produced colors belonging to neither,
      * and a freshly placed pixel (the coldest heat, blue) was impossible to
      * tell from a genuinely blue pixel underneath. Replacing the canvas
-     * outright means every colour on screen means exactly one thing.
+     * outright means every color on screen means exactly one thing.
      *
      * Heat runs cold-to-hot through blue, green, yellow, red - a hue ramp
-     * rather than a single-colour fade, so neighbouring intensities stay
+     * rather than a single-color fade, so neighbouring intensities stay
      * distinguishable. Never-painted pixels get a dark background, which both
      * reads as "nothing happened here" and keeps the cold end legible.
      *
@@ -108,7 +108,7 @@ export class Heatmap {
         // Dark, but not pure black - the coldest ramp stop still has to show.
         rgb.fill(0x14);
 
-        /* Anchored so a pixel painted *once* is the coldest colour and the
+        /* Anchored so a pixel painted *once* is the coldest color and the
          * most-repainted one is the hottest - `log`, not `log1p`, precisely
          * because log(1) is 0. log1p put a single placement at 0.43 of the
          * ramp on a canvas whose peak was 4, painting almost everything the

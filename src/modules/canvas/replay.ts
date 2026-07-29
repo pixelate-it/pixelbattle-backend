@@ -8,7 +8,7 @@ import {
 import { translate } from "@utils";
 
 /**
- * How many colour snapshots to keep while scrubbing one recording.
+ * How many color snapshots to keep while scrubbing one recording.
  *
  * These are what make seeking *backwards* cheap. Without them every backward
  * step restarts the replay from byte 0, because the format has no periodic
@@ -40,7 +40,7 @@ interface Checkpoint {
  * A cursor over one recording, able to render the canvas as it looked at any
  * moment in it.
  *
- * Only colours are tracked - author and tag are what `RecordingService`
+ * Only colors are tracked - author and tag are what `RecordingService`
  * rebuilds for the *live* canvas, and an image needs neither. That keeps a
  * snapshot to a flat byte array instead of 1.5M objects.
  *

@@ -4,7 +4,7 @@ import { TagNameTakenError } from "@core/errors/api";
 import type { TagJoinMode } from "../entity";
 import { DUPLICATE_KEY } from "../repository";
 import {
-    COLOUR_SCHEMA,
+    COLOR_SCHEMA,
     JOIN_MODE_SCHEMA,
     NAME_SCHEMA,
     requireOwnedTag,
@@ -15,7 +15,7 @@ import { serializeTag } from "./serialize";
 interface Body {
     name?: string;
     joinMode?: TagJoinMode;
-    colour?: string | null;
+    color?: string | null;
 }
 
 export const patch: RouteOptions<
@@ -39,7 +39,7 @@ export const patch: RouteOptions<
             properties: {
                 name: NAME_SCHEMA,
                 joinMode: JOIN_MODE_SCHEMA,
-                colour: COLOUR_SCHEMA,
+                color: COLOR_SCHEMA,
             },
         },
     },

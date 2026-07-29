@@ -223,7 +223,7 @@ describe("RecordingService.writeDelta", () => {
         /* This is what a delta *is*: the state of every changed pixel at flush
          * time, not a log of the placements that got it there. `changes` is a
          * Set of ids, so five repaints inside one syncTime window leave one
-         * entry carrying only the final colour.
+         * entry carrying only the final color.
          *
          * Anything counting placements from a recording is therefore counting
          * flush windows in which a pixel changed - see the heatmap. */

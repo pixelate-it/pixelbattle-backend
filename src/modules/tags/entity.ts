@@ -22,7 +22,7 @@ export interface MongoTag {
     joinMode: TagJoinMode;
 
     /** "#RRGGBB" for tinting the tag in the UI, or null for the default. */
-    colour: string | null;
+    color: string | null;
 
     /**
      * Cached member count.

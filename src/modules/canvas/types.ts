@@ -16,7 +16,7 @@ export interface Size {
  * A resize keyframe carries the whole painted canvas in a *single* chunk, and
  * anything past 64 MiB is rejected as corrupt by both `readChunks` and
  * molten's own reader - which would truncate the recording from that offset
- * on. Worst case a PixelData costs ~34 bytes (id, colour, and two 64-bit
+ * on. Worst case a PixelData costs ~34 bytes (id, color, and two 64-bit
  * snowflakes), so 64 MiB runs out at ~1.97M pixels; this leaves headroom for
  * a fully-painted canvas and a future field. The per-axis 4096 bound still
  * applies on top, so a wide canvas trades height for width.

@@ -212,7 +212,7 @@ describe("planRollback", () => {
 
         /* Id 3 held art before the expansion, but the keyframe reset the world
          * and did not carry anything at 3 - so it reverts to blank rather than
-         * to a colour that belongs to a different pixel now. */
+         * to a color that belongs to a different pixel now. */
         expect(restore).toEqual([
             {
                 id: 3,

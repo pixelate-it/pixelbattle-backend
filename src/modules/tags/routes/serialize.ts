@@ -37,7 +37,7 @@ export function serializeTag(
               }
             : undefined,
         joinMode: tag.joinMode,
-        colour: tag.colour,
+        color: tag.color,
         memberCount: tag.memberCount,
         createdAt: tag.createdAt,
         ...(extra.pendingRequests !== undefined
@@ -48,7 +48,7 @@ export function serializeTag(
 
 /** The compact form embedded in other payloads. */
 export function serializeTagRef(tag: MongoTag) {
-    return { _id: tag._id, name: tag.name, colour: tag.colour };
+    return { _id: tag._id, name: tag.name, color: tag.color };
 }
 
 export function serializeTagRequest(
