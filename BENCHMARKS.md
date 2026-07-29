@@ -45,12 +45,20 @@ Constructing a blank canvas (`blank()` — a `Uint8ClampedArray` plus the
 
 | canvas              | pixels |    alloc |    RSS | bytes/px |
 | ------------------- | -----: | -------: | -----: | -------: |
-| 1000×1000           |     1M |   434 ms | 181 MB |      190 |
-| 1224×1224 (the cap) |   1.5M |   480 ms | 212 MB |      148 |
+| 1000×1000           |     1M |   346 ms | 179 MB |      188 |
+| 1224×1224 (the cap) |   1.5M |   443 ms | 204 MB |      143 |
 | 2000×2000           |     4M | 1,457 ms | 722 MB |      189 |
 | 3162×3162           |    10M | 3,498 ms |      — |        — |
 
 Roughly **0.35 µs and 190 bytes per pixel**, linear in area.
+
+Re-measured after `PixelMeta` gained `placedAt` (a fourth field, when it
+already had three): **unchanged within run-to-run noise**, 190 → 188 B/px at
+1000² and 148 → 143 at the cap. A fourth number appears to fit in slots the
+object already had. Measure one canvas per process if you repeat this — running
+the sizes in sequence lets a GC of the previous case land inside the next
+case's RSS delta, which produced a nonsensical 18 B/px and even negative
+figures.
 
 **10k×10k (100M pixels) was not run**: at these rates it needs **~19 GB** and
 ~36 s just to allocate, against 21 GB free. It would thrash and risk the OOM
@@ -113,20 +121,40 @@ level 9 on a noise-heavy fixture and are superseded by the table above.
 ## 4. Resize keyframe size
 
 A resize keyframe carries the whole painted canvas in **one chunk**, and both
-`readChunks` and molten's reader reject anything over 64 MiB as corrupt —
-truncating the recording from that offset on. Fully painted:
+`readRecording` and molten's reader reject anything over 64 MiB as corrupt —
+truncating the recording from that offset on.
 
-| canvas                  |   pixels |    keyframe | vs 64 MiB |
-| ----------------------- | -------: | ----------: | --------: |
-| 500×500                 |     250K |      5.0 MB |        8% |
-| 1000×1000               |       1M |     19.9 MB |       31% |
-| **1224×1224 (the cap)** | **1.5M** | **29.8 MB** |   **47%** |
-| 1414×1414               |       2M |     39.8 MB |       62% |
-| 2000×2000               |       4M |     81.4 MB |  **127%** |
+Fully painted, and split by whether pixels carry a tag — the single biggest
+variable in the chunk, since a tag is a snowflake and adds ~10 B/pixel alone.
 
-Measured cost is **~21 bytes/pixel**, putting the true ceiling at ~3.2M pixels.
-`MAX_CANVAS_AREA` (1.5M, `src/modules/canvas/types.ts`) sits at 47% — about 2×
-headroom, which is where it should be.
+| canvas                  |   pixels |    untagged |      tagged | tagged vs 64 MiB |
+| ----------------------- | -------: | ----------: | ----------: | ---------------: |
+| 500×500                 |     250K |      4.7 MB |      7.1 MB |              11% |
+| 1000×1000               |       1M |     19.0 MB |     28.6 MB |              45% |
+| **1224×1224 (the cap)** | **1.5M** | **28.5 MB** | **42.8 MB** |          **67%** |
+| 1414×1414               |       2M |     38.1 MB |     57.2 MB |              89% |
+
+Measured cost is **20.0 B/pixel untagged and 30.0 tagged**, flat across every
+size. The true ceiling is **~3.3M pixels untagged but only ~2.2M tagged**.
+
+> **This section previously read ~21 B/px and 47% at the cap.** That figure was
+> measured when nothing ever wrote `MongoUser.tag` — the tags module was
+> commented out of the router and had no route that created anything, so every
+> `PixelData` had an empty tag field. The untagged column above reproduces it
+> exactly. Now that tags are real, the cap sits at **67%, not 47%**, and
+> headroom is ~1.5×, not ~2×.
+
+`MAX_CANVAS_AREA` (1.5M, `src/modules/canvas/types.ts`) is still comfortably
+inside the limit, but the margin is thinner than the old number implied, and a
+fully-tagged 2M-pixel canvas would be at 89% — close enough that a future field
+on `PixelData` could push it over. Past the limit both `readRecording` and
+molten's reader reject the chunk as corrupt and **truncate the recording from
+that offset on**, so the failure mode is silent data loss rather than an error.
+
+Deltas carry an `offset` per pixel now (see §6), which adds ~3 B/pixel there.
+Keyframes deliberately do not: their pixels were painted at arbitrary points in
+the past, so a keyframe offers a bound rather than a time, and the field would
+cost ~6 B/pixel to say nothing — pushing the cap from 67% to ~80%.
 
 ---
 
@@ -203,6 +231,31 @@ full-Map scan in §4.
 
 ---
 
+## 6. What the newer features cost
+
+Three things now allocate per pixel alongside the canvas. All are flat typed
+arrays, so the sizes are exact by construction rather than measured:
+
+| what                                | shape                       | bytes/px | at the cap |
+| ----------------------------------- | --------------------------- | -------: | ---------: |
+| heat map (`Heatmap.counts`)         | `Uint32Array(area)`         |        4 |     6.0 MB |
+| one replay checkpoint               | `Uint8ClampedArray(3·area)` |        3 |     4.5 MB |
+| eight checkpoints (`ReplaySession`) | —                           |       24 |    36.0 MB |
+| stats ownership pass                | 2 × `BigUint64Array(area)`  |       16 |    24.0 MB |
+
+None of these hold a `PixelMeta` object, which is the whole reason they are
+cheap: the canvas costs ~190 B/px for the same coverage. The stats aggregation
+deliberately does **not** reuse `CanvasService` for exactly this reason — it
+would allocate 1.5M objects to track state it never reads back, ~290 MB against
+24 MB.
+
+The heat map and the replay checkpoints are only live while someone is looking
+at them; the stats arrays exist for the duration of one aggregation.
+
+`PixelData.offset` costs ~3 B/pixel in deltas — 10% on a tagged pixel. An
+absolute epoch-ms `uint64` would have been ~7 B (+23%) for the same information,
+since the top 40 bits are identical for every pixel in the file.
+
 ## Recommendations
 
 **Done:** the dirty flag and `compressionLevel: 6` (§3).
@@ -218,7 +271,8 @@ in exchange for refactoring the structure read on every single pixel placement.
 
 Revisit when one of these becomes true:
 
-- `MAX_CANVAS_AREA` is raised past ~2M;
+- `MAX_CANVAS_AREA` is raised past ~2M — note §4 now puts the tagged ceiling
+  at ~2.2M, so this is nearer than it was;
 - per-instance memory starts mattering (several canvases, tighter containers);
 - production shows `CLIENT_ACK_TIMEOUT` disconnects correlated with expansions.
 
@@ -233,6 +287,20 @@ start (~480 ms inside the lock in `start()`), and a 10%-painted expansion drops
 to ~60 ms. A fully-painted one does not improve.
 
 Loading (§1) needs no work at any plausible season size.
+
+**Considered and rejected — lowering `config.syncTime` from 15 s.** The case
+for it was that a delta covering 15 s made a slow molten render stutter: a
+window's pixels landing in one frame, then a freeze. That is no longer true.
+`PixelData.offset` (§6) lets the renderer place each pixel at its real time
+_within_ a delta, so the flush interval no longer sets the video's time
+resolution. What remained did not justify it:
+
+- crash loss is already bounded at one tick and fsynced per delta, so 15× the
+  fsyncs would save at most 15 s of placements players simply repaint;
+- the heat map counts flush windows by definition, so changing the interval
+  silently rescales what "hot" means between seasons;
+- §1 shows framing cost dominates at low pixels-per-delta — more, smaller
+  deltas make recovery slower, not faster.
 
 ## On "expansion used to take 10 minutes"
 
@@ -253,5 +321,5 @@ Two candidates for the 10-minute memory, neither verified:
 
 Also note the ~2 s figure is bounded by `MAX_CANVAS_AREA`. The routes as
 originally written allowed 4096×4096 (16.7M pixels), where the pre-seed alone
-extrapolates to ~5.3 s of blocking, the keyframe to ~350 MB (unreadable — 5×
-over the 64 MiB chunk limit), and the canvas to ~3 GB of RSS.
+extrapolates to ~5.3 s of blocking, the keyframe to ~500 MB at the tagged rate
+(unreadable — 8× over the 64 MiB chunk limit), and the canvas to ~3 GB of RSS.
