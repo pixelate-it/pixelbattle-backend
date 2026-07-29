@@ -3,17 +3,20 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import {
     AlreadyInTagError,
     TagAlreadyOwnedError,
+    TagDisbandCooldownError,
     TagNameTakenError,
 } from "@core/errors/api";
+import { config } from "@core/config";
+import { UserRole } from "@modules/users/entity";
 import { TagJoinMode } from "../entity";
 import { DUPLICATE_KEY } from "../repository";
-import { COLOUR_SCHEMA, JOIN_MODE_SCHEMA, NAME_SCHEMA } from "../types";
+import { COLOR_SCHEMA, JOIN_MODE_SCHEMA, NAME_SCHEMA } from "../types";
 import { serializeTag } from "./serialize";
 
 interface Body {
     name: string;
     joinMode?: TagJoinMode;
-    colour?: string | null;
+    color?: string | null;
 }
 
 export const post: RouteOptions<
@@ -32,7 +35,7 @@ export const post: RouteOptions<
             properties: {
                 name: NAME_SCHEMA,
                 joinMode: JOIN_MODE_SCHEMA,
-                colour: COLOUR_SCHEMA,
+                color: COLOR_SCHEMA,
             },
         },
     },
@@ -53,7 +56,7 @@ export const post: RouteOptions<
         const {
             name,
             joinMode = TagJoinMode.Public,
-            colour = null,
+            color = null,
         } = request.body;
 
         // One tag per founder, so squatting names costs an account each.
@@ -65,13 +68,30 @@ export const post: RouteOptions<
         // Founding is joining; an explicit leave first keeps that unsurprising.
         if (user.tag !== null) throw new AlreadyInTagError();
 
+        /* Dissolving a tag frees its name at once, so without a cost attached
+         * one account can churn through names as fast as it can type. Staff are
+         * exempt: they clean these up, and the cooldown exists to slow abuse
+         * rather than to police the people handling it. */
+        if (user.role < UserRole.Moderator) {
+            const disbanded =
+                await request.server.repository.tags.lastDisbandedBy(user._id);
+
+            if (disbanded) {
+                const until =
+                    disbanded.getTime() + config.tags.disbandCooldownMs;
+
+                if (Date.now() < until)
+                    throw new TagDisbandCooldownError(until);
+            }
+        }
+
         let tag;
         try {
             tag = await request.server.repository.tags.create({
                 name,
                 creator: user._id,
                 joinMode,
-                colour,
+                color,
             });
         } catch (err) {
             /* Caught rather than pre-checked: a findByName beforehand races

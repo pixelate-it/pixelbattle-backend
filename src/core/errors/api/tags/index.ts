@@ -12,6 +12,26 @@ export class TagAlreadyOwnedError extends ApiError {
     public message = "You already own a tag";
 }
 
+/**
+ * Founding again too soon after dissolving one.
+ *
+ * Disbanding frees the name immediately - that is the point of the partial
+ * unique index - so without a cost attached, one account can cycle through
+ * names indefinitely: take the one somebody wants, dissolve, take the next.
+ * The one-tag-per-founder rule alone does not slow that down at all, since it
+ * only bounds how many are held at once.
+ */
+export class TagDisbandCooldownError extends ApiError {
+    public statusCode = 429;
+    public message =
+        "You disbanded a tag recently - wait before founding another";
+
+    constructor(until: number) {
+        super();
+        this.data = { until };
+    }
+}
+
 /** Acting on a tag you do not administer. */
 export class NotTagOwnerError extends ApiError {
     public statusCode = 403;

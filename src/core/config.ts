@@ -88,6 +88,22 @@ export const config = {
             ? parseInt(import.meta.env.STATS_HEATMAP_TTL_MS)
             : 2_000,
     },
+    tags: {
+        /* How long after dissolving a tag its owner must wait before founding
+         * another.
+         *
+         * Deliberately long. Disbanding frees the name at once, so without a
+         * cost one account can cycle names indefinitely - claim the one someone
+         * else wants, dissolve, claim the next. One-tag-per-founder only bounds
+         * how many are held at a time, not how fast they turn over.
+         *
+         * Renaming a tag does not incur this, so the honest reasons to dissolve
+         * one (a typo, a rebrand) have a route that costs nothing.
+         */
+        disbandCooldownMs: import.meta.env.TAG_DISBAND_COOLDOWN_MS
+            ? parseInt(import.meta.env.TAG_DISBAND_COOLDOWN_MS)
+            : 7 * 24 * 60 * 60 * 1000,
+    },
     moderation: {
         rollback: {
             // Longest window a single rollback may cover. A rollback replays

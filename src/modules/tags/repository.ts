@@ -54,9 +54,21 @@ export class TagRepository extends BaseRepository<MongoTag> {
     }
 
     static async init(collection: Collection<MongoTag>) {
+        /* The field was spelled "colour" until the codebase settled on the
+         * American spelling. Renamed rather than read either way, so nothing
+         * downstream has to know there were ever two. */
+        await collection.updateMany(
+            { colour: { $exists: true } } as object,
+            {
+                $rename: { colour: "color" },
+            } as object,
+        );
+
         await collection.createIndexes([
             { key: { owner: 1 } },
             { key: { memberCount: -1 } },
+            // "when did this owner last dissolve one?" - see lastDisbandedBy.
+            { key: { owner: 1, disbandedAt: -1 } },
         ]);
 
         /* Unique among *live* tags only, so disbanding a tag frees its name
@@ -124,7 +136,7 @@ export class TagRepository extends BaseRepository<MongoTag> {
                     // Whoever founded it administers it until they transfer.
                     owner: tag.creator,
                     joinMode: TagJoinMode.Public,
-                    colour: null,
+                    color: null,
                     memberCount: 0,
                     createdAt: new Date(Snowflake.decode(tag._id).timestamp),
                     disbandedAt: null,
@@ -155,11 +167,28 @@ export class TagRepository extends BaseRepository<MongoTag> {
         return this.collection.findOne({ owner, disbandedAt: null });
     }
 
+    /**
+     * When this user last dissolved a tag they owned, if ever.
+     *
+     * Keyed on `owner` rather than `creator`: dissolving something handed to
+     * you is the same act, and charging the original founder for it would let
+     * anyone saddle a stranger with the cooldown by transferring a tag to them.
+     */
+    async lastDisbandedBy(owner: bigint): Promise<Date | null> {
+        const [tag] = await this.collection
+            .find({ owner, disbandedAt: { $ne: null } } as object)
+            .sort({ disbandedAt: -1 })
+            .limit(1)
+            .toArray();
+
+        return tag?.disbandedAt ?? null;
+    }
+
     async create(data: {
         name: string;
         creator: bigint;
         joinMode: TagJoinMode;
-        colour: string | null;
+        color: string | null;
     }) {
         return this.insertOne({
             _id: snowflake.generate(),
@@ -167,7 +196,7 @@ export class TagRepository extends BaseRepository<MongoTag> {
             creator: data.creator,
             owner: data.creator,
             joinMode: data.joinMode,
-            colour: data.colour,
+            color: data.color,
             // The founder is its first member, joined in the same flow.
             memberCount: 1,
             createdAt: new Date(),
