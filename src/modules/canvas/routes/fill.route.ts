@@ -73,6 +73,9 @@ export const fill: RouteOptions<
             endY,
             color,
             request.user!._id,
+            /* Never tagged, whatever tag the moderator belongs to. A fill is a
+             * moderation action - attributing a few thousand pixels to their
+             * team in one request would hand it the tag war. */
             null,
         );
 

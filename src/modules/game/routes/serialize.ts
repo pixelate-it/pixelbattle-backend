@@ -24,6 +24,9 @@ export function serializeGame(game: MongoGame) {
         endsAt: game.endsAt,
         startedAt: game.startedAt,
         endedAt: game.endedAt,
+        // Defensive read: a document written before the field existed, and not
+        // yet backfilled, is an enabled season.
+        tagsEnabled: game.tagsEnabled !== false,
         canvas: {
             width: game.width,
             height: game.height,

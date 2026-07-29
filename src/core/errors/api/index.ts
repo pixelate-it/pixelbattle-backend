@@ -5,6 +5,7 @@ export * from "./entities";
 export * from "./game";
 export * from "./not-found";
 export * from "./rate-limit";
+export * from "./tags";
 export * from "./user";
 export * from "./validation";
 export * from "./base.error";

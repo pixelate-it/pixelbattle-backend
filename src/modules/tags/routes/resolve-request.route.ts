@@ -1,0 +1,71 @@
+import type { RouteOptions } from "fastify";
+import type { IncomingMessage, Server, ServerResponse } from "http";
+import { requireOwnedTag, SNOWFLAKE_PARAM } from "../types";
+import { acceptRequest, rejectRequest } from "../service";
+
+interface Params {
+    id: string;
+    requestId: string;
+}
+
+type Options = RouteOptions<
+    Server,
+    IncomingMessage,
+    ServerResponse,
+    { Params: Params }
+>;
+
+const schema: Options["schema"] = {
+    params: {
+        type: "object",
+        required: ["id", "requestId"],
+        properties: { id: SNOWFLAKE_PARAM, requestId: SNOWFLAKE_PARAM },
+    },
+};
+
+const config: Options["config"] = {
+    rateLimit: {
+        max: 20,
+        timeWindow: "10s",
+    },
+};
+
+export const acceptTagRequest: Options = {
+    method: "POST",
+    url: "/:id/requests/:requestId/accept",
+    schema,
+    config,
+    async handler(request, response) {
+        const tag = await requireOwnedTag(request, request.params.id);
+
+        const joined = await acceptRequest(
+            request.server,
+            tag,
+            BigInt(request.params.requestId),
+            request.user!._id,
+        );
+
+        /* `joined: false` means the applicant had already joined somewhere
+         * else - the request is resolved either way, but the owner should see
+         * that no one arrived. */
+        return response.code(200).send({ joined });
+    },
+};
+
+export const rejectTagRequest: Options = {
+    method: "POST",
+    url: "/:id/requests/:requestId/reject",
+    schema,
+    config,
+    async handler(request, response) {
+        await requireOwnedTag(request, request.params.id);
+
+        await rejectRequest(
+            request.server,
+            BigInt(request.params.requestId),
+            request.user!._id,
+        );
+
+        return response.code(204).send();
+    },
+};

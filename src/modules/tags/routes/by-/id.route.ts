@@ -1,6 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
+import { serializeTag } from "../serialize";
 
 export const getById: RouteOptions<
     Server,
@@ -38,6 +39,6 @@ export const getById: RouteOptions<
             throw new EntityNotFoundError("tag");
         }
 
-        return response.code(200).send(tag);
+        return response.code(200).send(serializeTag(tag));
     },
 };

@@ -138,7 +138,18 @@ export const pixel: WebSocketOperation = {
 
         const cooldownUntil = cooldown.get(user._id);
 
-        const tag = user.role >= UserRole.Academy ? null : user.tag;
+        /* A season with the tag war off attributes nothing, so no tag can gain
+         * ground on the canvas. Defensive `!== false`: a game document written
+         * before the field existed is an enabled season. */
+        const tagsEnabled = request.server.game.tagsEnabled !== false;
+
+        /* Staff carry their tag like anyone else. They already bypass the
+         * cooldown, which is the advantage that actually matters; excluding
+         * them from attribution as well mostly meant nobody who runs the game
+         * could take part in - or test - the tag war. Moderation *fills* stay
+         * unattributed, since those place thousands of pixels at once (see
+         * routes/fill.route.ts). */
+        const tag = tagsEnabled ? user.tag : null;
 
         request.server.canvas.setPixel({
             id,
@@ -146,6 +157,13 @@ export const pixel: WebSocketOperation = {
             tag,
             author: user._id,
         });
+
+        /* Live season totals. Counted here because an overwritten pixel leaves
+         * no trace on the canvas, so "placed" has no other live source. The
+         * heat map is deliberately *not* counted here - it follows flushes, so
+         * that it matches a replay of the recording (see LiveStats). Optional
+         * chaining: the operation must keep working without the stats plugin. */
+        request.server.stats?.live.record(user._id);
 
         const { x, y } = request.server.canvas.startPointXY(id);
 

@@ -1,0 +1,72 @@
+import { ApiError } from "../base.error";
+
+/** Someone else already holds this name, ignoring case. */
+export class TagNameTakenError extends ApiError {
+    public statusCode = 409;
+    public message = "That tag name is already taken";
+}
+
+/** One tag per founder, so name-squatting costs an account each. */
+export class TagAlreadyOwnedError extends ApiError {
+    public statusCode = 409;
+    public message = "You already own a tag";
+}
+
+/** Acting on a tag you do not administer. */
+export class NotTagOwnerError extends ApiError {
+    public statusCode = 403;
+    public message = "Only the tag owner can do that";
+}
+
+/** Joining or founding while already a member somewhere. */
+export class AlreadyInTagError extends ApiError {
+    public statusCode = 409;
+    public message = "Leave your current tag first";
+}
+
+/** Leaving or being kicked out of a tag you are not in. */
+export class NotTagMemberError extends ApiError {
+    public statusCode = 409;
+    public message = "That user is not in this tag";
+}
+
+/**
+ * The owner tried to walk away.
+ *
+ * Allowing it would leave a tag nobody can administer - no way to accept
+ * requests, rename, or disband it - so the exit is explicitly through transfer
+ * or disband.
+ */
+export class TagOwnerCannotLeaveError extends ApiError {
+    public statusCode = 409;
+    public message = "Transfer the tag or disband it before leaving";
+}
+
+/** A second application while one is still outstanding. */
+export class TagRequestPendingError extends ApiError {
+    public statusCode = 409;
+    public message = "You already have a pending request for this tag";
+}
+
+/** Applying to a tag anyone can simply join, or vice versa. */
+export class TagJoinModeError extends ApiError {
+    public statusCode = 409;
+    public message: string;
+
+    constructor(message: string) {
+        super();
+        this.message = message;
+    }
+}
+
+/** The request was accepted or rejected by someone else first. */
+export class TagRequestResolvedError extends ApiError {
+    public statusCode = 409;
+    public message = "That request has already been handled";
+}
+
+/** Handing a tag to someone who is not in it. */
+export class TagTransferTargetError extends ApiError {
+    public statusCode = 409;
+    public message = "You can only transfer a tag to one of its members";
+}

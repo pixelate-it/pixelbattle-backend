@@ -14,6 +14,7 @@ interface Body {
     height?: number;
     startsAt: number;
     endsAt?: number | null;
+    tagsEnabled?: boolean;
 }
 
 export const post: RouteOptions<
@@ -34,6 +35,7 @@ export const post: RouteOptions<
                 cooldown: { type: "integer", minimum: 100, maximum: 60000 },
                 width: { type: "integer", minimum: 8, maximum: 4096 },
                 height: { type: "integer", minimum: 8, maximum: 4096 },
+                tagsEnabled: { type: "boolean" },
                 // Epoch ms, matching how every other timestamp crosses the API.
                 startsAt: {
                     type: "integer",

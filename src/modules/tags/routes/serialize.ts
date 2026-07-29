@@ -1,0 +1,65 @@
+import type { MongoUser } from "@modules/users/entity";
+import type { MongoTag, MongoTagRequest } from "../entity";
+
+export type OwnerRef = Pick<
+    MongoUser,
+    "_id" | "username" | "role" | "avatar"
+> | null;
+
+/**
+ * Shared response shape for a tag.
+ *
+ * Hand-picked rather than passing the document through, the way
+ * `serializeGame` is - `disbandedAt` is internal bookkeeping, and anything
+ * embedding a tag (the pixel-info lookup, for one) must not start leaking
+ * fields simply because the entity grew them.
+ *
+ * Dates and bigints are left as-is; the preSerialization hook rewrites `_id`
+ * to `id` and Dates to epoch ms.
+ */
+export function serializeTag(
+    tag: MongoTag,
+    extra: { pendingRequests?: number; ownerUser?: OwnerRef } = {},
+) {
+    return {
+        _id: tag._id,
+        name: tag.name,
+        creator: tag.creator,
+        owner: tag.owner,
+        /* Embedded so the tag view can show who runs it - avatar and all -
+         * without a second round-trip just to turn an id into a face. */
+        ownerUser: extra.ownerUser
+            ? {
+                  _id: extra.ownerUser._id,
+                  username: extra.ownerUser.username,
+                  role: extra.ownerUser.role,
+                  avatar: extra.ownerUser.avatar,
+              }
+            : undefined,
+        joinMode: tag.joinMode,
+        colour: tag.colour,
+        memberCount: tag.memberCount,
+        createdAt: tag.createdAt,
+        ...(extra.pendingRequests !== undefined
+            ? { pendingRequests: extra.pendingRequests }
+            : {}),
+    };
+}
+
+/** The compact form embedded in other payloads. */
+export function serializeTagRef(tag: MongoTag) {
+    return { _id: tag._id, name: tag.name, colour: tag.colour };
+}
+
+export function serializeTagRequest(
+    request: MongoTagRequest,
+    user?: { _id: bigint; username: string } | null,
+) {
+    return {
+        _id: request._id,
+        tag: request.tag,
+        status: request.status,
+        createdAt: request.createdAt,
+        user: user ? { _id: user._id, username: user.username } : null,
+    };
+}

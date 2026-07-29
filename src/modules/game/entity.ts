@@ -37,6 +37,36 @@ export interface MongoGame {
     startedAt: Date | null;
     endedAt: Date | null;
 
+    /**
+     * Whether pixels placed this season carry their author's tag.
+     *
+     * Turning it off runs the season without a "tag war": placement still
+     * works, but nothing is attributed, so no tag can gain ground. Tags
+     * themselves stay creatable and joinable - they outlive any one season.
+     *
+     * Read as `tagsEnabled !== false` everywhere, so a document written before
+     * this field existed behaves as enabled even ahead of the backfill.
+     */
+    tagsEnabled: boolean;
+
+    /**
+     * When this season's stats finished aggregating, or null while they have
+     * not. Server-internal: no route lets an admin set it.
+     */
+    statsComputedAt: Date | null;
+
+    /**
+     * When the current aggregation attempt claimed this game.
+     *
+     * A crash mid-run leaves this stamped and `statsComputedAt` null; the job
+     * reclaims anything older than `config.stats.staleClaimMs` rather than
+     * leaving the season stuck forever.
+     */
+    statsStartedAt: Date | null;
+
+    /** Why aggregation was abandoned, when it can never succeed. */
+    statsError: string | null;
+
     /** Basename of the .mltn recording this game owns. */
     recording: string | null;
 

@@ -1,19 +1,180 @@
 import { BaseRepository } from "@core/database";
-import type { Collection } from "mongodb";
-import type { MongoTag } from "./entity";
+import type { Collection, IndexDescription } from "mongodb";
+import { Snowflake } from "@shared";
+import { snowflake } from "@utils";
+import { TagJoinMode, type MongoTag } from "./entity";
+
+const NAME_INDEX = "name_1";
+
+/** Mongo's duplicate-key error, raised by the unique index on `name`. */
+export const DUPLICATE_KEY = 11000;
+
+/**
+ * Case-insensitive comparison, so "Void" cannot be founded alongside "void".
+ *
+ * **A collated index is only used by a query that declares the same
+ * collation.** Without it a lookup silently matches nothing rather than
+ * falling back to a case-sensitive one, so every name query passes this.
+ */
+export const NAME_COLLATION = { locale: "en", strength: 2 } as const;
 
 export class TagRepository extends BaseRepository<MongoTag> {
     protected constructor(collection: Collection<MongoTag>) {
-        super(collection, ["_id", "name"]);
+        /* Deliberately no "name" secondary cache key. It used to be one, but
+         * names are matched case-insensitively now: "Bob" and "bob" are the
+         * same document yet would occupy two cache pointers, and a rename would
+         * evict only the exact-cased one - leaving the other resolving to a
+         * stale document for the rest of its TTL. Same reasoning as
+         * BanRepository's note about `player`. findByName queries directly. */
+        super(collection, ["_id"]);
     }
 
     static async init(collection: Collection<MongoTag>) {
-        await collection.createIndex({ name: 1 }, { unique: true });
+        await collection.createIndexes([
+            { key: { owner: 1 } },
+            { key: { memberCount: -1 } },
+        ]);
 
-        return new TagRepository(collection);
+        /* Unique among *live* tags only, so disbanding a tag frees its name
+         * without renaming the document - historical pixels keep resolving to
+         * the name they were painted under. Verified against MongoDB 7 that
+         * unique + collation + partialFilterExpression coexist. */
+        const name: IndexDescription = {
+            key: { name: 1 },
+            name: NAME_INDEX,
+            unique: true,
+            collation: NAME_COLLATION,
+            partialFilterExpression: { disbandedAt: null },
+        };
+
+        /* Same drop-and-recreate dance as UserRepository.init: a collation or
+         * partial-filter change is not an amendment Mongo accepts in place, and
+         * an existing database may already hold names differing only by case,
+         * which makes the unique build fail. Keep booting either way. */
+        try {
+            await collection.createIndexes([name]);
+        } catch (err) {
+            const code = (err as { code?: number }).code;
+
+            // 85/86 are IndexOptionsConflict/IndexKeySpecsConflict.
+            if (code !== 85 && code !== 86) throw err;
+
+            await collection.dropIndex(NAME_INDEX);
+
+            try {
+                await collection.createIndexes([name]);
+            } catch (retryErr) {
+                console.error(
+                    "tags.name left case-sensitive - resolve the duplicates " +
+                        "below and restart to tighten it",
+                    retryErr,
+                );
+
+                await collection.createIndexes([
+                    { key: { name: 1 }, name: NAME_INDEX, unique: true },
+                ]);
+            }
+        }
+
+        const repository = new TagRepository(collection);
+        await repository.migrate();
+
+        return repository;
     }
 
+    /**
+     * Brings documents predating team membership up to the current shape.
+     *
+     * The old entity was `{ _id, name, creator }` and the module was never
+     * mounted, so this is almost certainly a no-op - but a missing `owner`
+     * would make the type lie about every document it returns.
+     */
+    private async migrate() {
+        const legacy = await this.collection
+            .find({ owner: { $exists: false } } as object)
+            .toArray();
+
+        for (const tag of legacy) {
+            await this.collection.updateOne({ _id: tag._id }, {
+                $set: {
+                    // Whoever founded it administers it until they transfer.
+                    owner: tag.creator,
+                    joinMode: TagJoinMode.Public,
+                    colour: null,
+                    memberCount: 0,
+                    createdAt: new Date(Snowflake.decode(tag._id).timestamp),
+                    disbandedAt: null,
+                },
+            } as object);
+        }
+
+        return legacy.length;
+    }
+
+    /** A live tag by name, matched without regard to case. */
     async findByName(name: string) {
-        return this.findByField("name", name);
+        return this.collection.findOne(
+            { name, disbandedAt: null },
+            { collation: NAME_COLLATION },
+        );
+    }
+
+    /** A tag by id, or null if it never existed or has been disbanded. */
+    async findLive(_id: bigint) {
+        const tag = await this.findById(_id);
+
+        return tag && tag.disbandedAt === null ? tag : null;
+    }
+
+    /** The live tag this user administers, if any. */
+    async findOwnedBy(owner: bigint) {
+        return this.collection.findOne({ owner, disbandedAt: null });
+    }
+
+    async create(data: {
+        name: string;
+        creator: bigint;
+        joinMode: TagJoinMode;
+        colour: string | null;
+    }) {
+        return this.insertOne({
+            _id: snowflake.generate(),
+            name: data.name,
+            creator: data.creator,
+            owner: data.creator,
+            joinMode: data.joinMode,
+            colour: data.colour,
+            // The founder is its first member, joined in the same flow.
+            memberCount: 1,
+            createdAt: new Date(),
+            disbandedAt: null,
+        });
+    }
+
+    /** Live tags, biggest first. */
+    async list(limit = 25, skip = 0) {
+        return this.collection
+            .find({ disbandedAt: null })
+            .sort({ memberCount: -1, createdAt: 1 })
+            .skip(skip)
+            .limit(limit)
+            .toArray();
+    }
+
+    /**
+     * Adjusts the cached member count.
+     *
+     * Always called *after* the membership write it accounts for: a crash in
+     * between then leaves the count too high, which is cosmetic and self-heals
+     * on the next detail read. The other order can leave a member in a tag
+     * whose count says zero, which reads as corruption.
+     */
+    async bumpMembers(_id: bigint, by: number) {
+        return this.updateOne({ _id }, { $inc: { memberCount: by } } as object);
+    }
+
+    /** Overwrites the cached count with a freshly measured one. */
+    async syncMembers(_id: bigint, memberCount: number) {
+        return this.updateOne({ _id }, { $set: { memberCount } } as object);
     }
 }

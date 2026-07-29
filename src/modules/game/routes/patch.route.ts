@@ -12,6 +12,7 @@ import { serializeGame } from "./serialize";
 interface Body {
     name?: string;
     cooldown?: number;
+    tagsEnabled?: boolean;
     startsAt?: number;
     endsAt?: number | null;
 }
@@ -49,6 +50,7 @@ export const patch: RouteOptions<
             properties: {
                 name: { type: "string", minLength: 1, maxLength: 32 },
                 cooldown: { type: "integer", minimum: 100, maximum: 60000 },
+                tagsEnabled: { type: "boolean" },
                 startsAt: {
                     type: "integer",
                     minimum: 0,
