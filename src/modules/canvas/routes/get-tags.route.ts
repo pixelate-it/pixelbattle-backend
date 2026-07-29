@@ -46,15 +46,16 @@ async function build(app: FastifyInstance): Promise<Leaderboard> {
         used++;
     }
 
-    const top = [...counts.entries()]
-        .sort(([, a], [, b]) => b - a)
-        .slice(0, TOP);
-
-    /* Disbanded tags are deliberately still resolved - their pixels are still
-     * on the canvas, and a standing that renders them nameless would be a
-     * worse lie than showing the name they were painted under. */
+    /* Resolved before the top-N cut, not after. Two reasons: an id with no
+     * document must not occupy a row that a real tag has earned, and it must
+     * not be *shown* - the frontend renders a nameless standing as "no tag",
+     * so several orphaned ids came out as a column of identical rows.
+     *
+     * Disbanded tags are a different case and are deliberately still resolved:
+     * the document survives a disband precisely so their pixels keep the name
+     * they were painted under. */
     const documents = await app.repository.tags.collection
-        .find({ _id: { $in: top.map(([id]) => id) } })
+        .find({ _id: { $in: [...counts.keys()] } })
         .project<{ _id: bigint; name: string; colour: string | null }>({
             _id: 1,
             name: 1,
@@ -64,12 +65,31 @@ async function build(app: FastifyInstance): Promise<Leaderboard> {
 
     const byId = new Map(documents.map((tag) => [tag._id, tag]));
 
+    const named: [bigint, number][] = [];
+
+    for (const [id, count] of counts) {
+        const tag = byId.get(id);
+
+        if (tag) {
+            named.push([id, count]);
+            continue;
+        }
+
+        /* Metadata pointing at a tag that no longer exists - a hard delete, or
+         * a fixture. It is not a team, so its pixels belong with the untagged
+         * ones rather than in a standing nobody can click through to. */
+        used -= count;
+        unused += count;
+    }
+
+    const top = named.sort(([, a], [, b]) => b - a).slice(0, TOP);
+
     return {
         pixels: { all: used + unused, used, unused },
         tags: top.map(([id, count]) => ({
             id: id.toString(),
-            name: byId.get(id)?.name ?? null,
-            colour: byId.get(id)?.colour ?? null,
+            name: byId.get(id)!.name,
+            colour: byId.get(id)!.colour,
             count,
         })),
     };
