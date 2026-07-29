@@ -7,6 +7,7 @@ import {
     InvalidDateError,
     NotAllowedError,
     RollbackAcrossExpansionError,
+    RollbackBanDurationError,
     RollbackTooLargeError,
     RollbackUnavailableError,
 } from "@core/errors/api";
@@ -34,7 +35,7 @@ export const rollback: RouteOptions<
             ban?: boolean;
             reason?: string | null;
             until?: number | null;
-            dryRun?: boolean;
+            apply: boolean;
         };
     }
 > = {
@@ -43,7 +44,12 @@ export const rollback: RouteOptions<
     schema: {
         body: {
             type: "object",
-            required: ["id", "hours"],
+            /* `apply` is required rather than defaulted, so there is no way to
+             * spell "just show me the count" that a typo can turn into a real
+             * rollback. Fastify's AJV *strips* unknown properties rather than
+             * rejecting them, so an optional `dryRun` misspelt as `dryrun`
+             * would have silently been a live revert. */
+            required: ["id", "hours", "apply"],
             additionalProperties: false,
             properties: {
                 id: {
@@ -57,6 +63,11 @@ export const rollback: RouteOptions<
                     exclusiveMinimum: 0,
                     maximum: config.moderation.rollback.maxHours,
                 },
+                /* Optional, and finite when taken - `until` is required
+                 * alongside it. A permanent ban is a decision on its own,
+                 * made on the ban form where nothing else is happening at the
+                 * same time; bundling it behind a checkbox on a destructive
+                 * action is how one gets issued by accident. */
                 ban: { type: "boolean" },
                 reason: {
                     type: "string",
@@ -65,10 +76,11 @@ export const rollback: RouteOptions<
                     nullable: true,
                 },
                 until: { type: "integer", nullable: true },
-                /* Answers "what would this touch?" without touching it. The
-                 * count is the only way a moderator can tell a targeted revert
-                 * from one that would erase half the canvas. */
-                dryRun: { type: "boolean" },
+                /* False answers "what would this touch?" without touching it.
+                 * The count is the only way a moderator can tell a targeted
+                 * revert from one that would erase half the canvas, so the UI
+                 * asks first and only then offers the real thing. */
+                apply: { type: "boolean" },
             },
         },
     },
@@ -85,7 +97,7 @@ export const rollback: RouteOptions<
             ban = false,
             reason = null,
             until = null,
-            dryRun = false,
+            apply,
         } = request.body;
 
         const app = request.server;
@@ -100,6 +112,8 @@ export const rollback: RouteOptions<
         if (id === request.user!._id.toString()) throw new NotAllowedError(id);
         if (until !== null && until < Date.now())
             throw new InvalidDateError(until);
+        // No permanent bans from here - see the note on the `ban` property.
+        if (ban && until === null) throw new RollbackBanDurationError();
 
         const player = await app.repository.users.findById(BigInt(id));
 
@@ -132,9 +146,9 @@ export const rollback: RouteOptions<
         if (plan.expandedAfterCutoff)
             throw new RollbackAcrossExpansionError(since);
 
-        if (dryRun) {
+        if (!apply) {
             return response.code(200).send({
-                dryRun: true,
+                applied: false,
                 since,
                 pixels: plan.restore.length,
                 user: player._id,
@@ -208,6 +222,7 @@ export const rollback: RouteOptions<
             .catch(() => {});
 
         return response.code(200).send({
+            applied: true,
             since,
             pixels: plan.restore.length,
             user: player._id,

@@ -31,6 +31,11 @@ export class RollbackTooLargeError extends ApiError {
     }
 }
 
+export class RollbackBanDurationError extends ApiError {
+    public statusCode = 400;
+    public message = "A ban issued with a rollback must have an end date";
+}
+
 export class FillTooLargeError extends ApiError {
     public statusCode = 400;
     public message = "Fill region exceeds maximum allowed area";
