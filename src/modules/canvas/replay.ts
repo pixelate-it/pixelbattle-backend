@@ -1,0 +1,286 @@
+import sharp from "sharp";
+import {
+    pixelPlacedAt,
+    readRecording,
+    recordingPath,
+    toRecordingEvents,
+} from "./reader";
+import { translate } from "@utils";
+
+/**
+ * How many colour snapshots to keep while scrubbing one recording.
+ *
+ * These are what make seeking *backwards* cheap. Without them every backward
+ * step restarts the replay from byte 0, because the format has no periodic
+ * keyframes - a byte offset on its own reconstructs nothing.
+ *
+ * Cost is 3 bytes per pixel each, so 8 snapshots of a canvas at the
+ * MAX_CANVAS_AREA cap is ~36 MB. Small next to the ~212 MB the live canvas
+ * already holds (BENCHMARKS.md section 2).
+ */
+const MAX_CHECKPOINTS = 8;
+
+/** Minimum recording-time gap between snapshots, so they span the season. */
+const CHECKPOINT_SPACING_MS = 60_000;
+
+/** Rendered frames held per recording. Scrubbing revisits frames constantly. */
+const MAX_FRAMES = 24;
+
+const PNG_COMPRESSION = 6;
+
+interface Checkpoint {
+    at: number;
+    offset: number;
+    width: number;
+    height: number;
+    colors: Uint8ClampedArray;
+}
+
+/**
+ * A cursor over one recording, able to render the canvas as it looked at any
+ * moment in it.
+ *
+ * Only colours are tracked - author and tag are what `RecordingService`
+ * rebuilds for the *live* canvas, and an image needs neither. That keeps a
+ * snapshot to a flat byte array instead of 1.5M objects.
+ *
+ * Seeking forward applies deltas from where the cursor already is. Seeking
+ * backward rewinds to the newest checkpoint at or before the target first, so
+ * the common case - dragging a scrubber - stays incremental in both
+ * directions.
+ */
+export class ReplaySession {
+    private colors = new Uint8ClampedArray(0);
+    private width = 0;
+    private height = 0;
+
+    /** Timestamp the cursor currently represents. */
+    private at = 0;
+
+    /** Byte offset just past the last chunk applied. */
+    private offset = 0;
+
+    private checkpoints: Checkpoint[] = [];
+    private frames = new Map<number, Buffer>();
+
+    /** Serialises seeks - two concurrent requests would corrupt the cursor. */
+    private tail: Promise<unknown> = Promise.resolve();
+
+    private constructor(private readonly filepath: string) {}
+
+    static open(filename: string) {
+        return new ReplaySession(recordingPath(filename));
+    }
+
+    /** Earliest and latest moment this recording can render. */
+    public get bounds() {
+        return { from: this.checkpoints[0]?.at ?? 0, to: this.at };
+    }
+
+    /**
+     * Renders the canvas as of `target`, as a PNG.
+     *
+     * Results are cached per timestamp, so a scrubber that returns to a moment
+     * it has already shown costs nothing.
+     */
+    public render(target: number): Promise<Buffer> {
+        const cached = this.frames.get(target);
+        if (cached) return Promise.resolve(cached);
+
+        const run = this.tail.then(
+            () => this.renderExclusive(target),
+            () => this.renderExclusive(target),
+        );
+
+        this.tail = run.catch(() => {});
+
+        return run;
+    }
+
+    private async renderExclusive(target: number): Promise<Buffer> {
+        // Another caller may have rendered it while this one queued.
+        const cached = this.frames.get(target);
+        if (cached) return cached;
+
+        await this.seek(target);
+
+        const png = await sharp(Buffer.from(this.colors), {
+            raw: {
+                width: this.width,
+                height: this.height,
+                channels: 3,
+            },
+        })
+            .png({
+                compressionLevel: PNG_COMPRESSION,
+                adaptiveFiltering: false,
+            })
+            .toBuffer();
+
+        this.frames.set(target, png);
+
+        // Oldest-inserted out first; Map preserves insertion order.
+        if (this.frames.size > MAX_FRAMES) {
+            this.frames.delete(this.frames.keys().next().value!);
+        }
+
+        return png;
+    }
+
+    private async seek(target: number) {
+        /* Backwards means the deltas already applied cannot be undone - the
+         * format records what a pixel became, never what it was. Rewind to a
+         * checkpoint at or before the target and go forward from there. */
+        if (target < this.at) this.restore(target);
+
+        const start = this.offset;
+        let sinceCheckpoint = this.checkpoints.at(-1)?.at ?? -Infinity;
+
+        for await (const { event, offset, size } of this.events(start)) {
+            /* A keyframe stamped after the target belongs to the future of the
+             * moment being rendered - applying it would resize the canvas (or
+             * repaint it) to a state that did not exist yet. Stop, exactly as
+             * for a late delta. */
+            if (
+                (event.type === "resize" || event.type === "keyframe") &&
+                event.at !== null &&
+                event.at > target
+            ) {
+                break;
+            }
+
+            if (event.type === "resize") {
+                /* A sized keyframe rebuilds from blank and carries everything
+                 * that survives, so the old buffer is simply replaced. */
+                this.width = event.width;
+                this.height = event.height;
+                this.colors = new Uint8ClampedArray(
+                    this.width * this.height * 3,
+                ).fill(255);
+
+                this.apply(event.pixels);
+                this.offset = offset + size;
+                continue;
+            }
+
+            if (event.type === "keyframe") {
+                this.apply(event.pixels);
+                this.offset = offset + size;
+                continue;
+            }
+
+            if (event.type !== "delta") {
+                this.offset = offset + size;
+                continue;
+            }
+
+            /* A delta's timestamp is its flush, so the window it covers can
+             * straddle the target: some of its pixels belong to the moment
+             * being rendered and some do not. Apply only the ones placed at or
+             * before it, using each pixel's own offset. */
+            const partial = event.at !== null && event.at > target;
+
+            this.apply(
+                partial
+                    ? event.changes.filter(
+                          (pixel) =>
+                              (pixelPlacedAt(event.at, pixel) ?? 0) <= target,
+                      )
+                    : event.changes,
+            );
+
+            /* A partially applied delta must not move the cursor past itself -
+             * the rest of its pixels are still in the future and have to be
+             * reachable when the target moves on. */
+            if (partial) {
+                this.at = target;
+                break;
+            }
+
+            this.offset = offset + size;
+
+            if (event.at !== null) {
+                this.at = event.at;
+
+                if (event.at - sinceCheckpoint >= CHECKPOINT_SPACING_MS) {
+                    this.checkpoint();
+                    sinceCheckpoint = event.at;
+                }
+            }
+        }
+    }
+
+    /** Restores the newest checkpoint at or before `target`. */
+    private restore(target: number) {
+        let chosen: Checkpoint | undefined;
+
+        for (const checkpoint of this.checkpoints) {
+            if (checkpoint.at > target) break;
+            chosen = checkpoint;
+        }
+
+        if (!chosen) {
+            // Nothing early enough - start over from the top of the file.
+            this.colors = new Uint8ClampedArray(0);
+            this.width = 0;
+            this.height = 0;
+            this.at = 0;
+            this.offset = 0;
+            return;
+        }
+
+        this.width = chosen.width;
+        this.height = chosen.height;
+        this.colors = new Uint8ClampedArray(chosen.colors);
+        this.at = chosen.at;
+        this.offset = chosen.offset;
+    }
+
+    private checkpoint() {
+        this.checkpoints.push({
+            at: this.at,
+            offset: this.offset,
+            width: this.width,
+            height: this.height,
+            colors: new Uint8ClampedArray(this.colors),
+        });
+
+        /* Drop every other one rather than the oldest: the point is to stay
+         * spread across the season, and evicting from one end would leave the
+         * ladder bunched at the other. */
+        if (this.checkpoints.length > MAX_CHECKPOINTS) {
+            this.checkpoints = this.checkpoints.filter(
+                (_, index) =>
+                    index % 2 === 0 || index === this.checkpoints.length - 1,
+            );
+        }
+    }
+
+    private apply(pixels: { id?: number | null; color?: number | null }[]) {
+        for (const pixel of pixels) {
+            if (pixel.id == null || pixel.color == null) continue;
+
+            const index = pixel.id * 3;
+            if (index < 0 || index + 2 >= this.colors.length) continue;
+
+            const [r, g, b] = translate.number(pixel.color);
+
+            this.colors[index] = r;
+            this.colors[index + 1] = g;
+            this.colors[index + 2] = b;
+        }
+    }
+
+    /* Pairs each event back up with the chunk it came from - the cursor needs
+     * the byte position to resume, which readRecordingEvents drops. */
+    private async *events(start: number) {
+        for await (const { chunk, offset, size } of readRecording(
+            this.filepath,
+            { start },
+        )) {
+            for (const event of toRecordingEvents(chunk)) {
+                yield { event, offset, size };
+            }
+        }
+    }
+}
