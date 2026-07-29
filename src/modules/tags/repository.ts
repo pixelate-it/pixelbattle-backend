@@ -1,4 +1,5 @@
 import { BaseRepository } from "@core/database";
+import { escapeRegExp } from "es-toolkit";
 import type { Collection, IndexDescription } from "mongodb";
 import { Snowflake } from "@shared";
 import { snowflake } from "@utils";
@@ -17,6 +18,29 @@ export const DUPLICATE_KEY = 11000;
  * falling back to a case-sensitive one, so every name query passes this.
  */
 export const NAME_COLLATION = { locale: "en", strength: 2 } as const;
+
+/* Biggest first, oldest breaking the tie - shared by the listing and the
+ * search so a tag does not jump around depending on how it was reached. */
+const LIST_ORDER = { memberCount: -1, createdAt: 1 } as const;
+
+/**
+ * Matches live tags whose name contains `query`, ignoring case.
+ *
+ * Substring rather than prefix: the point of searching is to reach a tag you
+ * half-remember, and at twelve characters a substring match is not meaningfully
+ * noisier than a prefix one.
+ *
+ * `escapeRegExp` even though `SEARCH_SCHEMA` already restricts the term to
+ * `[a-zA-Z0-9_-]`, none of which is a metacharacter. The escape is what keeps
+ * this safe if that schema is ever loosened - a regex built straight out of
+ * request input is exactly the thing that only looks fine until it isn't.
+ */
+export function nameSearchFilter(query: string) {
+    return {
+        name: { $regex: escapeRegExp(query), $options: "i" },
+        disbandedAt: null,
+    };
+}
 
 export class TagRepository extends BaseRepository<MongoTag> {
     protected constructor(collection: Collection<MongoTag>) {
@@ -155,7 +179,30 @@ export class TagRepository extends BaseRepository<MongoTag> {
     async list(limit = 25, skip = 0) {
         return this.collection
             .find({ disbandedAt: null })
-            .sort({ memberCount: -1, createdAt: 1 })
+            .sort(LIST_ORDER)
+            .skip(skip)
+            .limit(limit)
+            .toArray();
+    }
+
+    /**
+     * Live tags whose name contains `query`, biggest first.
+     *
+     * This is the only way to reach a tag that holds no canvas: the sidebar
+     * leaderboard is built from pixel counts, so a newly founded tag never
+     * appears in it.
+     *
+     * Deliberately **not** collated. `$regex` compares with simple binary
+     * semantics and cannot use the collated name index, so declaring
+     * NAME_COLLATION here would buy nothing while implying the index is being
+     * used - `$options: "i"` is what actually makes the match case-insensitive.
+     * The scan that costs is fine at this scale; if it ever stops being fine,
+     * the fix is a denormalised lowercased name, not a collation.
+     */
+    async search(query: string, limit = 25, skip = 0) {
+        return this.collection
+            .find(nameSearchFilter(query))
+            .sort(LIST_ORDER)
             .skip(skip)
             .limit(limit)
             .toArray();

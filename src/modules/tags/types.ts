@@ -23,6 +23,21 @@ export const NAME_SCHEMA = {
     pattern: "^[a-zA-Z0-9_-]+$",
 } as const;
 
+/**
+ * A tag-name search term.
+ *
+ * The same alphabet as `NAME_SCHEMA` rather than a free string: a term that
+ * cannot match any legal name is a query the database should never see, and
+ * restricting it here means the value reaching the regex has no metacharacters
+ * in it. `minLength: 1` because names are as short as one character.
+ */
+export const SEARCH_SCHEMA = {
+    type: "string",
+    minLength: 1,
+    maxLength: 12,
+    pattern: "^[a-zA-Z0-9_-]+$",
+} as const;
+
 export const COLOUR_SCHEMA = {
     oneOf: [{ type: "string", pattern: "^#[0-9a-fA-F]{6}$" }, { type: "null" }],
 } as const;
