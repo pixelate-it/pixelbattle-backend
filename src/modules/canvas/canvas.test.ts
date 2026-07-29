@@ -55,18 +55,25 @@ describe("anchorOffset", () => {
     });
 });
 
+/* Fixed so the remapped placedAt can be asserted exactly rather than against a
+ * live clock. */
+const PLACED_AT = 1_700_000_000_000;
+
 describe("CanvasService.resize", () => {
     /* One red pixel at (1, 1) of a 4x4 canvas, with author/tag metadata so the
      * remap of `pixels` is covered alongside the colour buffer. */
     const seeded = () => {
         const canvas = makeCanvas(4, 4);
 
-        canvas.setPixel({
-            id: canvas.startPoint({ x: 1, y: 1 }),
-            color: 0xff0000,
-            author: 7n,
-            tag: 9n,
-        });
+        canvas.setPixel(
+            {
+                id: canvas.startPoint({ x: 1, y: 1 }),
+                color: 0xff0000,
+                author: 7n,
+                tag: 9n,
+            },
+            PLACED_AT,
+        );
 
         return canvas;
     };
@@ -87,7 +94,12 @@ describe("CanvasService.resize", () => {
         const id = canvas.startPoint({ x, y });
 
         expect(canvas.getColor(id)).toBe(0xff0000);
-        expect(canvas.getPixel(id)).toEqual({ id, author: 7n, tag: 9n });
+        expect(canvas.getPixel(id)).toEqual({
+            id,
+            author: 7n,
+            tag: 9n,
+            placedAt: PLACED_AT,
+        });
     });
 
     test("leaves the new area blank and unowned", () => {
@@ -97,7 +109,12 @@ describe("CanvasService.resize", () => {
         const id = canvas.startPoint({ x: 7, y: 5 });
 
         expect(canvas.getColor(id)).toBe(0xffffff);
-        expect(canvas.getPixel(id)).toEqual({ id, author: null, tag: null });
+        expect(canvas.getPixel(id)).toEqual({
+            id,
+            author: null,
+            tag: null,
+            placedAt: null,
+        });
     });
 
     test("keeps every pre-existing pixel addressable after the remap", () => {
@@ -251,7 +268,12 @@ describe("CanvasService.reset", () => {
 
         expect(canvas.width).toBe(6);
         expect(canvas.getColor(5)).toBe(0xffffff);
-        expect(canvas.getPixel(5)).toEqual({ id: 5, author: null, tag: null });
+        expect(canvas.getPixel(5)).toEqual({
+            id: 5,
+            author: null,
+            tag: null,
+            placedAt: null,
+        });
 
         await canvas.sync();
         expect(wrote).toBe(false);

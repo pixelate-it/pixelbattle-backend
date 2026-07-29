@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+    afterEach,
+    beforeEach,
+    describe,
+    expect,
+    setSystemTime,
+    test,
+} from "bun:test";
 import { appendFile, mkdtemp, readFile, rm, stat } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -7,6 +14,7 @@ import { RecordingChunk } from "@proto";
 import { config } from "@core/config";
 import { CanvasService } from "./service";
 import { RecordingService, type RecordingMeta } from "./record";
+import { placementTime } from "./types";
 
 /* Same trick as canvas.test.ts: CanvasService.create() arms two intervals and
  * renders a PNG, none of which the recording format needs. */
@@ -207,5 +215,210 @@ describe("RecordingService.recover", () => {
 
         expect(last.delta).toBeTruthy();
         expect(last.delta!.changes![0]!.color).toBe(0x654321);
+    });
+});
+
+describe("RecordingService.writeDelta", () => {
+    test("collapses repeated paints of one pixel into a single change", async () => {
+        /* This is what a delta *is*: the state of every changed pixel at flush
+         * time, not a log of the placements that got it there. `changes` is a
+         * Set of ids, so five repaints inside one syncTime window leave one
+         * entry carrying only the final colour.
+         *
+         * Anything counting placements from a recording is therefore counting
+         * flush windows in which a pixel changed - see the heatmap. */
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+
+        for (const color of [0xff0000, 0x00ff00, 0x0000ff, 0xffff00]) {
+            canvas.setPixel({ id: 5, color, author: 7n, tag: null });
+        }
+        canvas.setPixel({ id: 6, color: 0x123456, author: 7n, tag: null });
+
+        await canvas.flush();
+
+        // A second window, touching pixel 5 once more.
+        canvas.setPixel({ id: 5, color: 0x000000, author: 7n, tag: null });
+        await canvas.flush();
+
+        const filename = recording.filename!;
+        await recording.close();
+
+        const deltas = (await chunks(dir, filename)).filter(
+            (chunk) => chunk.delta,
+        );
+
+        expect(deltas).toHaveLength(2);
+
+        // Five paints of pixel 5, but the first window records it once.
+        const first = deltas[0]!.delta!.changes!;
+        expect(first).toHaveLength(2);
+        expect(first.find((c) => c.id === 5)!.color).toBe(0xffff00);
+
+        const second = deltas[1]!.delta!.changes!;
+        expect(second).toHaveLength(1);
+        expect(second[0]!.color).toBe(0x000000);
+    });
+});
+
+describe("RecordingService per-pixel offsets", () => {
+    const PAINTED = new Date("2026-07-26T15:00:00.000Z");
+
+    afterEach(() => setSystemTime());
+
+    test("records each pixel's own placement time, not the flush", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+
+        // Two placements ten seconds apart, flushed together.
+        setSystemTime(PAINTED);
+        canvas.setPixel({ id: 1, color: 0xff0000, author: 7n, tag: null });
+
+        setSystemTime(new Date(PAINTED.getTime() + 10_000));
+        canvas.setPixel({ id: 2, color: 0x00ff00, author: 7n, tag: null });
+
+        setSystemTime(new Date(PAINTED.getTime() + 15_000));
+        await canvas.flush();
+
+        const filename = recording.filename!;
+        await recording.close();
+
+        const [delta] = (await chunks(dir, filename)).filter((c) => c.delta);
+        const changes = delta!.delta!.changes!;
+
+        // Offsets count back from the flush: 15s and 5s respectively.
+        expect(changes.find((c) => c.id === 1)!.offset).toBe(15_000);
+        expect(changes.find((c) => c.id === 2)!.offset).toBe(5_000);
+    });
+
+    test("recovers exact placement times through a replay", async () => {
+        const first = makeCanvas(4, 4);
+        const one = await attach(first);
+
+        setSystemTime(PAINTED);
+        first.setPixel({ id: 1, color: 0xff0000, author: 7n, tag: null });
+
+        setSystemTime(new Date(PAINTED.getTime() + 10_000));
+        first.setPixel({ id: 2, color: 0x00ff00, author: 7n, tag: null });
+
+        setSystemTime(new Date(PAINTED.getTime() + 15_000));
+        await first.flush();
+        await one.close();
+
+        setSystemTime();
+
+        const second = makeCanvas(1, 1);
+        await attach(second);
+
+        /* Both were in one flush, so before offsets these came back sharing
+         * the flush timestamp. */
+        expect(second.getPixel(1)!.placedAt).toBe(PAINTED.getTime());
+        expect(second.getPixel(2)!.placedAt).toBe(PAINTED.getTime() + 10_000);
+    });
+
+    test("omits the offset when it would say nothing", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+
+        setSystemTime(PAINTED);
+        // Placed and flushed at the same instant - the chunk timestamp says it.
+        canvas.setPixel({ id: 1, color: 0xff0000, author: 7n, tag: null });
+        await canvas.flush();
+
+        const filename = recording.filename!;
+        await recording.close();
+
+        const [delta] = (await chunks(dir, filename)).filter((c) => c.delta);
+
+        expect(delta!.delta!.changes![0]!.offset).toBeNull();
+    });
+});
+
+describe("RecordingService.recover placement times", () => {
+    /* Non-zero on purpose: setSystemTime(new Date(0)) does not actually engage
+     * Bun's fake clock. */
+    const PAINTED = new Date("2026-07-26T15:00:00.000Z");
+    const REPAINTED = new Date("2026-07-26T18:30:00.000Z");
+
+    afterEach(() => setSystemTime());
+
+    test("stamps a replayed pixel with its delta's timestamp", async () => {
+        setSystemTime(PAINTED);
+
+        const first = makeCanvas(4, 3);
+        const one = await attach(first);
+
+        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        await first.flush();
+        await one.close();
+
+        setSystemTime();
+
+        const second = makeCanvas(1, 1);
+        await attach(second);
+
+        expect(second.getPixel(5)!.placedAt).toBe(PAINTED.getTime());
+    });
+
+    test("bounds a pixel restored from a resize keyframe by the expansion", async () => {
+        setSystemTime(PAINTED);
+
+        const first = makeCanvas(4, 3);
+        const one = await attach(first);
+
+        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        await first.flush();
+
+        setSystemTime(REPAINTED);
+        first.resize(8, 6, "top-left");
+        await one.writeResize();
+        await one.close();
+
+        setSystemTime();
+
+        const second = makeCanvas(1, 1);
+        await attach(second);
+
+        // (1, 1) of the old 4x3 canvas, anchored top-left into 8x6.
+        const id = second.startPoint({ x: 1, y: 1 });
+
+        expect(second.width).toBe(8);
+        expect(second.getPixel(id)!.author).toBe(9n);
+
+        /* The keyframe cannot say when this was painted, only that it already
+         * existed when the expansion was written - carried as a negative. */
+        expect(second.getPixel(id)!.placedAt).toBe(-REPAINTED.getTime());
+        expect(placementTime(second.getPixel(id)!.placedAt)).toEqual({
+            at: REPAINTED.getTime(),
+            exact: false,
+        });
+    });
+
+    test("a delta after an expansion puts the time back", async () => {
+        setSystemTime(PAINTED);
+
+        const first = makeCanvas(4, 3);
+        const one = await attach(first);
+
+        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        await first.flush();
+
+        first.resize(8, 6, "top-left");
+        await one.writeResize();
+
+        const id = first.startPoint({ x: 1, y: 1 });
+
+        setSystemTime(REPAINTED);
+        first.setPixel({ id, color: 0x00ff00, author: 4n, tag: null });
+        await first.flush();
+        await one.close();
+
+        setSystemTime();
+
+        const second = makeCanvas(1, 1);
+        await attach(second);
+
+        expect(second.getPixel(id)!.author).toBe(4n);
+        expect(second.getPixel(id)!.placedAt).toBe(REPAINTED.getTime());
     });
 });

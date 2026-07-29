@@ -1,5 +1,4 @@
 import { copyFile, mkdir, open, opendir, stat, truncate } from "fs/promises";
-import { createReadStream } from "fs";
 import type { FileHandle } from "fs/promises";
 import { basename, join } from "path";
 import Long from "long";
@@ -7,20 +6,13 @@ import type { FastifyBaseLogger } from "fastify";
 import { RecordingChunk, type PixelData } from "@proto";
 import type { CanvasService } from "./service";
 import { config } from "@core/config";
+import { readRecording, type RecordingDefect } from "./reader";
 
 /* molten.ore. Bumped from 2 when the header gained the game parameters. */
 const FORMAT_VERSION = 3;
 
 const LEGACY_EXTENSION = ".pbr";
 const EXTENSION = ".mltn";
-
-/* Matches molten's own reader (internal/format/reader.go). A length outside
- * this range means the file is corrupt, not that the chunk is large. */
-const MAX_CHUNK_SIZE = 64 << 20;
-
-/* Recovery reads the whole delta log now that periodic keyframes are gone, so
- * it streams in blocks instead of issuing two syscalls per chunk. */
-const READ_BLOCK_SIZE = 1 << 20;
 
 // Only the "newest recording file" filename shape - epoch-ms timestamp plus
 // either the current or legacy extension. Anything else in the recordings
@@ -35,6 +27,55 @@ const fromLong = (value: Long | number | null | undefined): bigint | null => {
     if (value == null) return null;
     if (typeof value === "number") return BigInt(value);
     return value.toBigInt();
+};
+
+/**
+ * Resolves one pixel's `PixelMeta.placedAt` from its chunk and its offset.
+ *
+ * `base` is sign-encoded: positive is a delta's flush time, negative is a
+ * keyframe's bound, null is nothing known. Only the first can be refined -
+ * subtracting an offset from a bound would invent a precision that is not
+ * there, and a keyframe never writes one anyway.
+ */
+const placedAtFrom = (
+    base: number | null,
+    offset: number | null | undefined,
+): number | null => {
+    if (base === null || base <= 0) return base;
+    if (!offset) return base;
+
+    const placed = base - offset;
+
+    // A corrupt or absurd offset must not push a placement before the epoch.
+    return placed > 0 ? placed : base;
+};
+
+/**
+ * Milliseconds back from `timestamp` that a pixel was actually placed, for
+ * `PixelData.offset`.
+ *
+ * Undefined - which encodes as nothing at all - whenever there is no better
+ * answer than the chunk's own timestamp: an unknown time, a bound rather than
+ * an exact one (negative, see `PixelMeta.placedAt`), or a clock that moved
+ * backwards between the placement and the flush.
+ *
+ * Also undefined for zero, since an offset of zero *is* the chunk timestamp
+ * and spending a byte to say so is waste.
+ */
+const offsetFrom = (
+    timestamp: number,
+    placedAt: number | null,
+): number | undefined => {
+    if (placedAt === null || placedAt <= 0) return undefined;
+
+    const offset = timestamp - placedAt;
+
+    /* uint32 on the wire. A flush is seconds apart, so anything beyond a few
+     * days is a clock jump rather than a real gap - drop it instead of
+     * encoding a wrapped value. */
+    if (offset <= 0 || offset > 0xffffffff) return undefined;
+
+    return offset;
 };
 
 /**
@@ -283,12 +324,27 @@ export class RecordingService {
                     sized = true;
                 }
 
-                this.applyPixels(pixels);
+                /* A keyframe cannot say when any individual pixel was painted,
+                 * but it does prove they all existed by the time it was
+                 * written - so hand down its own timestamp as an upper bound
+                 * (negative, see PixelMeta.placedAt) rather than nothing. */
+                const bound = fromLong(chunk.keyframe.timestamp);
+
+                this.applyPixels(pixels, bound ? -Number(bound) : null);
                 continue;
             }
 
             if (chunk.delta) {
-                this.applyPixels(chunk.delta.changes);
+                /* The chunk timestamp is the flush; each pixel's own offset
+                 * counts back from it to when it was really painted. Deltas
+                 * replayed after a keyframe are what put exact times back onto
+                 * the pixels it could only bound. */
+                const at = fromLong(chunk.delta.timestamp);
+
+                /* A non-optional proto3 scalar decodes to 0 when absent rather
+                 * than null, and legacy .pbr deltas predate the field - so 0
+                 * means "unstamped", not "the epoch". */
+                this.applyPixels(chunk.delta.changes, at ? Number(at) : null);
                 deltas++;
             }
         }
@@ -321,7 +377,20 @@ export class RecordingService {
         return true;
     }
 
-    private applyPixels(pixels: PixelData[] | null | undefined) {
+    /**
+     * @param at the chunk's own timestamp, sign-encoded the way
+     * `PixelMeta.placedAt` is - positive for a delta's flush time, negative
+     * for the bound a keyframe can offer, null when it can offer nothing.
+     *
+     * A delta's pixels each carry an offset back from that flush, so they end
+     * up with their real placement time rather than sharing the flush's.
+     * Keyframe pixels have no offset: their contents were painted at arbitrary
+     * points in the past, and the keyframe only proves they existed by then.
+     */
+    private applyPixels(
+        pixels: PixelData[] | null | undefined,
+        at: number | null,
+    ) {
         for (const pixel of pixels ?? []) {
             /* Unreachable at runtime - non-optional proto3 scalars decode to 0,
              * never null - but the generated $Properties types both as
@@ -335,78 +404,34 @@ export class RecordingService {
             this.canvas.setColor(pixel.id, pixel.color);
             meta.author = fromLong(pixel.author);
             meta.tag = fromLong(pixel.tag);
+            meta.placedAt = placedAtFrom(at, pixel.offset);
         }
     }
 
     /**
-     * Yields decoded chunks from a length-prefixed recording, stopping at the
-     * first truncated or corrupt one so a partially-written tail costs at most
-     * the last chunk rather than the whole file.
+     * Yields decoded chunks, tracking how far the file parsed cleanly.
+     *
+     * The parsing itself lives in `reader.ts` so the stats job (and, later,
+     * rollback and time travel) can stream a recording without touching
+     * recovery state. `recoveredBytes` is the one thing that stays here:
+     * `truncateTail` cuts the file at exactly the point this stops.
      */
     private async *readChunks(filepath: string) {
-        const stream = createReadStream(filepath, {
-            highWaterMark: READ_BLOCK_SIZE,
-        });
-
-        // Bytes read but not yet consumed by a complete chunk.
-        let buffered: Buffer = Buffer.alloc(0);
-
         this.recoveredBytes = 0;
 
-        try {
-            for await (const block of stream) {
-                buffered = buffered.length
-                    ? Buffer.concat([buffered, block as Buffer])
-                    : Buffer.from(block as Buffer);
+        const defects: Record<RecordingDefect, string> = {
+            length: "recording.corrupt_chunk_length",
+            decode: "recording.corrupt_chunk",
+            trailing: "recording.truncated_tail",
+        };
 
-                let offset = 0;
+        for await (const entry of readRecording(filepath, {
+            onDefect: (defect, detail) =>
+                this.logger.warn(detail, defects[defect]),
+        })) {
+            this.recoveredBytes = entry.offset + entry.size;
 
-                while (buffered.length - offset >= 4) {
-                    const length = buffered.readUInt32BE(offset);
-
-                    if (length === 0 || length > MAX_CHUNK_SIZE) {
-                        this.logger.warn(
-                            { file: filepath, length },
-                            "recording.corrupt_chunk_length",
-                        );
-                        return;
-                    }
-
-                    if (buffered.length - offset - 4 < length) break;
-
-                    const body = buffered.subarray(
-                        offset + 4,
-                        offset + 4 + length,
-                    );
-
-                    let chunk: RecordingChunk;
-                    try {
-                        chunk = RecordingChunk.decode(body);
-                    } catch (err) {
-                        this.logger.warn(
-                            { file: filepath, err },
-                            "recording.corrupt_chunk",
-                        );
-                        return;
-                    }
-
-                    offset += 4 + length;
-                    this.recoveredBytes += 4 + length;
-
-                    yield chunk;
-                }
-
-                buffered = buffered.subarray(offset);
-            }
-
-            if (buffered.length) {
-                this.logger.warn(
-                    { file: filepath, trailing: buffered.length },
-                    "recording.truncated_tail",
-                );
-            }
-        } finally {
-            stream.destroy();
+            yield entry.chunk;
         }
     }
 
@@ -421,20 +446,26 @@ export class RecordingService {
             return;
         }
 
+        /* Captured once, and the same value goes on the chunk: every offset
+         * below is measured against exactly this instant. */
+        const timestamp = Date.now();
+
         const changes = Array.from(changedPixelIds).map((id) => {
             const pixel = this.canvas.getPixel(id)!;
+
             return {
                 id,
                 color: this.canvas.getColor(id),
                 author: toLong(pixel.author),
                 tag: toLong(pixel.tag),
+                offset: offsetFrom(timestamp, pixel.placedAt),
             };
         });
 
         await this.writeChunk(
             RecordingChunk.encode({
                 delta: {
-                    timestamp: Long.fromNumber(Date.now()),
+                    timestamp: Long.fromNumber(timestamp),
                     changes,
                 },
             }).finish(),

@@ -74,4 +74,47 @@ export interface Pixel {
     color: number;
 }
 
-export type PixelMeta = Omit<Pixel, "color">;
+/** `PixelMeta.placedAt` unpacked into something an API response can carry. */
+export interface PlacementTime {
+    /** Epoch ms. */
+    at: number;
+    /** False when `at` is only an upper bound - see `PixelMeta.placedAt`. */
+    exact: boolean;
+}
+
+/** Decodes the signed `placedAt` encoding. Null in, null out. */
+export function placementTime(placedAt: number | null): PlacementTime | null {
+    if (placedAt === null) return null;
+
+    return placedAt < 0
+        ? { at: -placedAt, exact: false }
+        : { at: placedAt, exact: true };
+}
+
+export type PixelMeta = Omit<Pixel, "color"> & {
+    /**
+     * When the pixel was painted, in epoch ms. **The sign is meaningful:**
+     *
+     * - positive - an exact time.
+     * - negative - an *upper bound*: the pixel was painted at some unknown
+     *   point before `-placedAt`.
+     * - null - nothing is known.
+     *
+     * Epoch ms are always positive, so the sign is free discriminator space and
+     * this stays one number per pixel. At 1.5M pixels a second field would cost
+     * another ~12 MB, and `pixels` is already the canvas' dominant allocation
+     * (see BENCHMARKS.md section 2).
+     *
+     * Nothing on disk carries a per-pixel time: `PixelData` has no such field,
+     * and a chunk's timestamp covers every pixel in it. Deltas are stamped once
+     * per `syncTime` flush - close enough to place a pixel on a clock - so a
+     * replayed delta hands its timestamp to everything it touches as an exact
+     * time. A keyframe only proves its pixels existed by the time it was
+     * written, so it hands down a bound instead.
+     *
+     * Bounds only ever appear after a restart replays a recording containing an
+     * expansion: an in-process resize carries the exact values across
+     * untouched, and any pixel repainted afterwards gets an exact time back.
+     */
+    placedAt: number | null;
+};

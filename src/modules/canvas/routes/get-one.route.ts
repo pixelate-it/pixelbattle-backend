@@ -1,6 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
+import { placementTime } from "../types";
 
 export const getOne: RouteOptions<
     Server,
@@ -51,6 +52,8 @@ export const getOne: RouteOptions<
         const pixel = request.server.canvas.getPixel(point);
         if (!pixel) throw new EntityNotFoundError("pixel");
 
+        const placed = placementTime(pixel.placedAt);
+
         const author =
             pixel.author &&
             (await request.server.repository.users.findById(pixel.author));
@@ -67,8 +70,18 @@ export const getOne: RouteOptions<
                 username: author.username,
                 role: author.role,
             },
-            tag,
+            /* Projected rather than passed through: the tag document carries
+             * ownership and membership fields that have no business on a public
+             * pixel lookup. */
+            tag: tag && { _id: tag._id, name: tag.name },
             color: request.server.canvas.getColor(point),
+            /* Numbers, not Dates: the preSerialization hook turns Dates into
+             * epoch ms anyway, so the two are wire-identical. `placedAtExact`
+             * is false when the time is only an upper bound - a pixel that came
+             * back from a canvas-expansion keyframe is known to predate it but
+             * not when it was actually painted. */
+            placedAt: placed?.at ?? null,
+            placedAtExact: placed?.exact ?? false,
         });
     },
 };

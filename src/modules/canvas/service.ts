@@ -30,6 +30,16 @@ export class CanvasService {
      * armed before that, so it is read at call time, not captured. */
     public logger?: FastifyBaseLogger;
 
+    /**
+     * Notified with the ids written by each successful flush.
+     *
+     * Assigned from outside (the stats plugin) rather than imported, so the
+     * canvas keeps knowing nothing about what consumes it. The set handed over
+     * is exactly what went into the delta, which is what makes anything
+     * counting from it agree with a later replay of that same recording.
+     */
+    public onFlush?: (ids: ReadonlySet<number>) => void;
+
     /* Whether anything has changed since the last PNG render. Deliberately not
      * `changes`, which is the recording's pending-delta set and gets emptied
      * by flush() every syncTime - it says nothing about what the last *image*
@@ -112,7 +122,12 @@ export class CanvasService {
         this.pixels = new Map();
 
         for (let id = 0; id < size; id++) {
-            this.pixels.set(id, { id, author: null, tag: null });
+            this.pixels.set(id, {
+                id,
+                author: null,
+                tag: null,
+                placedAt: null,
+            });
         }
 
         // Replaces the buffer wholesale, so setColor never sees it.
@@ -157,7 +172,7 @@ export class CanvasService {
         const pixels = new Map<number, PixelMeta>();
 
         for (let id = 0; id < width * height; id++) {
-            pixels.set(id, { id, author: null, tag: null });
+            pixels.set(id, { id, author: null, tag: null, placedAt: null });
         }
 
         const remap = (id: number) => {
@@ -179,11 +194,25 @@ export class CanvasService {
 
             for (let x = 0; x < oldWidth; x++) {
                 const meta = oldPixels.get(srcRow + x);
-                if (!meta || (meta.author === null && meta.tag === null))
+                if (
+                    !meta ||
+                    (meta.author === null &&
+                        meta.tag === null &&
+                        meta.placedAt === null)
+                )
                     continue;
 
                 const id = dstRow + x;
-                pixels.set(id, { id, author: meta.author, tag: meta.tag });
+                /* Carrying placedAt across is what makes an in-process
+                 * expansion lossless - the resize keyframe it writes cannot
+                 * express these times, so only a later replay of that file
+                 * loses them. */
+                pixels.set(id, {
+                    id,
+                    author: meta.author,
+                    tag: meta.tag,
+                    placedAt: meta.placedAt,
+                });
             }
         }
 
@@ -308,6 +337,10 @@ export class CanvasService {
 
         try {
             await this.recording?.writeDelta(snapshot);
+
+            // Only after the write succeeds - a failed flush is retried, and
+            // counting its ids twice would inflate whatever is listening.
+            this.onFlush?.(snapshot);
         } catch (err) {
             /* Cleared up front so placements made during the write are not
              * swallowed by it - but a failed write must not take the batch
@@ -320,11 +353,16 @@ export class CanvasService {
         }
     }
 
-    public setPixel(pixel: Pixel) {
+    /**
+     * @param at when the placement happened, defaulting to now. Only a replay
+     * passes this - it lets a recovered delta stamp its historical time without
+     * a second write path.
+     */
+    public setPixel(pixel: Pixel, at: number | null = Date.now()) {
         const { color, ...data } = pixel;
 
         this.setColor(data.id, color);
-        this.pixels.set(pixel.id, data);
+        this.pixels.set(pixel.id, { ...data, placedAt: at });
         this.changes.add(pixel.id);
     }
 
@@ -337,14 +375,20 @@ export class CanvasService {
         author: bigint | null,
         tag: bigint | null,
     ) {
+        // Hoisted: the whole region lands at one instant, not one per pixel.
+        const at = Date.now();
+
         for (let y = startY; y < endY; y++) {
             for (let x = startX; x < endX; x++) {
-                this.setPixel({
-                    id: this.startPoint({ x, y }),
-                    color,
-                    author,
-                    tag,
-                });
+                this.setPixel(
+                    {
+                        id: this.startPoint({ x, y }),
+                        color,
+                        author,
+                        tag,
+                    },
+                    at,
+                );
             }
         }
     }
