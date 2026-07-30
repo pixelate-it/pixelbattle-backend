@@ -23,6 +23,20 @@ export function getDifficulty(signals: DifficultySignals): number {
     return Math.min(difficulty, pow.maxDifficulty);
 }
 
+/**
+ * Highest `recentViolations` an address can ever present to `getDifficulty`.
+ *
+ * A strike list is wiped the moment it arms a lockout, and a locked-out
+ * address is closed before its difficulty is ever computed - so the count
+ * tops out one short of `strikesBeforeLockout`. A `violationRateThreshold`
+ * above this is unreachable: the signal silently never fires, which looks
+ * exactly like it working. Checked at boot rather than clamped, because
+ * quietly reinterpreting a deployment's config is the worse surprise.
+ */
+export function reachableViolations(strikesBeforeLockout: number): number {
+    return Math.max(0, strikesBeforeLockout - 1);
+}
+
 export function check(
     challenge: string,
     nonce: string,

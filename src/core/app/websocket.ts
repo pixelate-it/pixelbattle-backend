@@ -57,6 +57,22 @@ function releaseIpSlot(ip: string) {
 
 export const websocket = fp(
     async function websocket(app) {
+        const reachable = pow.reachableViolations(
+            config.security.websocket.lockout.strikesBeforeLockout,
+        );
+
+        if (config.security.pow.violationRateThreshold > reachable) {
+            app.log.warn(
+                {
+                    threshold: config.security.pow.violationRateThreshold,
+                    reachable,
+                    strikesBeforeLockout:
+                        config.security.websocket.lockout.strikesBeforeLockout,
+                },
+                "pow.violation_threshold_unreachable",
+            );
+        }
+
         await app.register(fastifyWebsocket, {
             options: {
                 clientTracking: true,

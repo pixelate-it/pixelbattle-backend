@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { getDifficulty, check, generate } from "./pow";
+import { getDifficulty, check, generate, reachableViolations } from "./pow";
 import { config } from "@core/config";
 
 const { pow } = config.security;
@@ -52,6 +52,29 @@ describe("check", () => {
     it("rejects a nonce solved against a different challenge", () => {
         const nonce = solve("challenge-a", 2);
         expect(check("challenge-b", nonce, 2)).toBe(false);
+    });
+});
+
+describe("reachableViolations", () => {
+    it("stops one short of the strike count that arms a lockout", () => {
+        // At the third strike the address is locked out and its slate wiped,
+        // and a locked-out address never reaches getDifficulty - so 2 is the
+        // most it can ever present.
+        expect(reachableViolations(3)).toBe(2);
+    });
+
+    it("never reports a negative count", () => {
+        expect(reachableViolations(1)).toBe(0);
+        expect(reachableViolations(0)).toBe(0);
+    });
+
+    it("marks the configured threshold as reachable or not", () => {
+        const { lockout } = config.security.websocket;
+        const reachable = reachableViolations(lockout.strikesBeforeLockout);
+
+        // Guards the pairing the boot warning exists for: a threshold above
+        // this is dead config that looks exactly like a working one.
+        expect(pow.violationRateThreshold).toBeLessThanOrEqual(reachable);
     });
 });
 
