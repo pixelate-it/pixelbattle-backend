@@ -1,8 +1,8 @@
 import type { FastifyInstance } from "fastify";
+import { pickBy } from "es-toolkit";
 // Leaf import - the users module must not depend on the whole tags barrel.
 import { serializeTagRef } from "@modules/tags/routes/serialize";
-import type { AuthInfo, MongoUser } from "../entity";
-import type { PossibleConnectionData } from "./types";
+import type { MongoUser } from "../entity";
 
 /**
  * The one shape a user profile is ever sent in.
@@ -33,13 +33,9 @@ export async function serializeProfile(
     return {
         ...user,
         tag: tag ? serializeTagRef(tag) : null,
-        connections: Object.fromEntries(
-            Object.entries<PossibleConnectionData>(
-                user.connections as unknown as Record<
-                    keyof AuthInfo,
-                    PossibleConnectionData
-                >,
-            ).filter(([_, value]) => value && (isSelf || value.visible)),
+        connections: pickBy(
+            user.connections,
+            (value) => !!value && (isSelf || value.visible),
         ),
     };
 }

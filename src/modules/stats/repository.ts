@@ -1,5 +1,6 @@
 import { BaseRepository } from "@core/database";
 import type { AnyBulkWriteOperation, Collection } from "mongodb";
+import { chunk } from "es-toolkit";
 import { snowflake } from "@utils";
 import { NO_ACHIEVEMENTS } from "./achievements";
 import type { MongoUserSeasonStats, MongoUserStats } from "./entity";
@@ -73,9 +74,7 @@ export class SeasonStatsRepository extends BaseRepository<MongoUserSeasonStats> 
         game: bigint,
         rows: Omit<MongoUserSeasonStats, "_id" | "game">[],
     ) {
-        for (let i = 0; i < rows.length; i += BATCH) {
-            const batch = rows.slice(i, i + BATCH);
-
+        for (const batch of chunk(rows, BATCH)) {
             const operations: AnyBulkWriteOperation<MongoUserSeasonStats>[] =
                 batch.map(
                     (row) =>
@@ -199,9 +198,7 @@ export class UserStatsRepository extends BaseRepository<MongoUserStats> {
             achievements: string;
         }[],
     ) {
-        for (let i = 0; i < rows.length; i += BATCH) {
-            const batch = rows.slice(i, i + BATCH);
-
+        for (const batch of chunk(rows, BATCH)) {
             const operations: AnyBulkWriteOperation<MongoUserStats>[] =
                 batch.map(
                     (row) =>

@@ -1,5 +1,6 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
+import { chunk } from "es-toolkit";
 import { config } from "@core/config";
 import {
     EndedError,
@@ -186,16 +187,17 @@ export const rollback: RouteOptions<
                   })
                 : null;
 
-        for (let i = 0; i < plan.restore.length; i += BROADCAST_CHUNK) {
+        for (const pixels of chunk(plan.restore, BROADCAST_CHUNK)) {
             broadcast(
                 Envelope.encode({
                     id: 0,
                     timestamp: Date.now(),
                     server: {
                         batch: {
-                            pixels: plan.restore
-                                .slice(i, i + BROADCAST_CHUNK)
-                                .map(({ id, color }) => ({ id, color })),
+                            pixels: pixels.map(({ id, color }) => ({
+                                id,
+                                color,
+                            })),
                         },
                     },
                 }).finish(),

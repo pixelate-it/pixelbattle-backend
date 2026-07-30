@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { maxBy } from "es-toolkit";
 import { config } from "@core/config";
 import { broadcast, snowflake } from "@utils";
 import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
@@ -601,16 +602,12 @@ export class GameService {
 
         /* At most one game may be Running, but the legacy schema had no such
          * constraint - several documents can carry `ended: false`. Only the
-         * most recent of them takes over as the live season; the rest are
-         * recorded as finished. Newest first, so index 0 is the survivor. */
-        const live = legacy
-            .filter((game) => !game.ended)
-            .sort(
-                (a, b) =>
-                    (b.startsAt?.getTime() ?? 0) - (a.startsAt?.getTime() ?? 0),
-            );
-
-        const running = live[0];
+         * newest of them takes over as the live season; the rest are recorded
+         * as finished. */
+        const running = maxBy(
+            legacy.filter((game) => !game.ended),
+            (game) => game.startsAt?.getTime() ?? 0,
+        );
 
         for (const game of legacy) {
             const startsAt = game.startsAt ?? new Date();

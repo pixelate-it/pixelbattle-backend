@@ -1,3 +1,4 @@
+import { orderBy } from "es-toolkit";
 import type { CanvasService } from "@modules/canvas";
 import { readRecordingEvents, recordingPath } from "@modules/canvas/reader";
 import { Heatmap } from "./heatmap";
@@ -151,14 +152,13 @@ export class LiveStats {
         }
 
         /* Same deterministic ordering the aggregated rows use, so a season
-         * does not appear to reshuffle the moment it ends. */
-        rows.sort(
-            (a, b) =>
-                b.placed - a.placed ||
-                b.survived - a.survived ||
-                (a.user < b.user ? -1 : a.user > b.user ? 1 : 0),
+         * does not appear to reshuffle the moment it ends. The id tie-break is
+         * what makes it total - orderBy compares bigints with `<`/`>`, so it
+         * ranks them by value rather than as text. */
+        return orderBy(
+            rows,
+            ["placed", "survived", "user"],
+            ["desc", "desc", "asc"],
         );
-
-        return rows;
     }
 }
