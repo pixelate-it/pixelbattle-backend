@@ -35,17 +35,29 @@ export interface EscalatingLockoutOptions {
     violationWindowMs: number;
 }
 
-// Returned by `recordViolation` only on the violation that actually arms or
-// escalates a lockout - the transition worth alerting on, as opposed to the
-// sub-threshold violations that return null. `tier` is 1-based (1 = first
-// lockout, 2 = first escalation, ...).
+// Returned by `recordViolation` only on the violation that actually arms a
+// lockout - the transition worth alerting on, as opposed to the sub-threshold
+// violations that return null. `tier` is 1-based (1 = first lockout, 2 = the
+// next lockout served after that one expired, ...).
 export interface LockoutTransition {
     tier: number;
     durationMs: number;
 }
 
+interface StrikeRecord {
+    // Timestamps of the strikes still inside the rolling window. A real
+    // sliding window, not a fixed one: an old strike ages out on its own
+    // schedule instead of living as long as the newest one keeps the window
+    // alive, so a long session cannot accumulate strikes indefinitely.
+    strikes: number[];
+    // Lockouts this key has actually served recently - what the escalation
+    // curve is indexed on.
+    tier: number;
+    lastSeen: number;
+}
+
 export class EscalatingLockout<K> {
-    private strikes = new Map<K, { count: number; windowStart: number }>();
+    private records = new Map<K, StrikeRecord>();
     private lockouts: Cooldown<K>;
 
     constructor(private opts: EscalatingLockoutOptions) {
@@ -54,27 +66,41 @@ export class EscalatingLockout<K> {
     }
 
     recordViolation(key: K): LockoutTransition | null {
+        // Whatever the caller just caught happened behind a door that is
+        // already shut. Clients retry - the frontend reconnects up to ten
+        // times - and counting those retries is how a five-second lockout
+        // used to escalate itself into the thirty-second cap without the
+        // client ever doing anything new.
+        if (this.isLockedOut(key)) return null;
+
         const now = Date.now();
-        const entry = this.strikes.get(key);
+        const record = this.records.get(key) ?? {
+            strikes: [],
+            tier: 0,
+            lastSeen: now,
+        };
 
-        if (!entry || now - entry.windowStart > this.opts.violationWindowMs) {
-            this.strikes.set(key, { count: 1, windowStart: now });
-            return null;
-        }
+        this.records.set(key, record);
+        record.lastSeen = now;
+        record.strikes = record.strikes.filter(
+            (at) => now - at <= this.opts.violationWindowMs,
+        );
+        record.strikes.push(now);
 
-        entry.count++;
+        if (record.strikes.length < this.opts.strikesBeforeLockout) return null;
 
-        if (entry.count >= this.opts.strikesBeforeLockout) {
-            const strikeIndex = entry.count - this.opts.strikesBeforeLockout;
-            const duration = Math.min(
-                this.opts.baseDurationMs * this.opts.multiplier ** strikeIndex,
-                this.opts.maxDurationMs,
-            );
-            this.lockouts.set(key, duration);
-            return { tier: strikeIndex + 1, durationMs: duration };
-        }
+        const duration = Math.min(
+            this.opts.baseDurationMs * this.opts.multiplier ** record.tier,
+            this.opts.maxDurationMs,
+        );
 
-        return null;
+        this.lockouts.set(key, duration);
+        record.tier++;
+        // The strikes have been paid for by this lockout - the next one has to
+        // be earned from scratch.
+        record.strikes = [];
+
+        return { tier: record.tier, durationMs: duration };
     }
 
     isLockedOut(key: K): boolean {
@@ -86,21 +112,28 @@ export class EscalatingLockout<K> {
         return until ? Math.max(0, until - Date.now()) : 0;
     }
 
-    activeViolationCount(): number {
+    // Strikes this one key has inside the window. Per-key on purpose: it feeds
+    // the proof-of-work difficulty, and one abusive address must not be able
+    // to raise the cost of connecting for everybody else.
+    activeViolationCount(key: K): number {
         const now = Date.now();
-        let total = 0;
-        for (const { count, windowStart } of this.strikes.values()) {
-            if (now - windowStart <= this.opts.violationWindowMs)
-                total += count;
-        }
-        return total;
+        const record = this.records.get(key);
+        if (!record) return 0;
+
+        return record.strikes.filter(
+            (at) => now - at <= this.opts.violationWindowMs,
+        ).length;
     }
 
     private sweep(): void {
         const now = Date.now();
-        for (const [key, entry] of this.strikes) {
-            if (now - entry.windowStart > this.opts.violationWindowMs) {
-                this.strikes.delete(key);
+        for (const [key, record] of this.records) {
+            // Keep the record (and with it the escalation tier) while the key
+            // is serving a lockout, so waiting one out is not a way to reset
+            // the curve back to baseDurationMs.
+            if (this.isLockedOut(key)) continue;
+            if (now - record.lastSeen > this.opts.violationWindowMs) {
+                this.records.delete(key);
             }
         }
     }

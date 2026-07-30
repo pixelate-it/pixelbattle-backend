@@ -185,9 +185,14 @@ export const config = {
             highLoadIpConnectionThreshold: import.meta.env.POW_HIGH_LOAD_IP_CONN
                 ? parseInt(import.meta.env.POW_HIGH_LOAD_IP_CONN)
                 : 5,
+            // Strikes *this address* has inside the lockout window before its
+            // connections cost an extra difficulty level. Counted per IP, so
+            // it saturates at `WEBSOCKET_LOCKOUT_STRIKES` - one below that is
+            // "already on its last warning". A server-wide total would make
+            // one abuser raise the price of connecting for everybody.
             violationRateThreshold: import.meta.env.POW_VIOLATION_RATE_THRESHOLD
                 ? parseInt(import.meta.env.POW_VIOLATION_RATE_THRESHOLD)
-                : 20,
+                : 2,
         },
         timing: {
             jitterToleranceMs: import.meta.env.PIXEL_TIMING_JITTER_MS

@@ -106,7 +106,7 @@ export const websocket = fp(
                     const difficulty = pow.getDifficulty({
                         onlineCount: clients.all.size,
                         ipConnectionCount: connectionsByIp.get(ip) ?? 0,
-                        recentViolations: ipLockout.activeViolationCount(),
+                        recentViolations: ipLockout.activeViolationCount(ip),
                     });
 
                     socket.send(
@@ -120,16 +120,30 @@ export const websocket = fp(
                     let rotationTimer: ReturnType<typeof setTimeout>;
                     let messagesSinceConnect = 0;
 
+                    // Not a violation: a handshake that never completes is a
+                    // slow device, not an attack - and the difficulty this
+                    // connection was issued is a server-side decision the
+                    // client had no say in. Punishing it means every phone
+                    // that misses the window feeds the very signal that
+                    // raises the difficulty further. The unsolved socket
+                    // costs one connection slot, which `maxConnectionsPerIp`
+                    // already bounds.
                     const timeout = setTimeout(() => {
-                        if (!solved) {
-                            violation(ip);
-                            socket.close(1008);
-                        }
+                        if (!solved) socket.close(1008, "pow timeout");
                     }, pow.TIMEOUT);
 
                     socket.once("close", () => {
                         clients.all.delete(socket);
-                        if (request.user) clients.auth.delete(request.user._id);
+                        // Only if the map still points at *this* socket: a
+                        // duplicate-session kick closes the old socket after
+                        // the new one has already claimed the slot, and an
+                        // unconditional delete here would drop the live
+                        // connection's entry on the kicked one's way out.
+                        if (
+                            request.user &&
+                            clients.auth.get(request.user._id) === socket
+                        )
+                            clients.auth.delete(request.user._id);
                         releaseIpSlot(ip);
 
                         broadcast(

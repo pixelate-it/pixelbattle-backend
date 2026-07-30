@@ -4,6 +4,9 @@ export const TIMEOUT = 10_000;
 
 export interface DifficultySignals {
     onlineCount: number;
+    // Both of these describe the connecting address, not the server: the cost
+    // of connecting is raised for the address that is misbehaving, never for
+    // everyone else on the strength of someone else's strikes.
     ipConnectionCount: number;
     recentViolations: number;
 }

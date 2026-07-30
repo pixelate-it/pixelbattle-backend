@@ -78,30 +78,57 @@ describe("EscalatingLockout", () => {
         expect(lockout.isLockedOut("ip1")).toBe(false);
     });
 
-    it("escalates duration exponentially on repeat offenses within the window, capped at maxDurationMs", () => {
+    it("escalates duration exponentially per lockout served, capped at maxDurationMs", () => {
+        const lockout = new EscalatingLockout<string>(opts);
+        let now = BASE;
+
+        // Each lockout has to be earned from a fresh set of strikes, and the
+        // curve is indexed on lockouts served rather than on raw violations.
+        const strikeUntilLocked = () => {
+            for (let i = 0; i < opts.strikesBeforeLockout; i++) {
+                setSystemTime(new Date(now));
+                lockout.recordViolation("ip1");
+            }
+        };
+
+        strikeUntilLocked();
+        expect(lockout.remainingLockoutMs("ip1")).toBe(1000);
+
+        // base * mult^1
+        now += 1001;
+        strikeUntilLocked();
+        expect(lockout.remainingLockoutMs("ip1")).toBe(4000);
+
+        // base * mult^2
+        now += 4001;
+        strikeUntilLocked();
+        expect(lockout.remainingLockoutMs("ip1")).toBe(16_000);
+
+        // base * mult^3 = 64000, capped at maxDurationMs
+        now += 16_001;
+        strikeUntilLocked();
+        expect(lockout.remainingLockoutMs("ip1")).toBe(20_000);
+    });
+
+    it("ignores violations recorded while the key is already locked out", () => {
         const lockout = new EscalatingLockout<string>(opts);
         setSystemTime(new Date(BASE));
 
-        // 4th violation (1st past the threshold): duration = base * mult^0
         lockout.recordViolation("ip1");
         lockout.recordViolation("ip1");
         lockout.recordViolation("ip1");
         expect(lockout.remainingLockoutMs("ip1")).toBe(1000);
 
-        // 5th violation: duration = base * mult^1 = 4000
-        lockout.recordViolation("ip1");
-        expect(lockout.remainingLockoutMs("ip1")).toBe(4000);
+        // A client retrying against a shut door must not extend or escalate
+        // its own sentence.
+        setSystemTime(new Date(BASE + 500));
+        for (let i = 0; i < 10; i++)
+            expect(lockout.recordViolation("ip1")).toBeNull();
 
-        // 6th violation: duration = base * mult^2 = 16000
-        lockout.recordViolation("ip1");
-        expect(lockout.remainingLockoutMs("ip1")).toBe(16_000);
-
-        // 7th violation: base * mult^3 = 64000, capped at maxDurationMs
-        lockout.recordViolation("ip1");
-        expect(lockout.remainingLockoutMs("ip1")).toBe(20_000);
+        expect(lockout.remainingLockoutMs("ip1")).toBe(500);
     });
 
-    it("returns a lockout transition only on the violations that arm or escalate a lockout", () => {
+    it("returns a lockout transition only on the violations that arm a lockout", () => {
         const lockout = new EscalatingLockout<string>(opts);
         setSystemTime(new Date(BASE));
 
@@ -115,11 +142,35 @@ describe("EscalatingLockout", () => {
             durationMs: 1000,
         });
 
-        // Each further violation escalates a tier with the same duration curve.
+        // The next lockout, once this one has been served, is tier 2.
+        setSystemTime(new Date(BASE + 1001));
+        expect(lockout.recordViolation("ip1")).toBeNull();
+        expect(lockout.recordViolation("ip1")).toBeNull();
         expect(lockout.recordViolation("ip1")).toEqual({
             tier: 2,
             durationMs: 4000,
         });
+    });
+
+    it("ages strikes out one by one rather than as a fixed window", () => {
+        const lockout = new EscalatingLockout<string>(opts);
+
+        // Two strikes at the very start of the window...
+        setSystemTime(new Date(BASE));
+        lockout.recordViolation("ip1");
+        lockout.recordViolation("ip1");
+
+        // ...have both aged out by the time a third arrives, even though
+        // violations never stopped arriving in between.
+        setSystemTime(new Date(BASE + opts.violationWindowMs / 2));
+        lockout.recordViolation("ip1");
+
+        setSystemTime(new Date(BASE + opts.violationWindowMs + 1));
+        lockout.recordViolation("ip1");
+        lockout.recordViolation("ip1");
+
+        expect(lockout.isLockedOut("ip1")).toBe(false);
+        expect(lockout.activeViolationCount("ip1")).toBe(2);
     });
 
     it("resets the strike count once the violation window has passed without new violations", () => {
@@ -149,7 +200,7 @@ describe("EscalatingLockout", () => {
         expect(lockout.isLockedOut("ip2")).toBe(false);
     });
 
-    it("activeViolationCount aggregates strikes across all keys within the window", () => {
+    it("activeViolationCount counts only the given key's strikes within the window", () => {
         const lockout = new EscalatingLockout<string>(opts);
         setSystemTime(new Date(BASE));
 
@@ -157,9 +208,11 @@ describe("EscalatingLockout", () => {
         lockout.recordViolation("ip1");
         lockout.recordViolation("ip2");
 
-        expect(lockout.activeViolationCount()).toBe(3);
+        expect(lockout.activeViolationCount("ip1")).toBe(2);
+        expect(lockout.activeViolationCount("ip2")).toBe(1);
+        expect(lockout.activeViolationCount("ip3")).toBe(0);
 
         setSystemTime(new Date(BASE + opts.violationWindowMs + 1));
-        expect(lockout.activeViolationCount()).toBe(0);
+        expect(lockout.activeViolationCount("ip1")).toBe(0);
     });
 });
