@@ -57,19 +57,14 @@ function releaseIpSlot(ip: string) {
 
 export const websocket = fp(
     async function websocket(app) {
-        const reachable = pow.reachableViolations(
-            config.security.websocket.lockout.strikesBeforeLockout,
-        );
-
-        if (config.security.pow.violationRateThreshold > reachable) {
+        if (
+            pow.tierThresholdIsUnconditional(
+                config.security.pow.lockoutTierThreshold,
+            )
+        ) {
             app.log.warn(
-                {
-                    threshold: config.security.pow.violationRateThreshold,
-                    reachable,
-                    strikesBeforeLockout:
-                        config.security.websocket.lockout.strikesBeforeLockout,
-                },
-                "pow.violation_threshold_unreachable",
+                { threshold: config.security.pow.lockoutTierThreshold },
+                "pow.lockout_tier_threshold_unconditional",
             );
         }
 
@@ -122,7 +117,7 @@ export const websocket = fp(
                     const difficulty = pow.getDifficulty({
                         onlineCount: clients.all.size,
                         ipConnectionCount: connectionsByIp.get(ip) ?? 0,
-                        recentViolations: ipLockout.activeViolationCount(ip),
+                        recentLockouts: ipLockout.lockoutTier(ip),
                     });
 
                     socket.send(

@@ -200,6 +200,45 @@ describe("EscalatingLockout", () => {
         expect(lockout.isLockedOut("ip2")).toBe(false);
     });
 
+    it("lockoutTier counts lockouts served, surviving the strike reset", () => {
+        const lockout = new EscalatingLockout<string>(opts);
+        setSystemTime(new Date(BASE));
+
+        expect(lockout.lockoutTier("ip1")).toBe(0);
+
+        lockout.recordViolation("ip1");
+        lockout.recordViolation("ip1");
+        expect(lockout.lockoutTier("ip1")).toBe(0);
+
+        // Arming the lockout wipes the strikes, so the strike count goes back
+        // to zero - the tier is what still remembers.
+        lockout.recordViolation("ip1");
+        expect(lockout.activeViolationCount("ip1")).toBe(0);
+        expect(lockout.lockoutTier("ip1")).toBe(1);
+
+        // Sitting the lockout out does not clear it either.
+        setSystemTime(new Date(BASE + 1001));
+        expect(lockout.isLockedOut("ip1")).toBe(false);
+        expect(lockout.lockoutTier("ip1")).toBe(1);
+
+        lockout.recordViolation("ip1");
+        lockout.recordViolation("ip1");
+        lockout.recordViolation("ip1");
+        expect(lockout.lockoutTier("ip1")).toBe(2);
+    });
+
+    it("lockoutTier is per-key and unset keys read as zero", () => {
+        const lockout = new EscalatingLockout<string>(opts);
+        setSystemTime(new Date(BASE));
+
+        lockout.recordViolation("ip1");
+        lockout.recordViolation("ip1");
+        lockout.recordViolation("ip1");
+
+        expect(lockout.lockoutTier("ip1")).toBe(1);
+        expect(lockout.lockoutTier("ip2")).toBe(0);
+    });
+
     it("activeViolationCount counts only the given key's strikes within the window", () => {
         const lockout = new EscalatingLockout<string>(opts);
         setSystemTime(new Date(BASE));

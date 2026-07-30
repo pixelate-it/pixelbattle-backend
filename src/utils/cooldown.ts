@@ -112,9 +112,8 @@ export class EscalatingLockout<K> {
         return until ? Math.max(0, until - Date.now()) : 0;
     }
 
-    // Strikes this one key has inside the window. Per-key on purpose: it feeds
-    // the proof-of-work difficulty, and one abusive address must not be able
-    // to raise the cost of connecting for everybody else.
+    // Strikes this one key has inside the window. Per-key on purpose: one
+    // abusive address must not be able to speak for anybody else.
     activeViolationCount(key: K): number {
         const now = Date.now();
         const record = this.records.get(key);
@@ -123,6 +122,21 @@ export class EscalatingLockout<K> {
         return record.strikes.filter(
             (at) => now - at <= this.opts.violationWindowMs,
         ).length;
+    }
+
+    /**
+     * Lockouts this key has actually served recently - 0 for a key that has
+     * never been locked out.
+     *
+     * Unlike the strike count this survives arming a lockout, which wipes the
+     * strikes: an address that gets locked out, sits it out and comes back
+     * still reads as a repeat offender here. That makes it the honest input
+     * for pricing a reconnection, where the strike count only ever describes
+     * the ramp up to a first lockout. It decays with the record itself, once
+     * the key has gone a full `violationWindowMs` without a new violation.
+     */
+    lockoutTier(key: K): number {
+        return this.records.get(key)?.tier ?? 0;
     }
 
     private sweep(): void {

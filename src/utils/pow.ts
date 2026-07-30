@@ -6,9 +6,19 @@ export interface DifficultySignals {
     onlineCount: number;
     // Both of these describe the connecting address, not the server: the cost
     // of connecting is raised for the address that is misbehaving, never for
-    // everyone else on the strength of someone else's strikes.
+    // everyone else on the strength of someone else's record.
     ipConnectionCount: number;
-    recentViolations: number;
+    /**
+     * Lockouts this address has served recently (`EscalatingLockout.lockoutTier`).
+     *
+     * Deliberately not its strike count. Strikes are wiped the moment they arm
+     * a lockout, so they only ever describe the ramp up to a first one - an
+     * address that was locked out, waited it out and came straight back reads
+     * as spotless by that measure, which is precisely the address worth
+     * charging more. The tier survives that reset and decays only after the
+     * address has been quiet for a full violation window.
+     */
+    recentLockouts: number;
 }
 
 export function getDifficulty(signals: DifficultySignals): number {
@@ -18,23 +28,22 @@ export function getDifficulty(signals: DifficultySignals): number {
     if (signals.onlineCount > pow.highLoadOnlineThreshold) difficulty += 1;
     if (signals.ipConnectionCount >= pow.highLoadIpConnectionThreshold)
         difficulty += 1;
-    if (signals.recentViolations >= pow.violationRateThreshold) difficulty += 1;
+    if (signals.recentLockouts >= pow.lockoutTierThreshold) difficulty += 1;
 
     return Math.min(difficulty, pow.maxDifficulty);
 }
 
 /**
- * Highest `recentViolations` an address can ever present to `getDifficulty`.
+ * Whether the configured tier threshold makes the surcharge unconditional.
  *
- * A strike list is wiped the moment it arms a lockout, and a locked-out
- * address is closed before its difficulty is ever computed - so the count
- * tops out one short of `strikesBeforeLockout`. A `violationRateThreshold`
- * above this is unreachable: the signal silently never fires, which looks
- * exactly like it working. Checked at boot rather than clamped, because
- * quietly reinterpreting a deployment's config is the worse surprise.
+ * A tier of 0 is what every address that has never been locked out reports,
+ * so a threshold at or below it charges everybody the higher difficulty
+ * forever - which is `POW_BASE_DIFFICULTY` wearing a disguise. Reported at
+ * boot rather than clamped: quietly reinterpreting a deployment's config is
+ * the worse surprise.
  */
-export function reachableViolations(strikesBeforeLockout: number): number {
-    return Math.max(0, strikesBeforeLockout - 1);
+export function tierThresholdIsUnconditional(threshold: number): boolean {
+    return threshold <= 0;
 }
 
 export function check(

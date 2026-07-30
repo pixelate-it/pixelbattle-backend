@@ -1,5 +1,10 @@
 import { describe, it, expect } from "bun:test";
-import { getDifficulty, check, generate, reachableViolations } from "./pow";
+import {
+    getDifficulty,
+    check,
+    generate,
+    tierThresholdIsUnconditional,
+} from "./pow";
 import { config } from "@core/config";
 
 const { pow } = config.security;
@@ -55,26 +60,22 @@ describe("check", () => {
     });
 });
 
-describe("reachableViolations", () => {
-    it("stops one short of the strike count that arms a lockout", () => {
-        // At the third strike the address is locked out and its slate wiped,
-        // and a locked-out address never reaches getDifficulty - so 2 is the
-        // most it can ever present.
-        expect(reachableViolations(3)).toBe(2);
+describe("tierThresholdIsUnconditional", () => {
+    it("flags a threshold that every address already meets", () => {
+        // A spotless address reports tier 0, so `>= 0` charges everybody.
+        expect(tierThresholdIsUnconditional(0)).toBe(true);
+        expect(tierThresholdIsUnconditional(-1)).toBe(true);
     });
 
-    it("never reports a negative count", () => {
-        expect(reachableViolations(1)).toBe(0);
-        expect(reachableViolations(0)).toBe(0);
+    it("accepts a threshold that takes a served lockout to reach", () => {
+        expect(tierThresholdIsUnconditional(1)).toBe(false);
+        expect(tierThresholdIsUnconditional(2)).toBe(false);
     });
 
-    it("marks the configured threshold as reachable or not", () => {
-        const { lockout } = config.security.websocket;
-        const reachable = reachableViolations(lockout.strikesBeforeLockout);
-
-        // Guards the pairing the boot warning exists for: a threshold above
-        // this is dead config that looks exactly like a working one.
-        expect(pow.violationRateThreshold).toBeLessThanOrEqual(reachable);
+    it("holds for what this deployment is actually configured with", () => {
+        expect(tierThresholdIsUnconditional(pow.lockoutTierThreshold)).toBe(
+            false,
+        );
     });
 });
 
@@ -82,7 +83,7 @@ describe("getDifficulty", () => {
     const quietSignals = {
         onlineCount: 0,
         ipConnectionCount: 0,
-        recentViolations: 0,
+        recentLockouts: 0,
     };
 
     it("returns baseDifficulty when no signal crosses its threshold", () => {
@@ -107,13 +108,22 @@ describe("getDifficulty", () => {
         ).toBe(Math.min(pow.baseDifficulty + 1, pow.maxDifficulty));
     });
 
-    it("adds one for a high recent violation count", () => {
+    it("adds one for an address that has served a lockout recently", () => {
         expect(
             getDifficulty({
                 ...quietSignals,
-                recentViolations: pow.violationRateThreshold,
+                recentLockouts: pow.lockoutTierThreshold,
             }),
         ).toBe(Math.min(pow.baseDifficulty + 1, pow.maxDifficulty));
+    });
+
+    it("leaves an address that has never been locked out at base", () => {
+        // The signal it replaced could not tell these apart: strikes are
+        // wiped when they arm a lockout, so a repeat offender returning from
+        // one looked exactly like somebody who had never misbehaved.
+        expect(getDifficulty({ ...quietSignals, recentLockouts: 0 })).toBe(
+            pow.baseDifficulty,
+        );
     });
 
     it("stacks multiple signals but never exceeds maxDifficulty", () => {
@@ -121,7 +131,7 @@ describe("getDifficulty", () => {
             getDifficulty({
                 onlineCount: pow.highLoadOnlineThreshold + 1,
                 ipConnectionCount: pow.highLoadIpConnectionThreshold + 10,
-                recentViolations: pow.violationRateThreshold + 10,
+                recentLockouts: pow.lockoutTierThreshold + 10,
             }),
         ).toBe(pow.maxDifficulty);
     });
@@ -131,7 +141,7 @@ describe("getDifficulty", () => {
             getDifficulty({
                 onlineCount: pow.highLoadOnlineThreshold,
                 ipConnectionCount: pow.highLoadIpConnectionThreshold - 1,
-                recentViolations: pow.violationRateThreshold - 1,
+                recentLockouts: pow.lockoutTierThreshold - 1,
             }),
         ).toBe(pow.baseDifficulty);
     });
