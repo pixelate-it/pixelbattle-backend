@@ -42,15 +42,16 @@ export const post: RouteOptions<
                     minimum: 0,
                     maximum: MAX_TIMESTAMP,
                 },
+                /* `nullable`, not `oneOf: [integer, null]`. Fastify's AJV
+                 * coerces types, and null coerces to 0 - which satisfies the
+                 * integer branch as well as the null one, so *both* matched
+                 * and oneOf refused the value for matching more than one. An
+                 * open-ended season could not be scheduled at all. */
                 endsAt: {
-                    oneOf: [
-                        {
-                            type: "integer",
-                            minimum: 0,
-                            maximum: MAX_TIMESTAMP,
-                        },
-                        { type: "null" },
-                    ],
+                    type: "integer",
+                    minimum: 0,
+                    maximum: MAX_TIMESTAMP,
+                    nullable: true,
                 },
             },
         },

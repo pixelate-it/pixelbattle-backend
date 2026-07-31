@@ -56,15 +56,12 @@ export const patch: RouteOptions<
                     minimum: 0,
                     maximum: MAX_TIMESTAMP,
                 },
+                // `nullable` rather than a oneOf - see post.route.ts.
                 endsAt: {
-                    oneOf: [
-                        {
-                            type: "integer",
-                            minimum: 0,
-                            maximum: MAX_TIMESTAMP,
-                        },
-                        { type: "null" },
-                    ],
+                    type: "integer",
+                    minimum: 0,
+                    maximum: MAX_TIMESTAMP,
+                    nullable: true,
                 },
             },
         },
