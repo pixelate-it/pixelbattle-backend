@@ -73,9 +73,12 @@ export const post: RouteOptions<
          * away to retry a name that will still be taken when they get back.
          * The name is the thing they can act on now.
          *
-         * Still only a message: the unique index below is what actually decides
-         * a name, since two founders can pass this check in the same tick. */
-        if (await request.server.repository.tags.findByName(name)) {
+         * A dissolved tag counts as holding its name: it keeps it on the
+         * leaderboard for as long as its pixels are on the canvas, and a second
+         * tag wearing it is the duplicate this was reported as. Still only a
+         * message - the unique index is what decides the case two founders take
+         * the same free name in one tick. */
+        if (await request.server.repository.tags.findNameHolder(name)) {
             throw new TagNameTakenError();
         }
 

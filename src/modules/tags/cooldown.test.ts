@@ -29,7 +29,8 @@ function makeRequest({
             repository: {
                 tags: {
                     findOwnedBy: async () => null,
-                    findByName: async () => (nameTaken ? { _id: 3n } : null),
+                    findNameHolder: async () =>
+                        nameTaken ? { _id: 3n } : null,
                     lastDisbandedBy: async () => disbandedAt,
                     create: async () => {
                         created = true;

@@ -71,10 +71,14 @@ export class TagRepository extends BaseRepository<MongoTag> {
             { key: { owner: 1, disbandedAt: -1 } },
         ]);
 
-        /* Unique among *live* tags only, so disbanding a tag frees its name
-         * without renaming the document - historical pixels keep resolving to
-         * the name they were painted under. Verified against MongoDB 7 that
-         * unique + collation + partialFilterExpression coexist. */
+        /* Unique among *live* tags only. Not because a disband frees the name -
+         * the routes refuse one a dissolved tag still holds, see
+         * findNameHolder - but because a total index cannot be built over a
+         * database that already contains such a pair, and this one has them
+         * from before that rule existed. What the index is for is deciding the
+         * race the routes cannot: two founders taking the same free name in the
+         * same tick. Verified against MongoDB 7 that unique + collation +
+         * partialFilterExpression coexist. */
         const name: IndexDescription = {
             key: { name: 1 },
             name: NAME_INDEX,
@@ -153,6 +157,19 @@ export class TagRepository extends BaseRepository<MongoTag> {
             { name, disbandedAt: null },
             { collation: NAME_COLLATION },
         );
+    }
+
+    /**
+     * Whatever tag holds this name, dissolved or not.
+     *
+     * `findByName` is about reaching a tag; this is about whether a name may be
+     * taken, and a disbanded tag still has a claim on its own. The document
+     * keeps the name so the pixels painted under it keep resolving to it - so a
+     * second tag wearing the same name puts two of them on one leaderboard,
+     * indistinguishable except for which one has a page.
+     */
+    async findNameHolder(name: string) {
+        return this.collection.findOne({ name }, { collation: NAME_COLLATION });
     }
 
     /** A tag by id, or null if it never existed or has been disbanded. */

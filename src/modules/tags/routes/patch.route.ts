@@ -52,6 +52,21 @@ export const patch: RouteOptions<
     async handler(request, response) {
         const tag = await requireOwnedTag(request, request.params.id);
 
+        /* The unique index only covers live tags, so renaming onto the name of
+         * a dissolved one slipped straight through it - which is how two tags
+         * called #Sevlig ended up on one leaderboard. A dissolved tag keeps its
+         * name for as long as its pixels do, so it is not free to take.
+         *
+         * Its own document is not in its way: a rename that only changes the
+         * case of the name it already has is still a rename. */
+        if (request.body.name !== undefined) {
+            const holder = await request.server.repository.tags.findNameHolder(
+                request.body.name,
+            );
+
+            if (holder && holder._id !== tag._id) throw new TagNameTakenError();
+        }
+
         try {
             const updated = await request.server.repository.tags.updateOne(
                 { _id: tag._id },
