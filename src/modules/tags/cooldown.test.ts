@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { config } from "@core/config";
-import { TagDisbandCooldownError } from "@core/errors/api";
+import { TagDisbandCooldownError, TagNameTakenError } from "@core/errors/api";
 import { UserRole } from "@modules/users/entity";
 import { post } from "./routes/post.route";
 
@@ -17,6 +17,7 @@ const DAY = 24 * 60 * 60 * 1000;
 function makeRequest({
     role = UserRole.User,
     disbandedAt = null as Date | null,
+    nameTaken = false,
 }) {
     let created = false;
 
@@ -28,6 +29,7 @@ function makeRequest({
             repository: {
                 tags: {
                     findOwnedBy: async () => null,
+                    findByName: async () => (nameTaken ? { _id: 3n } : null),
                     lastDisbandedBy: async () => disbandedAt,
                     create: async () => {
                         created = true;
@@ -101,6 +103,20 @@ describe("founding a tag after a disband", () => {
         await attempt.run();
 
         expect(attempt.wasCreated()).toBe(true);
+    });
+
+    test("yields to a name that is taken anyway", async () => {
+        /* Both refusals are true here. The cooldown's - "come back in a week" -
+         * would send someone off to retry a name that is still someone else's
+         * when they get back, which is how this was reported as the cooldown
+         * firing on a tag nobody had disbanded. */
+        const attempt = makeRequest({
+            disbandedAt: new Date(Date.now() - 1000),
+            nameTaken: true,
+        });
+
+        expect(attempt.run()).rejects.toBeInstanceOf(TagNameTakenError);
+        expect(attempt.wasCreated()).toBe(false);
     });
 
     test("is long enough to make cycling names expensive", async () => {

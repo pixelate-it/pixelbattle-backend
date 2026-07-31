@@ -68,6 +68,17 @@ export const post: RouteOptions<
         // Founding is joining; an explicit leave first keeps that unsurprising.
         if (user.tag !== null) throw new AlreadyInTagError();
 
+        /* Before the cooldown, deliberately. Both refusals can be true at once,
+         * and the cooldown's answer - "try again in a week" - sends someone
+         * away to retry a name that will still be taken when they get back.
+         * The name is the thing they can act on now.
+         *
+         * Still only a message: the unique index below is what actually decides
+         * a name, since two founders can pass this check in the same tick. */
+        if (await request.server.repository.tags.findByName(name)) {
+            throw new TagNameTakenError();
+        }
+
         /* Dissolving a tag frees its name at once, so without a cost attached
          * one account can churn through names as fast as it can type. Staff are
          * exempt: they clean these up, and the cooldown exists to slow abuse
