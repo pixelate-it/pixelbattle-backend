@@ -80,6 +80,33 @@ export class GameService {
     public async attach(canvas: CanvasService) {
         this.canvas = canvas;
 
+        /* Only start() names the recording a game owns, so a season that
+         * became current without passing through it - the boot bootstrap, a
+         * document predating the field - carries none. That is not a cosmetic
+         * gap: the aggregation job reads the season's own `recording` and
+         * nothing else, so such a season ends as statsError "no_recording"
+         * with nothing to show for however long it ran.
+         *
+         * The canvas' recording is by definition the one this season is being
+         * played on - recover() refuses a file belonging to another game and
+         * rolls a fresh one - so it is the name to adopt. */
+        const rolling = canvas.recording?.filename ?? null;
+
+        if (
+            this.current.status === GameStatus.Running &&
+            !this.current.recording &&
+            rolling
+        ) {
+            this.app.log.warn(
+                { game: this.current._id.toString(), recording: rolling },
+                "game.recording_adopted",
+            );
+
+            this.current = await this.save(this.current._id, {
+                recording: rolling,
+            });
+        }
+
         /* recover() trusts the recording over the database for canvas size, so
          * a season expanded before an unclean shutdown comes back at its real
          * size. Reconcile the two - but only ever upwards, on both sides: a

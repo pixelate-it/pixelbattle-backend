@@ -145,6 +145,7 @@ function makeCanvas(width = 100, height = 100) {
             return { x: 0, y: 0 };
         },
         recording: {
+            filename: "1753531200000.mltn" as string | null,
             roll: async () => {
                 calls.push("roll");
                 return "1753531200000.mltn";
@@ -359,6 +360,50 @@ describe("GameService scheduling", () => {
 
         return { service, store, canvas };
     };
+
+    test("adopts the recording it is being played on", async () => {
+        /* Only start() names a game's recording, so one that became current
+         * without passing through it - the boot bootstrap - carried none. The
+         * aggregation job reads that name and nothing else, so the season
+         * ended as statsError "no_recording" with nothing to show for it. */
+        const { store } = await attach([
+            makeGame({
+                _id: 1n,
+                status: GameStatus.Running,
+                startedAt: new Date(NOW - MINUTE),
+                recording: null,
+            }),
+        ]);
+
+        expect(store.get(1n)!.recording).toBe("1753531200000.mltn");
+    });
+
+    test("leaves a recording it already has alone", async () => {
+        const { store } = await attach([
+            makeGame({
+                _id: 1n,
+                status: GameStatus.Running,
+                startedAt: new Date(NOW - MINUTE),
+                recording: "its-own.mltn",
+            }),
+        ]);
+
+        expect(store.get(1n)!.recording).toBe("its-own.mltn");
+    });
+
+    test("does not hand a recording to a season that is over", async () => {
+        // Between seasons the canvas keeps rolling; that file is not theirs.
+        const { store } = await attach([
+            makeGame({
+                _id: 1n,
+                status: GameStatus.Ended,
+                endedAt: new Date(NOW - MINUTE),
+                recording: null,
+            }),
+        ]);
+
+        expect(store.get(1n)!.recording).toBeNull();
+    });
 
     test("starts a scheduled game once its time arrives", async () => {
         const { service, canvas, store } = await attach([
