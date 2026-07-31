@@ -96,6 +96,7 @@ export async function planRollback(
 ): Promise<RollbackPlan> {
     const state = new Map<number, RestoredPixel>();
     let expandedAfterCutoff = false;
+    let sized = false;
 
     const record = (pixel: PixelData, at: number | null) => {
         if (pixel.id == null || !targets.has(pixel.id)) return;
@@ -113,9 +114,23 @@ export async function planRollback(
     for await (const event of events) {
         if (event.type === "resize") {
             if (event.at !== null && event.at > since) {
+                /* Every recording opens with a sizing keyframe, so the first
+                 * one is the addressing rather than a change to it. A window
+                 * reaching back past the start of the season lands here - the
+                 * hour a game begins, any window at all does - and reading that
+                 * as an expansion refused the whole rollback, count and all.
+                 *
+                 * Nothing in the recording predates the cutoff, so every target
+                 * falls through to blank below. That answer is the same in any
+                 * addressing, which is what makes stopping here safe even if
+                 * the canvas was expanded later on. */
+                if (!sized) break;
+
                 expandedAfterCutoff = true;
                 break;
             }
+
+            sized = true;
 
             /* A sized keyframe rebuilds the canvas from scratch and carries
              * everything that survived, so every earlier state is superseded -

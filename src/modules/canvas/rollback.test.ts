@@ -161,9 +161,19 @@ describe("planRollback", () => {
     test("refuses when the canvas was expanded after the cutoff", async () => {
         /* Ids are y * width + x, so an expansion re-addresses everything. The
          * live canvas' ids and the pre-expansion state cannot be lined up, and
-         * the recording does not say which anchor was used. */
+         * the recording does not say which anchor was used.
+         *
+         * The opening sizing keyframe is what makes the second one an
+         * expansion - a recording always has the first. */
         const { expandedAfterCutoff } = await plan(
             [
+                {
+                    type: "resize",
+                    at: CUTOFF - 60_000,
+                    width: 10,
+                    height: 10,
+                    pixels: [],
+                },
                 {
                     type: "resize",
                     at: CUTOFF + 60_000,
@@ -176,6 +186,42 @@ describe("planRollback", () => {
         );
 
         expect(expandedAfterCutoff).toBe(true);
+    });
+
+    test("takes a window reaching past the start of the recording", async () => {
+        /* The season's own opening keyframe is not an expansion, however far
+         * back the window reaches. Reading it as one refused every rollback in
+         * a game's first hours - which is exactly when one is wanted, and it
+         * took the preview count down with it. */
+        const { restore, expandedAfterCutoff } = await plan(
+            [
+                {
+                    type: "resize",
+                    at: CUTOFF + 60_000,
+                    width: 10,
+                    height: 10,
+                    // Whatever the season opened with is newer than the cutoff.
+                    pixels: [px(4, 0x111111, HUMAN)],
+                },
+                {
+                    type: "delta",
+                    at: CUTOFF + 120_000,
+                    changes: [px(4, 0x000000, BOT)],
+                },
+            ],
+            [4],
+        );
+
+        expect(expandedAfterCutoff).toBe(false);
+        expect(restore).toEqual([
+            {
+                id: 4,
+                color: BLANK_COLOR,
+                author: null,
+                tag: null,
+                placedAt: null,
+            },
+        ]);
     });
 
     test("re-bases on an expansion that happened before the cutoff", async () => {
