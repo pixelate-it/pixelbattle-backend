@@ -5,6 +5,15 @@ interface TagStanding {
     name: string | null;
     color: string | null;
     count: number;
+    /**
+     * Whether the tag behind these pixels has since been dissolved.
+     *
+     * A disband frees the name at once, so a live tag may already be wearing
+     * it - which is how the same name comes to sit in two rows of one board.
+     * Without this the two are indistinguishable, and the dead one is a link
+     * to a tag page that 404s.
+     */
+    disbanded: boolean;
 }
 
 interface Leaderboard {
@@ -31,7 +40,8 @@ const TTL = 15_000;
  */
 let cached: { value: Promise<Leaderboard>; expires: number } | null = null;
 
-async function build(app: FastifyInstance): Promise<Leaderboard> {
+/** Exported for the tests; the route reaches it through the cache below. */
+export async function build(app: FastifyInstance): Promise<Leaderboard> {
     const counts = new Map<bigint, number>();
     let used = 0;
     let unused = 0;
@@ -56,10 +66,16 @@ async function build(app: FastifyInstance): Promise<Leaderboard> {
      * they were painted under. */
     const documents = await app.repository.tags.collection
         .find({ _id: { $in: [...counts.keys()] } })
-        .project<{ _id: bigint; name: string; color: string | null }>({
+        .project<{
+            _id: bigint;
+            name: string;
+            color: string | null;
+            disbandedAt: Date | null;
+        }>({
             _id: 1,
             name: 1,
             color: 1,
+            disbandedAt: 1,
         })
         .toArray();
 
@@ -91,6 +107,9 @@ async function build(app: FastifyInstance): Promise<Leaderboard> {
             name: byId.get(id)!.name,
             color: byId.get(id)!.color,
             count,
+            /* A legacy document predating the field reads as live, which is
+             * what it was: the column was added with the disband flow. */
+            disbanded: (byId.get(id)!.disbandedAt ?? null) !== null,
         })),
     };
 }
