@@ -85,7 +85,18 @@ function timingPenalty(
 export const pixel: WebSocketOperation = {
     payload: "pixel",
     async handler({ message, socket, request, tid }) {
-        if (!request.auth.sid || !request.user) throw new UserNotFoundError();
+        /* Read once and guarded: `auth` is null whenever the token did not
+         * verify at connect time, which an authenticated-looking client
+         * reaches all on its own - the access token expires while the tab is
+         * open, the reconnect races its own refresh, and the socket comes up
+         * unauthenticated while the page still believes it is signed in. Every
+         * placement then threw a TypeError instead of an error the client
+         * could be told about, and since only a WebSocketError is answered,
+         * the ack the client was waiting on simply never came: five seconds
+         * later it declared the connection dead and reconnected, into exactly
+         * the same state. */
+        const auth = request.auth;
+        if (!auth?.sid || !request.user) throw new UserNotFoundError();
 
         /* Cheap, but deliberately behind the identity check: an unauthenticated
          * socket has no business learning the season's state from which error
@@ -95,7 +106,7 @@ export const pixel: WebSocketOperation = {
             throw new GameNotRunningError();
 
         const session = await request.server.repository.sessions.findById(
-            BigInt(request.auth.sid),
+            BigInt(auth.sid),
         );
         if (!session)
             throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */

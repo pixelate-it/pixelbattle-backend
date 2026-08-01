@@ -3,7 +3,7 @@ import fastifyWebsocket, { type WebSocket } from "@fastify/websocket";
 import type { FastifyBaseLogger } from "fastify";
 import { WebSocketError } from "@core/errors";
 import { bindUser } from "@core/hooks";
-import { Envelope } from "@proto";
+import { Envelope, ErrorCode } from "@proto";
 import { broadcast, getIpAddress, pow, TemporaryId, webhook } from "@utils";
 import { EscalatingLockout } from "@utils/cooldown";
 import { SocketCloseCode } from "@protocol";
@@ -382,8 +382,24 @@ export const websocket = fp(
                                     message,
                                     tid,
                                 }).catch((err) => {
+                                    /* Anything that is not a WebSocketError is
+                                     * a bug in the handler, and it used to be
+                                     * logged and dropped. The client is
+                                     * waiting on a correlated ack, though, so
+                                     * dropping it is not "the request failed"
+                                     * but "the connection went quiet": five
+                                     * seconds later the frontend gives up on
+                                     * the socket, reconnects into the same
+                                     * bug, and after ten of those tells the
+                                     * player they have no connection. One bad
+                                     * handler should cost one refused
+                                     * placement, not the session. */
                                     if (!(err instanceof WebSocketError))
-                                        return console.error(err);
+                                        request.log.error(
+                                            { err, op },
+                                            "ws.operation_failed",
+                                        );
+
                                     if (socket.readyState !== socket.OPEN)
                                         return;
 
@@ -391,7 +407,15 @@ export const websocket = fp(
                                         id: tid.nextId,
                                         timestamp: Date.now(),
                                         correlationId: message.id,
-                                        error: buildError(err),
+                                        error:
+                                            err instanceof WebSocketError
+                                                ? buildError(err)
+                                                : // Nothing more specific to
+                                                  // say: the client's own
+                                                  // fallback copy covers it.
+                                                  {
+                                                      code: ErrorCode.ERROR_CODE_UNSPECIFIED,
+                                                  },
                                     }).finish();
 
                                     socket.send(errorMessage);

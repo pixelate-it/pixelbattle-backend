@@ -9,7 +9,17 @@ type jwt = {
 declare module "fastify" {
     interface FastifyRequest {
         user: MongoUser | null;
-        auth: jwt;
+        /* Null until a token actually verifies - @fastify/jwt decorates the
+         * request (as `auth`, see the plugin's decoratorName) with null, and
+         * the hook below swallows every verification failure, so a request
+         * with no cookie, an expired one or a forged one arrives here with
+         * this still null and `user` with it.
+         *
+         * Typed non-null once, which is how `request.auth.sid` came to be
+         * written without a guard: a socket whose token had expired by the
+         * time it connected then threw a TypeError out of the pixel handler
+         * on every placement. */
+        auth: jwt | null;
     }
 }
 

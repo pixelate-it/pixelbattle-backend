@@ -67,7 +67,7 @@ export const patch: RouteOptions<
                 username: {
                     type: "string",
                     minLength: 3,
-                    maxLength: 32,
+                    maxLength: 16,
                     pattern: USERNAME_PATTERN,
                 },
                 avatar: {
