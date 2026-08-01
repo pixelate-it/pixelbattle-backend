@@ -42,7 +42,6 @@ function makeRequest({
                             joinMode: 0,
                             color: null,
                             memberCount: 1,
-                            createdAt: new Date(NOW),
                             disbandedAt: null,
                         };
                     },

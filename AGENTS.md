@@ -64,6 +64,8 @@ Each feature module follows the same shape: `entity.ts` (Mongo document type + e
 
 IDs are Snowflake-style bigints (`@shared`'s `Snowflake`, seeded from `config.workerId`), not Mongo ObjectIds. `BigInt.prototype.toJSON` is patched in `src/core/extends.ts` (imported first in `src/core/index.ts`) so bigints serialize as strings in JSON responses.
 
+**No entity stores a `createdAt`** — an id is minted at insert time, so `createdAt(_id)` (`@utils`) already is it, and a stored copy is the same millisecond written twice with room to drift. Sorting by `_id` is creation order for the same reason and rides the primary key, so listings use it (`LIST_ORDER` in `tags/repository.ts`, the pending-request queue) instead of a date leg. Serializers still *send* `createdAt`, derived — the wire format is unchanged, since the `preSerialization` hook renders a `Date` as epoch ms either way. Event times that are not creation (`disbandedAt`, `resolvedAt`, `revokedAt`, `endedAt`, `lastUsed`) are of course stored. The trade is that `Snowflake`'s epoch is now load-bearing for historical timestamps, not just new ids. `dropIndexIfExists` (`@core/database`) is how a repository retires an index built on a field that no longer exists — `createIndexes` only ever adds.
+
 ### Auth flow
 
 JWT is verified per-request by the `bindUser` hook (`src/core/hooks/bindUser.ts`), which sets `request.user` (nullable) — it does **not** reject unauthenticated requests. Two composable hooks build on it:

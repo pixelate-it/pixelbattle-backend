@@ -6,6 +6,11 @@ export enum TagJoinMode {
     Request = 1,
 }
 
+/**
+ * No `createdAt` here or on `MongoTagRequest`: `_id` is a snowflake minted at
+ * insert time, so `createdAt(_id)` from `@utils` already is it. Listings sort
+ * by `_id` for the same reason. The fields below are the ones nothing derives.
+ */
 export interface MongoTag {
     _id: bigint;
     name: string;
@@ -35,8 +40,6 @@ export interface MongoTag {
      */
     memberCount: number;
 
-    createdAt: Date;
-
     /**
      * Set when the tag is disbanded, which frees its name for reuse.
      *
@@ -62,7 +65,6 @@ export interface MongoTagRequest {
     tag: bigint;
     user: bigint;
     status: TagRequestStatus;
-    createdAt: Date;
     resolvedAt: Date | null;
     resolvedBy: bigint | null;
 }

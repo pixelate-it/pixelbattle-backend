@@ -1,4 +1,5 @@
 import type { MongoUser } from "@modules/users/entity";
+import { createdAt } from "@utils";
 import type { MongoTag, MongoTagRequest } from "../entity";
 
 export type OwnerRef = Pick<
@@ -39,7 +40,9 @@ export function serializeTag(
         joinMode: tag.joinMode,
         color: tag.color,
         memberCount: tag.memberCount,
-        createdAt: tag.createdAt,
+        /* Derived, not stored - the wire format is unchanged either way, since
+         * the preSerialization hook renders any Date as epoch ms. */
+        createdAt: createdAt(tag._id),
         ...(extra.pendingRequests !== undefined
             ? { pendingRequests: extra.pendingRequests }
             : {}),
@@ -59,7 +62,7 @@ export function serializeTagRequest(
         _id: request._id,
         tag: request.tag,
         status: request.status,
-        createdAt: request.createdAt,
+        createdAt: createdAt(request._id),
         user: user ? { _id: user._id, username: user.username } : null,
     };
 }

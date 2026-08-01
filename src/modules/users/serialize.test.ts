@@ -12,7 +12,6 @@ const TAG: MongoTag = {
     joinMode: TagJoinMode.Public,
     color: "#ff0000",
     memberCount: 1,
-    createdAt: new Date("2026-07-26T12:00:00.000Z"),
     disbandedAt: null,
 };
 

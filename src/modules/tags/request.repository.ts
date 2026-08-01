@@ -1,4 +1,4 @@
-import { BaseRepository } from "@core/database";
+import { BaseRepository, dropIndexIfExists } from "@core/database";
 import type { Collection } from "mongodb";
 import { snowflake } from "@utils";
 import { TagRequestStatus, type MongoTagRequest } from "./entity";
@@ -12,9 +12,21 @@ export class TagRequestRepository extends BaseRepository<MongoTagRequest> {
     }
 
     static async init(collection: Collection<MongoTagRequest>) {
+        /* Same removal as on tags: `createdAt` duplicated the millisecond
+         * already in `_id` - see `createdAt` in @utils - so the field and the
+         * index leg built on it both go, oldest-first now falling out of the
+         * id. Dropped by its old default name, before the replacement is
+         * built, so the two do not sit side by side. */
+        await dropIndexIfExists(collection, "tag_1_status_1_createdAt_1");
+
+        await collection.updateMany(
+            { createdAt: { $exists: true } } as object,
+            { $unset: { createdAt: "" } } as object,
+        );
+
         await collection.createIndexes([
-            // The owner's queue.
-            { key: { tag: 1, status: 1, createdAt: 1 } },
+            // The owner's queue, oldest application first.
+            { key: { tag: 1, status: 1, _id: 1 } },
             // "have I applied anywhere?"
             { key: { user: 1, status: 1 } },
             /* One *pending* request per pair. Partial rather than plain unique
@@ -38,7 +50,6 @@ export class TagRequestRepository extends BaseRepository<MongoTagRequest> {
             tag,
             user,
             status: TagRequestStatus.Pending,
-            createdAt: new Date(),
             resolvedAt: null,
             resolvedBy: null,
         });
@@ -47,7 +58,7 @@ export class TagRequestRepository extends BaseRepository<MongoTagRequest> {
     async findPending(tag: bigint, limit = 25, skip = 0) {
         return this.collection
             .find({ tag, status: TagRequestStatus.Pending })
-            .sort({ createdAt: 1 })
+            .sort({ _id: 1 })
             .skip(skip)
             .limit(limit)
             .toArray();

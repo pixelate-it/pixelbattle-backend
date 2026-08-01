@@ -1,4 +1,4 @@
-import { BaseRepository } from "@core/database";
+import { BaseRepository, dropIndexIfExists } from "@core/database";
 import type { Collection } from "mongodb";
 import type { MongoBan } from "./entity";
 import { snowflake } from "@utils";
@@ -12,10 +12,15 @@ export class BanRepository extends BaseRepository<MongoBan> {
     }
 
     static async init(collection: Collection<MongoBan>) {
+        /* Indexed a field no ban has ever had: `MongoBan` carries no
+         * `createdAt` and `create` never wrote one, so this covered zero
+         * documents and nothing sorted by it. When a ban's age is wanted it is
+         * `createdAt(_id)`, and `_id` order is that same order for free. */
+        await dropIndexIfExists(collection, "createdAt_-1");
+
         await collection.createIndexes([
             { key: { player: 1 } },
             { key: { until: 1 } },
-            { key: { createdAt: -1 } },
         ]);
 
         return new BanRepository(collection);

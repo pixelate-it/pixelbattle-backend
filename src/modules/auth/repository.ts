@@ -49,7 +49,6 @@ export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
             ip: ip ?? null,
             ua: ua ?? null,
             lastUsed: new Date(),
-            createdAt: new Date(),
         });
     }
 

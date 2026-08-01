@@ -1,2 +1,3 @@
 export * from "./base.cache.ts";
 export * from "./base.repository";
+export * from "./drop-index";

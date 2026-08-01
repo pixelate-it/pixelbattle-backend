@@ -1,7 +1,6 @@
 import { BaseRepository } from "@core/database";
 import { escapeRegExp } from "es-toolkit";
 import type { Collection, IndexDescription } from "mongodb";
-import { Snowflake } from "@shared";
 import { snowflake } from "@utils";
 import { TagJoinMode, type MongoTag } from "./entity";
 
@@ -20,8 +19,14 @@ export const DUPLICATE_KEY = 11000;
 export const NAME_COLLATION = { locale: "en", strength: 2 } as const;
 
 /* Biggest first, oldest breaking the tie - shared by the listing and the
- * search so a tag does not jump around depending on how it was reached. */
-const LIST_ORDER = { memberCount: -1, createdAt: 1 } as const;
+ * search so a tag does not jump around depending on how it was reached.
+ *
+ * `_id` is the age: a snowflake sorts by the millisecond it was minted, so
+ * this is the order a stored `createdAt` would have given, off the primary key
+ * instead of a third index leg. Two tags founded in the same millisecond break
+ * by worker and sequence, which is arbitrary - but so is any tie-break there.
+ */
+const LIST_ORDER = { memberCount: -1, _id: 1 } as const;
 
 /**
  * Matches live tags whose name contains `query`, ignoring case.
@@ -62,6 +67,15 @@ export class TagRepository extends BaseRepository<MongoTag> {
             {
                 $rename: { colour: "color" },
             } as object,
+        );
+
+        /* `createdAt` was stored until it was noticed that every document's
+         * `_id` already carries the same millisecond - see `createdAt` in
+         * @utils. Dropped rather than left in place: a second copy of a value
+         * nothing writes any more is a copy that quietly stops matching. */
+        await collection.updateMany(
+            { createdAt: { $exists: true } } as object,
+            { $unset: { createdAt: "" } } as object,
         );
 
         await collection.createIndexes([
@@ -142,7 +156,6 @@ export class TagRepository extends BaseRepository<MongoTag> {
                     joinMode: TagJoinMode.Public,
                     color: null,
                     memberCount: 0,
-                    createdAt: new Date(Snowflake.decode(tag._id).timestamp),
                     disbandedAt: null,
                 },
             } as object);
@@ -216,7 +229,6 @@ export class TagRepository extends BaseRepository<MongoTag> {
             color: data.color,
             // The founder is its first member, joined in the same flow.
             memberCount: 1,
-            createdAt: new Date(),
             disbandedAt: null,
         });
     }
