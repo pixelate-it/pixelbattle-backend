@@ -1,5 +1,6 @@
 import fp from "fastify-plugin";
 import fastifyWebsocket, { type WebSocket } from "@fastify/websocket";
+import type { FastifyBaseLogger } from "fastify";
 import { WebSocketError } from "@core/errors";
 import { bindUser } from "@core/hooks";
 import { Envelope } from "@proto";
@@ -24,19 +25,107 @@ const ipLockout = new EscalatingLockout<string>(
     config.security.websocket.lockout,
 );
 
+/* Why a strike was recorded. Carried into the log line and the webhook because
+ * a lockout is reported by the player it hit ("I just opened the site and got
+ * blocked"), and without this the server cannot say which rule fired - the
+ * lockout is the only thing that leaves a trace, three strikes after the fact. */
+export type ViolationReason =
+    | "origin_missing"
+    | "pow_nonce"
+    | "pow_malformed"
+    | "non_binary"
+    | "packet_size"
+    | "rate_limit"
+    | "missing_timestamp"
+    | "payload_shape"
+    | "unknown_operation"
+    | "decode_failed";
+
 // Records a violation and, only when it actually arms or escalates a lockout,
 // fires the (optional) security webhook. Fire-and-forget with a swallowed
 // catch so a webhook hiccup never touches the socket path.
-function violation(ip: string) {
+function violation(
+    ip: string,
+    reason: ViolationReason,
+    log: FastifyBaseLogger,
+) {
     const transition = ipLockout.recordViolation(ip);
+
+    log.warn(
+        {
+            ip,
+            reason,
+            strikes: ipLockout.activeViolationCount(ip),
+            lockedOut: transition !== null,
+        },
+        "ws.violation",
+    );
+
     if (transition)
         webhook.security
             .lockout({
                 ip,
+                reason,
                 tier: transition.tier,
                 durationMs: transition.durationMs,
             })
             .catch(() => {});
+}
+
+/**
+ * Tracks how far one connection's clock sits from ours, and returns the offset
+ * to carry into the next envelope.
+ *
+ * This used to be an enforcement rule: an envelope stamped outside
+ * `maxPastDrift`/`maxFutureDrift` of server time closed the socket **and** cost
+ * the address a strike. That made the player's wall clock a protocol
+ * requirement, which is not something a player has any control over - a Windows
+ * desktop resyncs about once a week and is routinely seconds fast, and every
+ * frame it sends in that state is a strike. Three of them - a reload, a tab
+ * switch, an "online" event - and the whole address is locked out of the game
+ * for escalating minutes, having done nothing. A network stall gets there the
+ * same way from the other side: frames already queued in the send buffer land
+ * with timestamps as old as the stall.
+ *
+ * Nothing on the server reads this timestamp - it feeds no cooldown, no
+ * ordering, no persistence - so the only thing enforcement bought was the
+ * replay of a frame inside a live socket, which the per-user cooldown already
+ * bounds. It is telemetry now: the skew is logged (once per connection, plus
+ * any later jump) so a desynced population stays visible, and the offset is
+ * re-based on each jump so a clock that steps mid-session doesn't spam.
+ */
+function observeClock({
+    clientTimestamp,
+    previousOffset,
+    ip,
+    log,
+}: {
+    clientTimestamp: number;
+    previousOffset: number | null;
+    ip: string;
+    log: FastifyBaseLogger;
+}): number {
+    const { maxPastDrift, maxFutureDrift } = config.security.websocket;
+    const offset = clientTimestamp - Date.now();
+
+    // First envelope: this is the connection's baseline, whatever it is.
+    if (previousOffset === null) {
+        if (offset > maxFutureDrift || offset < -maxPastDrift)
+            log.info({ ip, offsetMs: offset }, "ws.clock_skew");
+
+        return offset;
+    }
+
+    if (
+        offset > previousOffset + maxFutureDrift ||
+        offset < previousOffset - maxPastDrift
+    )
+        log.info(
+            { ip, offsetMs: offset, previousOffsetMs: previousOffset },
+            "ws.clock_jump",
+        );
+
+    return offset;
 }
 
 function acquireIpSlot(ip: string): boolean {
@@ -80,11 +169,24 @@ export const websocket = fp(
 
             app.addHook("onRequest", async (request, reply) => {
                 const origin = request.headers.origin;
+                if (origin === config.frontend.origin) return;
 
-                if (!origin || origin !== config.frontend.origin) {
-                    violation(getIpAddress(request));
-                    return reply.code(403).send();
-                }
+                const ip = getIpAddress(request);
+
+                /* A *missing* Origin is a script: every browser sends one on an
+                 * upgrade, so that one still costs a strike. A *mismatched* one
+                 * is a real browser pointed at the wrong host - a preview
+                 * deploy, a stale bookmark, www vs apex - and striking it was a
+                 * trap: the upgrade is refused at HTTP, so the browser reports
+                 * only close code 1006 and the frontend retries it like any
+                 * other dropped connection, walking the address up the
+                 * escalation curve to the half-hour cap for a URL the player
+                 * cannot see is wrong. The 403 alone already costs the caller
+                 * everything the strike was buying. */
+                if (!origin) violation(ip, "origin_missing", request.log);
+                else request.log.warn({ ip, origin }, "ws.origin_mismatch");
+
+                return reply.code(403).send();
             });
 
             app.get(
@@ -102,7 +204,14 @@ export const websocket = fp(
                     const ip = getIpAddress(request);
 
                     if (ipLockout.isLockedOut(ip)) {
-                        socket.close(SocketCloseCode.LOCKED_OUT, "locked out");
+                        /* The remaining time rides along in the close reason so
+                         * the client can say how long it is out for and come
+                         * back on its own when it expires, instead of leaving
+                         * the tab dead until someone thinks to reload. */
+                        socket.close(
+                            SocketCloseCode.LOCKED_OUT,
+                            String(ipLockout.remainingLockoutMs(ip)),
+                        );
                         return;
                     }
 
@@ -178,14 +287,14 @@ export const websocket = fp(
                                 !nonce ||
                                 !pow.check(challenge, nonce, difficulty)
                             ) {
-                                violation(ip);
+                                violation(ip, "pow_nonce", request.log);
                                 return socket.close(1008);
                             }
 
                             solved = true;
                             clearTimeout(timeout);
                         } catch {
-                            violation(ip);
+                            violation(ip, "pow_malformed", request.log);
                             return socket.close(1007);
                         }
 
@@ -198,15 +307,18 @@ export const websocket = fp(
 
                         let messageWindowStart = Date.now();
                         let messageCount = 0;
+                        /* This connection's clock as observed, not as assumed:
+                         * see `observeClock` below. */
+                        let clockOffset: number | null = null;
 
                         socket.on("message", (data: Uint8Array, isBinary) => {
                             try {
                                 if (!isBinary) {
-                                    violation(ip);
+                                    violation(ip, "non_binary", request.log);
                                     return socket.close(1003);
                                 }
                                 if (!isValidPacket(data.byteLength)) {
-                                    violation(ip);
+                                    violation(ip, "packet_size", request.log);
                                     return socket.close(1007);
                                 }
 
@@ -221,44 +333,40 @@ export const websocket = fp(
                                     config.security.websocket
                                         .maxMessagesPerSecond
                                 ) {
-                                    violation(ip);
+                                    violation(ip, "rate_limit", request.log);
                                     return socket.close(1008, "rate limit");
                                 }
 
                                 const message = Envelope.decode(data);
 
                                 if (!message.timestamp) {
-                                    violation(ip);
+                                    violation(
+                                        ip,
+                                        "missing_timestamp",
+                                        request.log,
+                                    );
                                     return socket.close(1003);
                                 }
 
-                                const clientTimestamp = Number(
-                                    message.timestamp,
-                                );
-                                const serverTimestamp = Date.now();
-
-                                if (
-                                    clientTimestamp <
-                                        serverTimestamp -
-                                            config.security.websocket
-                                                .maxPastDrift ||
-                                    clientTimestamp >
-                                        serverTimestamp +
-                                            config.security.websocket
-                                                .maxFutureDrift
-                                ) {
-                                    violation(ip);
-                                    return socket.close(1003);
-                                }
+                                clockOffset = observeClock({
+                                    clientTimestamp: Number(message.timestamp),
+                                    previousOffset: clockOffset,
+                                    ip,
+                                    log: request.log,
+                                });
 
                                 if (message.payload !== "client") {
-                                    violation(ip);
+                                    violation(ip, "payload_shape", request.log);
                                     return socket.close(1003);
                                 }
 
                                 const { op } = message.client;
                                 if (op === undefined || !operations.has(op)) {
-                                    violation(ip);
+                                    violation(
+                                        ip,
+                                        "unknown_operation",
+                                        request.log,
+                                    );
                                     return socket.close(1003);
                                 }
 
@@ -297,7 +405,7 @@ export const websocket = fp(
                                         ),
                                     );
                             } catch {
-                                violation(ip);
+                                violation(ip, "decode_failed", request.log);
                                 socket.close(1007);
                             }
                         });
