@@ -9,11 +9,12 @@ import {
     UsernameTakenError,
 } from "@core/errors/api";
 import { UserRole } from "../entity";
+import {
+    USERNAME_MAX_LENGTH,
+    USERNAME_MIN_LENGTH,
+    USERNAME_PATTERN,
+} from "../username";
 import { serializeProfile } from "./serialize";
-
-/* Kept in sync with USERNAME_PATTERN in the frontend's src/utils/username.ts -
- * the client validates for feedback, this is the one that actually matters. */
-const USERNAME_PATTERN = "^[a-zA-Z0-9_.-]+$";
 
 /** Mongo's duplicate-key error, raised by the unique index on `username`. */
 const DUPLICATE_KEY = 11000;
@@ -66,8 +67,8 @@ export const patch: RouteOptions<
             properties: {
                 username: {
                     type: "string",
-                    minLength: 3,
-                    maxLength: 16,
+                    minLength: USERNAME_MIN_LENGTH,
+                    maxLength: USERNAME_MAX_LENGTH,
                     pattern: USERNAME_PATTERN,
                 },
                 avatar: {

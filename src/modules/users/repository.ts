@@ -2,6 +2,7 @@ import { randomInt } from "crypto";
 import { BaseRepository } from "@core/database";
 import type { Collection, IndexDescription } from "mongodb";
 import { UserRole, type MongoUser } from "./entity";
+import { fitUsername, suffixUsername } from "./username";
 
 const USERNAME_INDEX = "username_1";
 
@@ -94,10 +95,17 @@ export class UserRepository extends BaseRepository<MongoUser> {
         _id: bigint,
         data: { id: string; username: string },
     ) {
+        /* Cut to the length the API enforces before it is stored, not after:
+         * a provider's name can be twice the limit, and a user holding one
+         * could never edit their profile again - every PATCH they sent,
+         * including one setting the same name back, was refused for length. */
+        const base = fitUsername(data.username);
+
         for (let attempt = 0; attempt < UPSERT_ATTEMPTS; attempt++) {
+            // Suffixing trims the base rather than overflowing the limit.
             const username = attempt
-                ? `${data.username}${randomInt(1, 10_000)}`
-                : data.username;
+                ? suffixUsername(base, String(randomInt(1, 10_000)))
+                : base;
 
             try {
                 return await this.updateOne(

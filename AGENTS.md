@@ -75,6 +75,8 @@ JWT is verified per-request by the `bindUser` hook (`src/core/hooks/bindUser.ts`
 
 OAuth2 login (`src/modules/auth`) supports Discord, Google, Twitch, GitHub via `@fastify/oauth2`, one helper per provider in `helpers/`. Each provider's callback route upserts into `UserRepository` keyed by `connections.<provider>`.
 
+A username's shape lives in `src/modules/users/username.ts` (`USERNAME_PATTERN`, `USERNAME_MIN_LENGTH`, `USERNAME_MAX_LENGTH` — mirrored in the frontend's `src/utils/username.ts`, which validates for feedback only). **A name arriving through a login is not validated** — it is whatever the provider says, and providers allow longer than we do — so `upsert()` runs it through `fitUsername()` first, and the collision suffix through `suffixUsername()`, which trims the base instead of overflowing the limit. Storing an over-long name is not a cosmetic problem: `PATCH /users/:id` enforces the limit, so its owner could never edit their profile again, not even to set the same name back. Only the length is normalised — the pattern is deliberately not applied to existing names, since trimming characters would rename a good part of the player base on their next login.
+
 ### Canvas + WebSocket protocol
 
 The canvas is not stored pixel-by-pixel in Mongo during normal operation — it lives entirely in memory (`CanvasService.colors`, a flat `Uint8ClampedArray`, plus a `pixels: Map<number, PixelMeta>` for author/tag metadata) and is periodically flushed:
