@@ -164,6 +164,27 @@ describe("ReplaySession", () => {
         expect(await pixelAt(png, 1, 1, 2)).toEqual([255, 255, 255]);
     });
 
+    /* The scrubber's leftmost stop is the game's startedAt, which is a moment
+     * or two before the recording's own opening keyframe gets written. Read
+     * strictly, every chunk in the file is then in the future and there is
+     * nothing to render at all - and a canvas of no area is not an empty frame,
+     * it is sharp raising a 500 under the request. */
+    test("renders a blank canvas for a target before the opening keyframe", async () => {
+        const name = await write("start.mltn", [
+            header(),
+            // Written a second into the season, as a real one is.
+            sized(2, 2, [], NOW + 1000),
+            delta(NOW + MINUTE, [px(0, 0xff0000)]),
+        ]);
+
+        const png = await ReplaySession.open(name).render(NOW);
+        const meta = await sharp(png).metadata();
+
+        expect(meta.width).toBe(2);
+        expect(meta.height).toBe(2);
+        expect(await pixelAt(png, 0, 0, 2)).toEqual([255, 255, 255]);
+    });
+
     test("follows a canvas expansion", async () => {
         const name = await write("b.mltn", [
             header(),

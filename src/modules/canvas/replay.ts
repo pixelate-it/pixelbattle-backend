@@ -6,6 +6,7 @@ import {
     toRecordingEvents,
 } from "./reader";
 import { translate } from "@utils";
+import { EntityNotFoundError } from "@core/errors/api";
 
 /**
  * How many color snapshots to keep while scrubbing one recording.
@@ -104,6 +105,14 @@ export class ReplaySession {
 
         await this.seek(target);
 
+        /* No canvas at all. The opening keyframe is applied whatever the target
+         * (see seek), so reaching here means the recording never had one - an
+         * empty file, or one truncated back past it. Answered as a missing
+         * frame rather than left to sharp, which raises a 500 on a buffer of
+         * zero area. */
+        if (!this.width || !this.height)
+            throw new EntityNotFoundError("moment");
+
         const png = await sharp(Buffer.from(this.colors), {
             raw: {
                 width: this.width,
@@ -140,11 +149,22 @@ export class ReplaySession {
             /* A keyframe stamped after the target belongs to the future of the
              * moment being rendered - applying it would resize the canvas (or
              * repaint it) to a state that did not exist yet. Stop, exactly as
-             * for a late delta. */
+             * for a late delta.
+             *
+             * Unless nothing has established a size yet, in which case this is
+             * the recording's opening keyframe: the one chunk that says how big
+             * the canvas is, and the only thing standing between a target and a
+             * canvas of no area at all. The scrubber dragged to the very start
+             * of the season lands exactly there - a game's startedAt is a
+             * moment or two earlier than the first thing written for it - and
+             * what came back was not an empty frame but a 500, because sharp
+             * cannot encode a 0x0 image. That season opens blank anyway, so
+             * honouring a keyframe a few milliseconds early costs nothing. */
             if (
                 (event.type === "resize" || event.type === "keyframe") &&
                 event.at !== null &&
-                event.at > target
+                event.at > target &&
+                this.width !== 0
             ) {
                 break;
             }
