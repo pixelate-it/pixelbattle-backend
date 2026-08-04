@@ -1,5 +1,5 @@
 import type { RouteOptions } from "fastify";
-import { clients } from "@core/app";
+import { onlineCount } from "@core/app";
 import { serializeGame } from "./serialize";
 
 export const get: RouteOptions = {
@@ -14,12 +14,12 @@ export const get: RouteOptions = {
     handler(request, response) {
         return response.code(200).send({
             ...serializeGame(request.server.game),
-            /* Connected sockets, matching what the WebSocket broadcasts on
+            /* Signed-in players, matching what the WebSocket broadcasts on
              * every connect and disconnect. Clients keep one `online` field,
-             * so the two sources have to agree - serving registered players
+             * so the two sources have to agree - serving a different figure
              * here made the number jump the first time a socket event
              * overwrote it. */
-            online: clients.all.size,
+            online: onlineCount(),
         });
     },
 };

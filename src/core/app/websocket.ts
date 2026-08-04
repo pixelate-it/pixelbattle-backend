@@ -266,13 +266,7 @@ export const websocket = fp(
                             clients.auth.delete(request.user._id);
                         releaseIpSlot(ip);
 
-                        broadcast(
-                            Envelope.encode({
-                                id: 0,
-                                timestamp: Date.now(),
-                                server: { state: { online: clients.all.size } },
-                            }).finish(),
-                        );
+                        broadcastOnline();
 
                         clearTimeout(timeout);
                         clearTimeout(rotationTimer);
@@ -448,13 +442,7 @@ export const websocket = fp(
                             clients.auth.set(request.user._id, socket);
                         }
 
-                        broadcast(
-                            Envelope.encode({
-                                id: 0,
-                                timestamp: Date.now(),
-                                server: { state: { online: clients.all.size } },
-                            }).finish(),
-                        );
+                        broadcastOnline();
                     });
                 },
             );
@@ -467,6 +455,49 @@ export const clients = {
     all: new Set<WebSocket>(),
     auth: new Map<bigint, WebSocket>(),
 };
+
+/**
+ * The number shown to players as "online".
+ *
+ * Signed-in players, not open sockets. `clients.all` counts connections, and a
+ * connection is free: a browser with sixty tabs of the canvas open is sixty
+ * entries in it, and one person. That is not a hypothetical - it is how the
+ * counter was first found to be wrong - and nothing bounds it except
+ * `maxConnectionsPerIp`, which is sized for a household rather than for the
+ * honesty of a number on the header.
+ *
+ * `clients.auth` is keyed by user id and holds at most one socket per account
+ * (the duplicate-session kick sees to that), so it is a count of people by
+ * construction. Signed-out spectators are not counted at all - there is no
+ * identity to count them by, and an anonymous socket is exactly the one that
+ * costs nothing to open.
+ *
+ * Deliberately *not* what feeds `pow.getDifficulty`: that one is a load
+ * signal, and load is made of sockets.
+ */
+export function onlineCount() {
+    return clients.auth.size;
+}
+
+/* The last figure actually sent, so a connect or disconnect that does not move
+ * it - every anonymous socket, and the second tab of a signed-in player - stays
+ * off the wire instead of waking every client to tell it nothing changed. */
+let lastBroadcastOnline: number | null = null;
+
+function broadcastOnline() {
+    const online = onlineCount();
+    if (online === lastBroadcastOnline) return;
+
+    lastBroadcastOnline = online;
+
+    broadcast(
+        Envelope.encode({
+            id: 0,
+            timestamp: Date.now(),
+            server: { state: { online } },
+        }).finish(),
+    );
+}
 
 function buildError(err: WebSocketError) {
     const payload: any = { code: err.statusCode };
