@@ -1,6 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { requireTag, SNOWFLAKE_PARAM } from "../types";
+import { TagJoinMode } from "../entity";
 import { reconcileMembers } from "../service";
 import { serializeTag } from "./serialize";
 
@@ -34,16 +35,29 @@ export const getOne: RouteOptions<
          * advisory. */
         const reconciled = await reconcileMembers(request.server, tag);
 
-        const [pendingRequests, ownerUser] = await Promise.all([
+        const [pendingRequests, ownerUser, own] = await Promise.all([
             // Only the owner has any use for the size of their queue.
             request.user?._id === tag.owner
                 ? request.server.repository.tagRequests.countPending(tag._id)
                 : Promise.resolve(undefined),
             request.server.repository.users.findById(tag.owner),
+            /* And only a signed-in reader has an application of their own to
+             * ask about. Skipped entirely for a request-free tag, where there
+             * is no queue to be in. */
+            request.user && tag.joinMode === TagJoinMode.Request
+                ? request.server.repository.tagRequests.findPendingFor(
+                      tag._id,
+                      request.user._id,
+                  )
+                : Promise.resolve(null),
         ]);
 
-        return response
-            .code(200)
-            .send(serializeTag(reconciled, { pendingRequests, ownerUser }));
+        return response.code(200).send(
+            serializeTag(reconciled, {
+                pendingRequests,
+                ownerUser,
+                requested: request.user ? own !== null : undefined,
+            }),
+        );
     },
 };

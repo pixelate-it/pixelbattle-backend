@@ -13,6 +13,7 @@ import { kick } from "./kick.route";
 import { transferTag } from "./transfer.route";
 import { requests } from "./requests.route";
 import { acceptTagRequest, rejectTagRequest } from "./resolve-request.route";
+import { cancelTagRequest } from "./cancel-request.route";
 
 export async function tagRoutes(app: FastifyInstance) {
     /* Public reads still take bindUser: GET /:id tailors its response to the
@@ -34,6 +35,7 @@ export async function tagRoutes(app: FastifyInstance) {
         app.route(patch);
         app.route(remove);
         app.route(joinTag);
+        app.route(cancelTagRequest);
         app.route(leaveTag);
         app.route(kick);
         app.route(transferTag);

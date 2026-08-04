@@ -20,7 +20,11 @@ export type OwnerRef = Pick<
  */
 export function serializeTag(
     tag: MongoTag,
-    extra: { pendingRequests?: number; ownerUser?: OwnerRef } = {},
+    extra: {
+        pendingRequests?: number;
+        ownerUser?: OwnerRef;
+        requested?: boolean;
+    } = {},
 ) {
     return {
         _id: tag._id,
@@ -45,6 +49,13 @@ export function serializeTag(
         createdAt: createdAt(tag._id),
         ...(extra.pendingRequests !== undefined
             ? { pendingRequests: extra.pendingRequests }
+            : {}),
+        /* Whether *this viewer* has an application outstanding, so the join
+         * button can offer to withdraw it instead of filing a second one the
+         * server would only refuse. Omitted rather than sent as `false` for a
+         * signed-out reader: there is nobody for it to be about. */
+        ...(extra.requested !== undefined
+            ? { requested: extra.requested }
             : {}),
     };
 }

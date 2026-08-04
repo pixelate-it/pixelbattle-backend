@@ -9,6 +9,7 @@ import {
 } from "./entity";
 import {
     acceptRequest,
+    cancelRequest,
     disband,
     join,
     reconcileMembers,
@@ -461,6 +462,57 @@ describe("tag requests", () => {
 
         // Not Pending any more, so the partial unique index allows a re-apply.
         await expect(join(app, tag, OUTSIDER)).resolves.toBe(false);
+    });
+
+    test("the applicant can withdraw, and apply again afterwards", async () => {
+        const tag = makeTag({ joinMode: TagJoinMode.Request });
+        const { app, userStore, reqStore } = makeApp(
+            [tag],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+            [pending()],
+        );
+
+        await cancelRequest(app, tag, OUTSIDER);
+
+        expect(reqStore.get(100n)!.status).toBe(TagRequestStatus.Cancelled);
+        /* Themselves, which is what tells this apart from the disband sweep -
+         * that one resolves the same rows with `resolvedBy: null`. */
+        expect(reqStore.get(100n)!.resolvedBy).toBe(OUTSIDER);
+        // Withdrawing an application was never a membership change.
+        expect(userStore.get(OUTSIDER)!.tag).toBeNull();
+
+        await expect(join(app, tag, OUTSIDER)).resolves.toBe(false);
+    });
+
+    test("withdrawing without an application outstanding is refused", async () => {
+        const tag = makeTag({ joinMode: TagJoinMode.Request });
+        const { app } = makeApp(
+            [tag],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+        );
+
+        expect(cancelRequest(app, tag, OUTSIDER)).rejects.toThrow(
+            "no pending request",
+        );
+    });
+
+    /* The owner accepting between the read and the conditional write. The
+     * cancel must not undo it - the applicant is already a member by then. */
+    test("a withdraw that loses to an accept is refused", async () => {
+        const tag = makeTag({ joinMode: TagJoinMode.Request, memberCount: 1 });
+        const { app, reqStore, userStore } = makeApp(
+            [tag],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+            [pending()],
+        );
+
+        await acceptRequest(app, tag, 100n, OWNER);
+
+        expect(cancelRequest(app, tag, OUTSIDER)).rejects.toThrow(
+            "no pending request",
+        );
+        expect(reqStore.get(100n)!.status).toBe(TagRequestStatus.Accepted);
+        expect(userStore.get(OUTSIDER)!.tag).toBe(10n);
     });
 });
 

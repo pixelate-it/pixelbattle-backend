@@ -85,6 +85,19 @@ export class TagRequestResolvedError extends ApiError {
     public message = "That request has already been handled";
 }
 
+/**
+ * Withdrawing an application that is not outstanding.
+ *
+ * Distinct from `TagRequestResolvedError` because the applicant is told
+ * something different by each: that one says the owner got there first, this
+ * one says there was never anything to withdraw - a second click on a button
+ * that has already done its work, or a stale tab.
+ */
+export class TagRequestMissingError extends ApiError {
+    public statusCode = 409;
+    public message = "You have no pending request for this tag";
+}
+
 /** Handing a tag to someone who is not in it. */
 export class TagTransferTargetError extends ApiError {
     public statusCode = 409;

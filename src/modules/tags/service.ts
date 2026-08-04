@@ -4,6 +4,7 @@ import {
     NotTagMemberError,
     TagJoinModeError,
     TagOwnerCannotLeaveError,
+    TagRequestMissingError,
     TagRequestPendingError,
     TagRequestResolvedError,
     TagTransferTargetError,
@@ -213,6 +214,41 @@ export async function acceptRequest(
     await app.repository.tags.bumpMembers(tag._id, 1);
 
     return true;
+}
+
+/**
+ * Withdraws the applicant's own outstanding request.
+ *
+ * Resolved to `Cancelled` rather than deleted, for the same reason the owner's
+ * accept and reject are: the partial unique index only covers `Pending`, so a
+ * resolved row costs nothing and leaves the queue auditable. `resolvedBy` is
+ * the applicant themselves, which is what tells this apart from the disband
+ * sweep - that one leaves it null.
+ *
+ * Conditional on the request still being pending, so an owner accepting at the
+ * same moment cannot be undone by a cancel that started first.
+ */
+export async function cancelRequest(
+    app: FastifyInstance,
+    tag: MongoTag,
+    user: bigint,
+) {
+    const pending = await app.repository.tagRequests.findPendingFor(
+        tag._id,
+        user,
+    );
+    if (!pending) throw new TagRequestMissingError();
+
+    const claimed = await app.repository.tagRequests.resolve(
+        pending._id,
+        TagRequestStatus.Cancelled,
+        user,
+    );
+
+    // The owner resolved it between the read and the write.
+    if (!claimed) throw new TagRequestResolvedError();
+
+    return claimed;
 }
 
 /** Rejects a pending request. Re-applying later is allowed. */
