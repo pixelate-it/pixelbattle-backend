@@ -1,6 +1,7 @@
 import fp from "fastify-plugin";
 import fastifyWebsocket, { type WebSocket } from "@fastify/websocket";
 import type { FastifyBaseLogger } from "fastify";
+import { throttle } from "es-toolkit";
 import { WebSocketError } from "@core/errors";
 import { bindUser } from "@core/hooks";
 import { Envelope, ErrorCode } from "@proto";
@@ -479,12 +480,45 @@ export function onlineCount() {
     return clients.auth.size;
 }
 
+/**
+ * Shortest gap between two online-count broadcasts.
+ *
+ * The figure is a number in the header, so a second of lag in it is not
+ * something anyone can see - and what it buys is a bound on the one message
+ * here that is sent to *everybody*.
+ */
+const ONLINE_BROADCAST_MS = 1000;
+
 /* The last figure actually sent, so a connect or disconnect that does not move
  * it - every anonymous socket, and the second tab of a signed-in player - stays
  * off the wire instead of waking every client to tell it nothing changed. */
 let lastBroadcastOnline: number | null = null;
 
-function broadcastOnline() {
+/**
+ * Publishes the online count, at most once per `ONLINE_BROADCAST_MS`.
+ *
+ * Every other message this server sends goes to one socket. This one goes to
+ * all of them, so a single change costs O(clients) sends and a burst of changes
+ * costs O(clients) per change - which is the shape that hurts precisely when
+ * there are most people to hurt. The realistic burst is not an attack but a
+ * season starting, a deploy, or a network blip reconnecting a stadium at once:
+ * a thousand players arriving over ten seconds is a thousand fan-outs to a
+ * thousand sockets each. A signed-in client stuck in a reconnect loop is the
+ * deliberate version of the same thing, toggling the count on every cycle.
+ *
+ * Leading and trailing, which is es-toolkit's default: the first change on a
+ * quiet server still lands immediately, and the value the churn settles on is
+ * always the one clients are left holding.
+ *
+ * The de-duplication above runs *inside* the throttle rather than in front of
+ * it, so the trailing call reads the count as it is when it fires and stays
+ * silent if the burst came back to where it started.
+ *
+ * Note this is not what makes the tab flood harmless - `onlineCount` already
+ * ignores signed-out sockets entirely, so that flood never moves the number and
+ * never reaches this. This bounds the cost of the changes that are real.
+ */
+const broadcastOnline = throttle(() => {
     const online = onlineCount();
     if (online === lastBroadcastOnline) return;
 
@@ -497,7 +531,7 @@ function broadcastOnline() {
             server: { state: { online } },
         }).finish(),
     );
-}
+}, ONLINE_BROADCAST_MS);
 
 function buildError(err: WebSocketError) {
     const payload: any = { code: err.statusCode };
