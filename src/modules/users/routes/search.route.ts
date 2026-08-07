@@ -18,7 +18,7 @@ export const search: RouteOptions<
                     type: "string",
                     minLength: 2,
                     maxLength: 20,
-                    pattern: "^[a-zA-Z0-9_-]+$",
+                    pattern: "^[a-zA-Z0-9_.-]+$",
                 },
             },
         },
