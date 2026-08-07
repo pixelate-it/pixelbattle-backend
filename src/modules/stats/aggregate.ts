@@ -132,8 +132,8 @@ export async function aggregateSeason(
                 authors.set(author, {
                     placed: 1,
                     survived: 0,
-                    /* A delta with no timestamp (legacy .pbr) leaves these at
-                     * 0; the caller substitutes the season's own bounds. */
+                    /* A delta whose timestamp is unknown leaves these at 0;
+                     * the caller substitutes the season's own bounds. */
                     firstAt: at ?? 0,
                     lastAt: at ?? 0,
                     lastTag: tag,

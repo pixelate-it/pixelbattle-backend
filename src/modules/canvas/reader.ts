@@ -133,7 +133,7 @@ const fromLong = (value: Long | number | null | undefined): bigint | null => {
  * A chunk normalised into what a consumer actually cares about.
  *
  * The point of this layer is that nobody re-implements the header/keyframe/
- * delta switch, the legacy size-on-header rule, or the "which keyframes are
+ * delta switch, the sized-keyframe-is-a-resize rule, or the "which keyframes are
  * resizes" question - all three are easy to get subtly wrong.
  */
 export type RecordingEvent =
@@ -178,41 +178,21 @@ export function pixelPlacedAt(
 /**
  * Normalises one decoded chunk into the events it represents.
  *
- * Usually one, but a legacy `.pbr` header carrying width/height also emits a
- * synthetic `resize` - mirroring molten's `format.InitialSize` and
- * `RecordingService.recover()`, without which a legacy file appears to have no
- * dimensions at all.
+ * One event per chunk, except that a sized keyframe is a `resize` rather than a
+ * `keyframe` - the size is what makes it one.
  *
  * Exposed separately from `readRecordingEvents` for readers that need to keep
  * each event paired with the byte range it came from (see ReplaySession).
  */
 export function toRecordingEvents(chunk: RecordingChunk): RecordingEvent[] {
     if (chunk.header) {
-        const { width, height } = chunk.header;
-
-        const events: RecordingEvent[] = [
+        return [
             {
                 type: "header",
                 header: chunk.header,
                 gameId: fromLong(chunk.header.gameId),
             },
         ];
-
-        if (width != null && height != null) {
-            /* Legacy headers carry no time of their own; the recording's own
-             * start is the only moment this size can be attributed to. */
-            const startedAt = fromLong(chunk.header.startedAt);
-
-            events.push({
-                type: "resize",
-                width,
-                height,
-                pixels: [],
-                at: startedAt ? Number(startedAt) : null,
-            });
-        }
-
-        return events;
     }
 
     if (chunk.keyframe) {
@@ -234,9 +214,10 @@ export function toRecordingEvents(chunk: RecordingChunk): RecordingEvent[] {
             {
                 type: "delta",
                 changes: chunk.delta.changes ?? [],
-                /* A non-optional proto3 scalar decodes to 0 when absent rather
-                 * than null, and legacy .pbr deltas predate the field - so 0
-                 * means "unstamped", not "the epoch". */
+                /* `timestamp` has implicit presence, so 0 and "absent" are
+                 * the same bytes. Read as 0 it would claim the epoch; read as
+                 * null it says the time is unknown, which is the only honest
+                 * reading of a chunk that never carried one. */
                 at: at ? Number(at) : null,
             },
         ];

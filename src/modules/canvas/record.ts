@@ -1,4 +1,4 @@
-import { copyFile, mkdir, open, opendir, stat, truncate } from "fs/promises";
+import { mkdir, open, opendir, stat, truncate } from "fs/promises";
 import type { FileHandle } from "fs/promises";
 import { basename, join } from "path";
 import Long from "long";
@@ -9,20 +9,22 @@ import { config } from "@core/config";
 import { readRecording, type RecordingDefect } from "./reader";
 
 /* molten.ore. 2 -> 3 when the header gained the game parameters, 3 -> 4 when
- * keyframes gained a canonical origin and a sealed recording gained a Footer.
- * Nothing reads this to decide how to parse - every addition so far has been a
- * new optional field - it is a diagnostic for `molten info` and for anyone
- * asking why a file has no footer. */
-const FORMAT_VERSION = 4;
+ * keyframes gained a canonical origin and a sealed recording gained a Footer,
+ * 4 -> 5 when record.v1's size-on-header was retired and the spec was frozen.
+ *
+ * Nothing reads this to decide how to parse, and that has to stay true: a
+ * pre-v5 file is refused structurally, by having no sized opening keyframe, not
+ * by a version comparison. This is a diagnostic for `molten info` and for
+ * anyone asking why a file has no footer. */
+const FORMAT_VERSION = 5;
 
-const LEGACY_EXTENSION = ".pbr";
 const EXTENSION = ".mltn";
 
-// Only the "newest recording file" filename shape - epoch-ms timestamp plus
-// either the current or legacy extension. Anything else in the recordings
-// directory (stray files, partial writes with unexpected names) is ignored
-// instead of being fed to parseInt.
-const RECORDING_FILENAME = /^(\d+)(\.mltn|\.pbr)$/;
+// Only the "newest recording file" filename shape - epoch-ms timestamp plus the
+// extension. Anything else in the recordings directory (stray files, partial
+// writes with unexpected names, a leftover record.v1 .pbr) is ignored instead
+// of being fed to parseInt.
+const RECORDING_FILENAME = /^(\d+)\.mltn$/;
 
 const toLong = (value: bigint | null | undefined): Long | undefined =>
     value != null ? Long.fromBigInt(value) : undefined;
@@ -151,18 +153,7 @@ export class RecordingService {
     private async init(meta: RecordingMeta) {
         await mkdir(config.recording.dir, { recursive: true });
 
-        let lastFile = await this.findLastRecording(EXTENSION);
-
-        if (!lastFile) {
-            const legacyFile = await this.findLastRecording(LEGACY_EXTENSION);
-
-            /* record.v1 (.pbr) is deprecated in favour of molten.ore
-             * (.mltn), but the two are wire-compatible for header/
-             * keyframe/delta, so an in-progress recording is carried
-             * over by copying it byte-for-byte under the new extension
-             * instead of losing the currently-airing season's history */
-            if (legacyFile) lastFile = await this.migrateLegacyFile(legacyFile);
-        }
+        const lastFile = await this.findLastRecording(EXTENSION);
 
         const outcome = lastFile
             ? await this.recover(lastFile, meta)
@@ -253,17 +244,6 @@ export class RecordingService {
         return filename;
     }
 
-    private async migrateLegacyFile(legacyPath: string): Promise<string> {
-        const newPath = join(
-            config.recording.dir,
-            basename(legacyPath, LEGACY_EXTENSION) + EXTENSION,
-        );
-
-        await copyFile(legacyPath, newPath);
-
-        return newPath;
-    }
-
     private async findLastRecording(extension: string): Promise<string | null> {
         try {
             const dir = await opendir(config.recording.dir);
@@ -325,8 +305,6 @@ export class RecordingService {
 
         for await (const chunk of this.readChunks(filepath)) {
             if (chunk.header) {
-                const { width, height } = chunk.header;
-
                 version = chunk.header.version ?? undefined;
                 name = chunk.header.name ?? undefined;
 
@@ -349,16 +327,6 @@ export class RecordingService {
                     );
 
                     return "rejected";
-                }
-
-                /* record.v1 (.pbr) put the canvas size on the header, and
-                 * those files are still around after the .mltn migration.
-                 * molten's format.InitialSize prefers the header for exactly
-                 * this reason - match it, or a legacy recording recovers
-                 * nothing. */
-                if (width != null && height != null) {
-                    this.canvas.reset(width, height);
-                    sized = true;
                 }
 
                 continue;
@@ -413,9 +381,11 @@ export class RecordingService {
                  * the pixels it could only bound. */
                 const at = fromLong(chunk.delta.timestamp);
 
-                /* A non-optional proto3 scalar decodes to 0 when absent rather
-                 * than null, and legacy .pbr deltas predate the field - so 0
-                 * means "unstamped", not "the epoch". */
+                /* `timestamp` has implicit presence, so 0 and "absent" are
+                 * the same bytes and nothing can tell them apart. Read as 0 it
+                 * would claim the pixels were placed at the epoch; read as
+                 * null it says the time is unknown, which is the only honest
+                 * reading and the one every consumer already handles. */
                 this.applyPixels(chunk.delta.changes, at ? Number(at) : null);
                 deltas++;
                 placed += chunk.delta.changes?.length ?? 0;
@@ -423,9 +393,18 @@ export class RecordingService {
         }
 
         if (!sized) {
-            /* molten's format.ReadHeader refuses such a file too, so there is
-             * nothing to carry on from - start a fresh recording rather than
-             * appending to one no renderer will ever read. */
+            /* molten's format.ReadHeader refuses such a file too, so nothing
+             * may be appended to it - roll a fresh recording instead of
+             * extending one no renderer will ever read.
+             *
+             * Unlike the game_id rejection above, this one is decided at the
+             * *end* of the replay, so the canvas is already holding whatever
+             * the file described. That is deliberate and it is what carries a
+             * pre-v5 season across: the fresh recording opens with a keyframe
+             * of the canvas as it stands, so the artwork survives even though
+             * its history does not. Resetting here instead would blank a
+             * running season on the first boot after this file became
+             * unreadable. */
             this.logger.error(
                 { file: basename(filepath) },
                 "recording.recover_missing_initial_keyframe",

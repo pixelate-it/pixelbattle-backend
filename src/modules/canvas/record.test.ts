@@ -114,8 +114,10 @@ describe("RecordingService.roll", () => {
         expect(header!.header).toBeTruthy();
         expect(header!.header!.name).toBe("Season 1");
         expect(header!.header!.gameId!.toString()).toBe("1");
-        // Size lives on the keyframe, never on the header, from record.v2 on.
-        expect(header!.header!.width).toBeNull();
+        /* The size lives on the keyframe and nowhere else. Header.width and
+         * Header.height are reserved field numbers now, so there is not even a
+         * property to assert against - which is the point of retiring them. */
+        expect("width" in header!.header!).toBe(false);
 
         expect(keyframe!.keyframe).toBeTruthy();
         expect(keyframe!.keyframe!.width).toBe(4);
