@@ -109,9 +109,9 @@ export interface SeasonContext {
      * Whether `firstAt`/`lastAt` came from the recording rather than being
      * substituted from the season's own bounds.
      *
-     * Legacy `.pbr` deltas carry no timestamp, and the aggregation falls back
-     * to the season's end for those rows. Awarding `last-stand` off a
-     * substituted value would hand it to every player in every legacy season.
+     * A delta whose timestamp is unknown leaves the aggregation with nothing
+     * but the season's own bounds to fall back to. Awarding `last-stand` off a
+     * substituted value would hand it to every player in such a season.
      */
     timed: boolean;
 }

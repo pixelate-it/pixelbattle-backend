@@ -155,9 +155,9 @@ export async function planRollback(
         for (const pixel of event.changes) {
             /* Per pixel rather than per chunk: a delta's timestamp is its
              * flush, so the window it covers straddles the cutoff and only
-             * part of it belongs to the moment being restored. A delta with no
-             * timestamp at all is legacy, and legacy is older than any
-             * rollback window - take it. */
+             * part of it belongs to the moment being restored. A pixel whose
+             * time is unknown is older than any rollback window by
+             * construction - the window is bounded in hours - so take it. */
             const at = pixelPlacedAt(event.at, pixel);
             if (at !== null && at > since) continue;
 

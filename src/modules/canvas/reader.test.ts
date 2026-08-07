@@ -175,21 +175,16 @@ describe("readRecordingEvents", () => {
         expect(events[3]).toMatchObject({ width: 8, height: 6 });
     });
 
-    test("emits a synthetic resize for a legacy header carrying the size", async () => {
-        // record.v1 (.pbr) put width/height on the header instead of a keyframe.
-        const path = await write(
-            "f.mltn",
-            frame([header({ width: 16, height: 9 })]),
-        );
+    /* record.v1 put width/height on the header, and those field numbers are
+     * reserved now - so a header is only ever a header, and a file that leans
+     * on it to declare a size has no size at all. */
+    test("a header never declares a size, whatever it carries", async () => {
+        const path = await write("f.mltn", frame([header()]));
 
         const events = await Array.fromAsync(readRecordingEvents(path));
 
+        expect(events).toHaveLength(1);
         expect(events[0]!.type).toBe("header");
-        expect(events[1]).toMatchObject({
-            type: "resize",
-            width: 16,
-            height: 9,
-        });
     });
 
     test("normalises delta timestamps, treating an unstamped 0 as unknown", async () => {

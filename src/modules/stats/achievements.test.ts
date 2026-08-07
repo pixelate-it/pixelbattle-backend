@@ -90,9 +90,9 @@ describe("seasonAchievements", () => {
     });
 
     test("withholds every timing award when the row has no real times", () => {
-        /* A legacy .pbr recording carries no delta timestamps, so the
-         * aggregation substitutes the season's own end - which would otherwise
-         * hand "last-stand" to every player who ever took part in one. */
+        /* A recording whose deltas carry no timestamps leaves the aggregation
+         * nothing to use but the season's own end - which would otherwise hand
+         * "last-stand" to every player who ever took part in one. */
         const substituted = { firstAt: END, lastAt: END, timed: false };
 
         expect(earned(substituted)).toEqual([]);
