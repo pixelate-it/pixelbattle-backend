@@ -79,6 +79,8 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     cooldown: 500,
     width: 4,
     height: 4,
+    originX: 0,
+    originY: 0,
     startsAt: new Date(NOW),
     endsAt: null,
     startedAt: new Date(NOW),

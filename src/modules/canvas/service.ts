@@ -49,6 +49,24 @@ export class CanvasService {
     /* Tail of the serial task queue - see exclusive(). */
     private tail: Promise<unknown> = Promise.resolve();
 
+    /**
+     * Where local (0, 0) sits relative to the season's *canonical* (0, 0) -
+     * the coordinate space the canvas had when the season started.
+     *
+     * A resize grows the canvas around the existing artwork, so unless the
+     * anchor is top-left every existing (x, y) shifts. Canonical coordinates
+     * are the ones fixed to the content instead of to the buffer, which is
+     * what makes a permalink, a saved stencil, or a checksum keep meaning
+     * anything across an expansion. See `Keyframe.origin_x` in molten.ore.
+     *
+     * Accumulates: each resize adds that resize's anchor offset. Grow-only
+     * plus `anchorOffset`'s non-negative result means these only ever
+     * increase, though a *canonical* coordinate is signed - art painted into
+     * space added on the left or top has local < origin.
+     */
+    public originX = 0;
+    public originY = 0;
+
     private constructor(
         public width: number,
         public height: number,
@@ -134,10 +152,94 @@ export class CanvasService {
         this.dirty = true;
     }
 
-    /** Wipes the canvas back to blank at a new size, for a fresh game. */
+    /**
+     * Wipes the canvas back to blank at a new size, for a fresh game.
+     *
+     * A new season is a new canonical space, so the origin goes back to zero -
+     * a replay that reaches a *resize* keyframe restores the recorded one
+     * afterwards with `setOrigin`.
+     */
     public reset(width: number, height: number) {
         this.blank(width, height);
         this.changes.clear();
+
+        this.originX = 0;
+        this.originY = 0;
+    }
+
+    /**
+     * Restores the origin a recording carried, since replaying a resize
+     * keyframe goes through `reset()` and cannot re-derive it - the anchor is
+     * not on disk, only its result.
+     */
+    public setOrigin(x: number, y: number) {
+        this.originX = x;
+        this.originY = y;
+    }
+
+    /** Local canvas coordinates for a canonical point. */
+    public toLocal({ x, y }: Point): Point {
+        return { x: x + this.originX, y: y + this.originY };
+    }
+
+    /** Canonical (resize-stable) coordinates for a local point. May be negative. */
+    public toCanonical({ x, y }: Point): Point {
+        return { x: x - this.originX, y: y - this.originY };
+    }
+
+    /**
+     * Digest of everything painted on the canvas, in canonical coordinates.
+     *
+     * Written into a recording's `Footer` so a second implementation - molten
+     * in Go, an MLT bridge in C - can prove it decoded the file to the same
+     * canvas the writer had, rather than to something that merely renders
+     * without erroring.
+     *
+     * The digest is xxHash64 (seed 0) over the non-blank pixels sorted by
+     * canonical (y, x), each a 12-byte little-endian record of int32 x, int32
+     * y, uint32 color. Sorted because `pixels` is a Map and iteration order is
+     * insertion order, which a resize and a replay do not agree on; canonical
+     * because a raw id is `y * width + x` and would otherwise change under
+     * every pixel on the canvas the moment it grows.
+     *
+     * "Blank" matches `sparsePixels`: white, unattributed, and never placed.
+     * That keeps the digest over exactly the pixels a keyframe writes, so a
+     * reader that rebuilt the canvas from one can reproduce it.
+     */
+    public checksum(): bigint {
+        const RECORD = 12;
+
+        const painted: number[] = [];
+
+        for (const [id, pixel] of this.pixels) {
+            if (
+                pixel.author === null &&
+                pixel.tag === null &&
+                this.getColor(id) === 0xffffff
+            )
+                continue;
+
+            painted.push(id);
+        }
+
+        /* Ids are y-major against one width, so ordering by id already orders
+         * by (y, x) - and subtracting a constant origin from both axes cannot
+         * reorder them. Sorting the ids is the same order as sorting the
+         * canonical pairs, for a fraction of the allocation. */
+        painted.sort((a, b) => a - b);
+
+        const buffer = Buffer.allocUnsafe(painted.length * RECORD);
+
+        for (const [index, id] of painted.entries()) {
+            const { x, y } = this.toCanonical(this.startPointXY(id));
+            const at = index * RECORD;
+
+            buffer.writeInt32LE(x, at);
+            buffer.writeInt32LE(y, at + 4);
+            buffer.writeUInt32LE(this.getColor(id), at + 8);
+        }
+
+        return Bun.hash.xxHash64(buffer);
     }
 
     /**
@@ -227,6 +329,12 @@ export class CanvasService {
         this.colors = colors;
         this.pixels = pixels;
         this.changes = changes;
+
+        /* Every existing pixel just moved by `offset`, so local (0, 0) is now
+         * that much further from where the season started. Cumulative: a
+         * second expansion stacks on the first. */
+        this.originX += offset.x;
+        this.originY += offset.y;
 
         // Same as blank(): the buffer is swapped, not written through.
         this.dirty = true;

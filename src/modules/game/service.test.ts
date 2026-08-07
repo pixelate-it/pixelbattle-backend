@@ -18,6 +18,8 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     cooldown: 500,
     width: 100,
     height: 100,
+    originX: 0,
+    originY: 0,
     startsAt: new Date(NOW + MINUTE),
     endsAt: null,
     startedAt: null,
@@ -125,6 +127,11 @@ function makeCanvas(width = 100, height = 100) {
     const canvas = {
         width,
         height,
+        /* Modelled, not omitted: attach() reconciles the document against
+         * these, so a stub without them makes the service write `undefined`
+         * over a real column and nothing notices. */
+        originX: 0,
+        originY: 0,
         calls,
         exclusive: <T>(task: () => Promise<T>) => task(),
         flush: async () => {
@@ -137,12 +144,29 @@ function makeCanvas(width = 100, height = 100) {
             calls.push(`reset:${w}x${h}`);
             canvas.width = w;
             canvas.height = h;
+            canvas.originX = 0;
+            canvas.originY = 0;
         },
         resize(w: number, h: number, anchor: string) {
             calls.push(`resize:${w}x${h}:${anchor}`);
+
+            /* Only "center" is exercised below, and only to prove the origin
+             * reaches the document - the real anchor maths has its own tests
+             * in canvas.test.ts. */
+            const offset =
+                anchor === "center"
+                    ? {
+                          x: Math.floor((w - canvas.width) / 2),
+                          y: Math.floor((h - canvas.height) / 2),
+                      }
+                    : { x: 0, y: 0 };
+
             canvas.width = w;
             canvas.height = h;
-            return { x: 0, y: 0 };
+            canvas.originX += offset.x;
+            canvas.originY += offset.y;
+
+            return offset;
         },
         recording: {
             filename: "1753531200000.mltn" as string | null,
@@ -152,6 +176,9 @@ function makeCanvas(width = 100, height = 100) {
             },
             close: async () => {
                 calls.push("close");
+            },
+            finalize: async () => {
+                calls.push("finalize");
             },
             writeResize: async () => {
                 calls.push("writeResize");
@@ -455,8 +482,10 @@ describe("GameService scheduling", () => {
         expect(ended.endedAt).toBeInstanceOf(Date);
         expect(service.current.status).toBe(GameStatus.Ended);
 
-        // Pending pixels are flushed before the file is closed.
-        expect(canvas.calls).toEqual(["flush", "close"]);
+        /* Pending pixels are flushed before the file is sealed, so the footer's
+         * checksum covers them - and sealed rather than merely closed, because
+         * this is the transition that knows the season is over. */
+        expect(canvas.calls).toEqual(["flush", "finalize"]);
     });
 
     test("winds down the previous game before starting the next", async () => {
@@ -480,10 +509,10 @@ describe("GameService scheduling", () => {
         expect(store.get(2n)!.status).toBe(GameStatus.Running);
         expect(service.current._id).toBe(2n);
 
-        // Old recording is flushed and closed before the new one is opened.
+        // Old recording is flushed and sealed before the new one is opened.
         expect(canvas.calls).toEqual([
             "flush",
-            "close",
+            "finalize",
             "reset:64x64",
             "roll",
             "buildImage",
@@ -678,6 +707,84 @@ describe("GameService.expand", () => {
         expect(updated.height).toBe(150);
         expect(store.get(1n)!.width).toBe(200);
         expect(service.current.height).toBe(150);
+
+        service.destroy();
+    });
+
+    test("mirrors the canvas' origin onto the document", async () => {
+        const { app, store } = makeApp([
+            makeGame({ _id: 1n, status: GameStatus.Running }),
+        ]);
+
+        const service = await GameService.create(app);
+        const canvas = makeCanvas();
+        await service.attach(canvas);
+
+        // 100x100 -> 200x150 anchored centre: the art moves by (50, 25).
+        await service.expand(200, 150, "center");
+
+        expect(store.get(1n)!.originX).toBe(50);
+        expect(store.get(1n)!.originY).toBe(25);
+        // GET /game and the state broadcast read the document, not the canvas.
+        expect(service.state().canvas.originX).toBe(50);
+
+        // Cumulative: a second expansion stacks on the first.
+        await service.expand(300, 250, "center");
+
+        expect(store.get(1n)!.originX).toBe(100);
+        expect(store.get(1n)!.originY).toBe(75);
+
+        service.destroy();
+    });
+});
+
+describe("GameService.attach origin reconcile", () => {
+    test("takes the origin from the canvas the recording rebuilt", async () => {
+        /* The database missed an expansion the recording has - an unclean
+         * shutdown between the keyframe and the write. */
+        const { app, store } = makeApp([
+            makeGame({ _id: 1n, status: GameStatus.Running, width: 200 }),
+        ]);
+
+        const service = await GameService.create(app);
+        const canvas = makeCanvas(200, 100);
+        canvas.originX = 50;
+
+        await service.attach(canvas);
+
+        expect(store.get(1n)!.originX).toBe(50);
+        expect(service.current.originX).toBe(50);
+
+        service.destroy();
+    });
+
+    test("follows the canvas down, unlike the size", async () => {
+        /* The mirror image: the document claims an expansion the recording
+         * lost. The size is regrown (never written down over), but the origin
+         * has to describe the buffer that actually exists - the regrow anchors
+         * top-left, which is not where the original anchor put the art, and a
+         * stale origin would put every canonical coordinate out by the
+         * difference. */
+        const { app, store } = makeApp([
+            makeGame({
+                _id: 1n,
+                status: GameStatus.Running,
+                width: 200,
+                height: 200,
+                originX: 50,
+                originY: 50,
+            }),
+        ]);
+
+        const service = await GameService.create(app);
+        const canvas = makeCanvas(100, 100);
+
+        await service.attach(canvas);
+
+        expect(canvas.calls).toContain("resize:200x200:top-left");
+        // Size kept, origin corrected to what the canvas can actually offer.
+        expect(store.get(1n)!.width).toBe(200);
+        expect(store.get(1n)!.originX).toBe(0);
 
         service.destroy();
     });

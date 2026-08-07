@@ -3,13 +3,17 @@ import type { FileHandle } from "fs/promises";
 import { basename, join } from "path";
 import Long from "long";
 import type { FastifyBaseLogger } from "fastify";
-import { RecordingChunk, type PixelData } from "@proto";
+import { RecordingChunk, type Footer, type PixelData } from "@proto";
 import type { CanvasService } from "./service";
 import { config } from "@core/config";
 import { readRecording, type RecordingDefect } from "./reader";
 
-/* molten.ore. Bumped from 2 when the header gained the game parameters. */
-const FORMAT_VERSION = 3;
+/* molten.ore. 2 -> 3 when the header gained the game parameters, 3 -> 4 when
+ * keyframes gained a canonical origin and a sealed recording gained a Footer.
+ * Nothing reads this to decide how to parse - every addition so far has been a
+ * new optional field - it is a diagnostic for `molten info` and for anyone
+ * asking why a file has no footer. */
+const FORMAT_VERSION = 4;
 
 const LEGACY_EXTENSION = ".pbr";
 const EXTENSION = ".mltn";
@@ -33,18 +37,19 @@ const fromLong = (value: Long | number | null | undefined): bigint | null => {
  * Resolves one pixel's `PixelMeta.placedAt` from its chunk and its offset.
  *
  * `base` is sign-encoded: positive is a delta's flush time, negative is a
- * keyframe's bound, null is nothing known. Only the first can be refined -
- * subtracting an offset from a bound would invent a precision that is not
- * there, and a keyframe never writes one anyway.
+ * keyframe's bound, null is nothing known. The offset is measured from the
+ * chunk's timestamp either way, so `Math.abs` is what lets a keyframe hand
+ * down an *exact* time for the pixels it does know one for - the bound is only
+ * the fallback for pixels it does not.
  */
 const placedAtFrom = (
     base: number | null,
     offset: number | null | undefined,
 ): number | null => {
-    if (base === null || base <= 0) return base;
+    if (base === null) return base;
     if (!offset) return base;
 
-    const placed = base - offset;
+    const placed = Math.abs(base) - offset;
 
     // A corrupt or absurd offset must not push a placement before the epoch.
     return placed > 0 ? placed : base;
@@ -84,6 +89,18 @@ const offsetFrom = (
  * not depend on the game module, and canvas size is excluded because it can
  * change mid-recording (that is what a resize keyframe is for).
  */
+/**
+ * What `recover()` decided about the file it just replayed.
+ *
+ * - `append` - it is this game's unfinished recording; carry on writing to it.
+ * - `sealed` - it carries a `Footer`, so the season it records is over. The
+ *   canvas it rebuilt still stands (that is what keeps a finished season on
+ *   screen), but nothing may be written to the file again.
+ * - `rejected` - it belongs to another game, or has no size at all. Roll a
+ *   fresh recording instead.
+ */
+type RecoverOutcome = "append" | "sealed" | "rejected";
+
 export interface RecordingMeta {
     gameId: bigint;
     name: string;
@@ -101,6 +118,20 @@ export class RecordingService {
     /* Byte offset just past the last chunk that parsed cleanly, so a corrupt
      * or half-written tail can be cut off before the file is appended to. */
     private recoveredBytes = 0;
+
+    /**
+     * Pixel changes written across this recording's deltas, for the footer.
+     *
+     * Accumulated as we go rather than scanned off disk at the end: a season's
+     * file is hundreds of megabytes and re-reading it to produce one number is
+     * work that a counter does for free. `recover()` rebuilds it after a
+     * crash, since it already walks every delta.
+     *
+     * Keyframes deliberately do not add to it - a keyframe restates pixels
+     * their delta already counted, and counting both would report an expansion
+     * as a burst of placements.
+     */
+    private totalPixelsPlaced = 0;
 
     private constructor(
         private readonly canvas: CanvasService,
@@ -133,17 +164,31 @@ export class RecordingService {
             if (legacyFile) lastFile = await this.migrateLegacyFile(legacyFile);
         }
 
-        if (lastFile && (await this.recover(lastFile, meta))) {
+        const outcome = lastFile
+            ? await this.recover(lastFile, meta)
+            : "rejected";
+
+        if (outcome === "append") {
             /* Anything past the last chunk that parsed is unreachable to every
              * reader, us and molten alike - and appending after it would bury
              * this session's deltas behind the same wall. Cut it off first. */
-            await this.truncateTail(lastFile);
+            await this.truncateTail(lastFile!);
 
-            this.file = await open(lastFile, "a");
-            this.filename = basename(lastFile);
+            this.file = await open(lastFile!, "a");
+            this.filename = basename(lastFile!);
 
             return;
         }
+
+        /* Sealed: the canvas has been replayed out of the file and is what the
+         * season finished as, which is what keeps the artwork on screen
+         * between seasons - but the file itself is closed for good. Leaving
+         * the handle null is the whole mechanism: every write path already
+         * refuses without one, and rolling a fresh file instead would leave a
+         * stray empty recording that the next boot would recover *over* the
+         * finished season. `roll()` reopens things when the next game starts.
+         */
+        if (outcome === "sealed") return;
 
         await this.roll(meta);
     }
@@ -176,6 +221,9 @@ export class RecordingService {
 
         this.file = await open(filepath, "a");
         this.filename = filename;
+
+        // Per file, not per process - this one starts empty.
+        this.totalPixelsPlaced = 0;
 
         await this.writeChunk(
             RecordingChunk.encode({
@@ -261,12 +309,17 @@ export class RecordingService {
      * been expanded since it started, so the size in the database is only a
      * starting point; the last resize keyframe in the file is the truth.
      */
-    private async recover(filepath: string, meta: RecordingMeta) {
+    private async recover(
+        filepath: string,
+        meta: RecordingMeta,
+    ): Promise<RecoverOutcome> {
         let version: number | undefined;
         let name: string | undefined;
         let sized = false;
         let deltas = 0;
+        let placed = 0;
         let resizes = 0;
+        let footer: Footer | null = null;
 
         this.recoveredBytes = 0;
 
@@ -295,7 +348,7 @@ export class RecordingService {
                         "recording.recover_foreign_game",
                     );
 
-                    return false;
+                    return "rejected";
                 }
 
                 /* record.v1 (.pbr) put the canvas size on the header, and
@@ -320,18 +373,37 @@ export class RecordingService {
                      * survive, so it is safe (and required) to wipe first. */
                     this.canvas.reset(width, height);
 
+                    /* reset() zeroes the origin, so this has to come after it.
+                     * Absent means zero - true of the opening keyframe, and
+                     * the only answer available for a recording that predates
+                     * the field, which never wrote the anchor down either. */
+                    this.canvas.setOrigin(
+                        chunk.keyframe.originX ?? 0,
+                        chunk.keyframe.originY ?? 0,
+                    );
+
                     if (sized) resizes++;
                     sized = true;
                 }
 
-                /* A keyframe cannot say when any individual pixel was painted,
-                 * but it does prove they all existed by the time it was
-                 * written - so hand down its own timestamp as an upper bound
-                 * (negative, see PixelMeta.placedAt) rather than nothing. */
+                /* A keyframe cannot say when a pixel with no offset of its own
+                 * was painted, but it does prove it existed by the time the
+                 * keyframe was written - so hand down its own timestamp as an
+                 * upper bound (negative, see PixelMeta.placedAt) rather than
+                 * nothing. Pixels that do carry an offset get an exact time
+                 * back out of it; see placedAtFrom. */
                 const bound = fromLong(chunk.keyframe.timestamp);
 
                 this.applyPixels(pixels, bound ? -Number(bound) : null);
                 continue;
+            }
+
+            if (chunk.footer) {
+                /* The recording is sealed, and everything the writer knew is
+                 * already applied - stop here rather than trusting whatever
+                 * follows a chunk that claims to be last. */
+                footer = chunk.footer;
+                break;
             }
 
             if (chunk.delta) {
@@ -346,6 +418,7 @@ export class RecordingService {
                  * means "unstamped", not "the epoch". */
                 this.applyPixels(chunk.delta.changes, at ? Number(at) : null);
                 deltas++;
+                placed += chunk.delta.changes?.length ?? 0;
             }
         }
 
@@ -358,8 +431,12 @@ export class RecordingService {
                 "recording.recover_missing_initial_keyframe",
             );
 
-            return false;
+            return "rejected";
         }
+
+        /* Free after a crash: the counter the footer needs is the sum of every
+         * delta, and this walk just visited all of them. */
+        this.totalPixelsPlaced = placed;
 
         this.logger.info(
             {
@@ -367,14 +444,73 @@ export class RecordingService {
                 version,
                 name,
                 deltas,
+                placed,
                 resizes,
+                sealed: footer !== null,
                 width: this.canvas.width,
                 height: this.canvas.height,
+                origin: `${this.canvas.originX},${this.canvas.originY}`,
             },
             "recording.recovered",
         );
 
-        return true;
+        if (!footer) return "append";
+
+        await this.verifyFooter(filepath, footer, placed);
+
+        return "sealed";
+    }
+
+    /**
+     * Checks a sealed recording against what replaying it produced.
+     *
+     * Nothing here changes the outcome - the canvas is already rebuilt and a
+     * finished season's file is closed either way. It exists because a
+     * mismatch is the one signal that this reader and the writer disagree
+     * about what the format means, and the alternative to logging it is
+     * finding out from a rendered video months later.
+     */
+    private async verifyFooter(
+        filepath: string,
+        footer: Footer,
+        placed: number,
+    ) {
+        const file = basename(filepath);
+
+        /* The footer claims to be the last chunk. Bytes after it are not a
+         * tail we can trim - we are not appending to this file - but they mean
+         * something wrote after the seal, and that is worth saying out loud. */
+        const { size } = await stat(filepath);
+
+        if (size > this.recoveredBytes) {
+            this.logger.error(
+                { file, footerEnds: this.recoveredBytes, size },
+                "recording.footer_not_last_chunk",
+            );
+        }
+
+        const recorded = fromLong(footer.totalPixelsPlaced);
+
+        if (recorded !== null && recorded !== BigInt(placed)) {
+            this.logger.error(
+                { file, recorded: recorded.toString(), replayed: placed },
+                "recording.footer_pixel_count_mismatch",
+            );
+        }
+
+        const checksum = fromLong(footer.canvasChecksum);
+        const replayed = this.canvas.checksum();
+
+        if (checksum !== null && checksum !== replayed) {
+            this.logger.error(
+                {
+                    file,
+                    recorded: checksum.toString(16),
+                    replayed: replayed.toString(16),
+                },
+                "recording.footer_checksum_mismatch",
+            );
+        }
     }
 
     /**
@@ -471,6 +607,8 @@ export class RecordingService {
             }).finish(),
         );
 
+        this.totalPixelsPlaced += changes.length;
+
         /* Keyframes used to be the only fsync point, at up to ten minutes
          * apart. Deltas are written once per config.syncTime, so syncing here
          * costs one flush every 15s and bounds crash loss to a single tick. */
@@ -493,8 +631,17 @@ export class RecordingService {
      * Pixels worth recording: everything a blank canvas would not already
      * have. molten fills a resized canvas with white, so white pixels nobody
      * has touched are pure padding.
+     *
+     * @param timestamp the enclosing chunk's own timestamp, which every offset
+     * below counts back from - so it has to be the value the chunk is actually
+     * written with, not a second `Date.now()`.
+     *
+     * The offsets are what keep an expansion from flattening the season's
+     * history: a keyframe restates the whole canvas, and without them every
+     * pixel in it comes back from a replay bounded by the moment of the
+     * expansion rather than stamped with when it was really painted.
      */
-    private sparsePixels() {
+    private sparsePixels(timestamp: number) {
         const pixels: PixelData[] = [];
 
         for (const [id, pixel] of this.canvas.pixels) {
@@ -512,6 +659,10 @@ export class RecordingService {
                 color,
                 author: toLong(pixel.author),
                 tag: toLong(pixel.tag),
+                /* Undefined for a pixel whose own time is only a bound - see
+                 * offsetFrom. An offset says "exactly this long ago", and
+                 * there is no way to write a bound as one. */
+                offset: offsetFrom(timestamp, pixel.placedAt),
             });
         }
 
@@ -532,13 +683,22 @@ export class RecordingService {
             return;
         }
 
+        // One instant for the chunk and for every offset measured against it.
+        const timestamp = Date.now();
+
         await this.writeChunk(
             RecordingChunk.encode({
                 keyframe: {
-                    timestamp: Long.fromNumber(Date.now()),
-                    pixels: this.sparsePixels(),
+                    timestamp: Long.fromNumber(timestamp),
+                    pixels: this.sparsePixels(timestamp),
                     width: this.canvas.width,
                     height: this.canvas.height,
+                    /* The anchor is not recoverable from the file - only its
+                     * result is - so a resize has to say where the artwork
+                     * ended up, or every canonical coordinate in the season
+                     * silently shifts at this chunk. */
+                    originX: this.canvas.originX,
+                    originY: this.canvas.originY,
                 },
             }).finish(),
         );
@@ -563,6 +723,14 @@ export class RecordingService {
         await this.file.write(buf);
     }
 
+    /**
+     * Releases the file without claiming the recording is over.
+     *
+     * A shutdown, a redeploy and a crash all look the same from inside the
+     * file after this, which is the point: the season may well still be
+     * running, and the next boot has to be free to pick the recording back up.
+     * `finalize()` is the one that says otherwise.
+     */
     async close() {
         if (!this.file) return;
 
@@ -571,5 +739,46 @@ export class RecordingService {
 
         this.file = null;
         this.filename = null;
+    }
+
+    /**
+     * Seals the recording: writes the `Footer` and closes.
+     *
+     * Called only from where the season is genuinely over
+     * (`GameService.end()`). The footer is the only thing that distinguishes a
+     * finished recording from an interrupted one - both otherwise just stop
+     * after a valid chunk - so writing it anywhere a process might merely be
+     * going away would make the marker mean nothing.
+     *
+     * `recover()` refuses to append to a sealed file, so this is one-way.
+     */
+    public async finalize() {
+        if (!this.file) return;
+
+        const timestamp = Date.now();
+        const checksum = this.canvas.checksum();
+
+        await this.writeChunk(
+            RecordingChunk.encode({
+                footer: {
+                    timestamp: Long.fromNumber(timestamp),
+                    totalPixelsPlaced: Long.fromNumber(this.totalPixelsPlaced),
+                    /* Unsigned: xxHash64 fills all 64 bits, and a signed Long
+                     * would round-trip half of them as a negative. */
+                    canvasChecksum: Long.fromBigInt(checksum, true),
+                },
+            }).finish(),
+        );
+
+        this.logger.info(
+            {
+                file: this.filename,
+                totalPixelsPlaced: this.totalPixelsPlaced,
+                checksum: checksum.toString(16),
+            },
+            "recording.finalized",
+        );
+
+        await this.close();
     }
 }

@@ -41,16 +41,26 @@ export const getOne: RouteOptions<
         },
     },
     async handler(request, response) {
+        const canvas = request.server.canvas;
+
         let point;
         if (request.query.id === undefined)
-            point = request.server.canvas.startPoint({
+            point = canvas.startPoint({
                 x: request.query.x!,
                 y: request.query.y!,
             });
         else point = request.query.id;
 
-        const pixel = request.server.canvas.getPixel(point);
+        const pixel = canvas.getPixel(point);
         if (!pixel) throw new EntityNotFoundError("pixel");
+
+        /* The address that survives an expansion. A local (x, y) is a position
+         * in the current buffer, and an expansion anchored anywhere but
+         * top-left re-addresses every pixel on the canvas without moving any
+         * of the art - so a permalink has to be canonical. Signed: anything
+         * painted into space an expansion added on the left or top sits before
+         * the origin. */
+        const canonical = canvas.toCanonical(canvas.startPointXY(point));
 
         const placed = placementTime(pixel.placedAt);
 
@@ -65,6 +75,8 @@ export const getOne: RouteOptions<
             ...(request.query.id === undefined
                 ? { x: request.query.x, y: request.query.y }
                 : { id: request.query.id }),
+            canonicalX: canonical.x,
+            canonicalY: canonical.y,
             author: author && {
                 _id: author._id,
                 username: author.username,

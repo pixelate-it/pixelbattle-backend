@@ -154,6 +154,36 @@ export class GameService {
             await canvas.buildImage();
         }
 
+        /* The origin follows the canvas unconditionally, which is *not* the
+         * "only upwards" rule the size uses - and deliberately so. The origin
+         * describes the layout of the buffer that is actually in memory, and
+         * every canonical coordinate handed to a client is converted against
+         * it. Keeping a larger stored value over a canvas that came back
+         * without that expansion (or that was just regrown top-left above,
+         * which puts the art somewhere the original anchor did not) would put
+         * every shared link and every stencil out by the difference - worse
+         * than admitting the canonical space moved. The database is the mirror
+         * here; it only has its own copy so GET /game can answer for a season
+         * that is no longer loaded. */
+        if (
+            canvas.originX !== this.current.originX ||
+            canvas.originY !== this.current.originY
+        ) {
+            this.app.log.warn(
+                {
+                    game: this.current._id.toString(),
+                    stored: `${this.current.originX},${this.current.originY}`,
+                    recovered: `${canvas.originX},${canvas.originY}`,
+                },
+                "game.canvas_origin_reconciled",
+            );
+
+            this.current = await this.save(this.current._id, {
+                originX: canvas.originX,
+                originY: canvas.originY,
+            });
+        }
+
         this.interval = setInterval(() => this.tick(), config.game.tickMs);
     }
 
@@ -330,13 +360,20 @@ export class GameService {
         await this.events.update(this.current, EventStatus.Active);
     }
 
-    /** Ends a game: flush and close the recording, freeze the canvas. */
+    /** Ends a game: flush and seal the recording, freeze the canvas. */
     public async end(game: MongoGame) {
         const canvas = this.requireCanvas();
 
         await canvas.exclusive(async () => {
             await canvas.flush();
-            await canvas.recording?.close();
+
+            /* Sealed, not merely closed: this is the one place that knows the
+             * season is over rather than that the process is going away. The
+             * footer it writes is what lets a later reader tell a finished
+             * recording from one whose writer was killed - and what stops the
+             * next boot from appending a new season's deltas to it. Flushed
+             * first, so the checksum it stamps covers what is on disk. */
+            await canvas.recording?.finalize();
         });
 
         this.current = await this.save(game._id, {
@@ -385,7 +422,16 @@ export class GameService {
          * area that got busy enough to need expanding around. */
         this.app.stats?.onCanvasResize(width, height, offset);
 
-        const updated = await this.save(game._id, { width, height });
+        /* The origin comes off the canvas rather than being added up here -
+         * resize() has just accumulated this expansion's anchor offset into
+         * it, and a season that was expanded before a restart carries earlier
+         * ones that this call site never saw. */
+        const updated = await this.save(game._id, {
+            width,
+            height,
+            originX: canvas.originX,
+            originY: canvas.originY,
+        });
         if (this.current._id === updated._id) this.current = updated;
 
         this.app.log.info(
@@ -414,6 +460,10 @@ export class GameService {
             cooldown: draft.cooldown ?? config.game.cooldown,
             width: draft.width ?? config.game.width,
             height: draft.height ?? config.game.height,
+            // A season starts as its own canonical space; only an expansion
+            // moves this.
+            originX: 0,
+            originY: 0,
             startsAt: draft.startsAt,
             endsAt: draft.endsAt ?? null,
             startedAt: null,
@@ -516,6 +566,12 @@ export class GameService {
             canvas: {
                 width: this.current.width,
                 height: this.current.height,
+                /* From the document, not the live canvas, for the same reason
+                 * width and height are: this describes `current`, which
+                 * between seasons is a game the canvas is no longer playing.
+                 * attach() is what keeps the two agreeing. */
+                originX: this.current.originX ?? 0,
+                originY: this.current.originY ?? 0,
             },
         };
     }
@@ -582,6 +638,8 @@ export class GameService {
             cooldown: config.game.cooldown,
             width: config.game.width,
             height: config.game.height,
+            originX: 0,
+            originY: 0,
             startsAt: now,
             endsAt: null,
             startedAt: now,

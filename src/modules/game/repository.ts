@@ -153,7 +153,7 @@ export class GameRepository extends BaseRepository<MongoGame> {
      * is the catch-up for those, and is a no-op once it has run.
      */
     async backfillSettings() {
-        const [tags, stats] = await Promise.all([
+        const [tags, stats, origin] = await Promise.all([
             this.collection.updateMany(
                 { tagsEnabled: { $exists: false } } as object,
                 // Seasons predating the toggle all ran with attribution on.
@@ -172,8 +172,15 @@ export class GameRepository extends BaseRepository<MongoGame> {
                     },
                 } as object,
             ),
+            this.collection.updateMany(
+                { originX: { $exists: false } } as object,
+                /* Zero is not a guess here: a season that predates the field
+                 * never recorded which anchor an expansion used, so its
+                 * canonical space is defined to be the one it is in. */
+                { $set: { originX: 0, originY: 0 } } as object,
+            ),
         ]);
 
-        return tags.modifiedCount + stats.modifiedCount;
+        return tags.modifiedCount + stats.modifiedCount + origin.modifiedCount;
     }
 }

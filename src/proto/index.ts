@@ -30,10 +30,12 @@ export const RecordingChunk = molten.ore.RecordingChunk;
 export const Header = molten.ore.Header;
 export const Keyframe = molten.ore.Keyframe;
 export const Delta = molten.ore.Delta;
+export const Footer = molten.ore.Footer;
 export const PixelData = molten.ore.PixelData;
 
 export type RecordingChunk = molten.ore.RecordingChunk.$Properties;
 export type Header = molten.ore.Header.$Properties;
 export type Keyframe = molten.ore.Keyframe.$Properties;
 export type Delta = molten.ore.Delta.$Properties;
+export type Footer = molten.ore.Footer.$Properties;
 export type PixelData = molten.ore.PixelData.$Properties;

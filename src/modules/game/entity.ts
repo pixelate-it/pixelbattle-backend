@@ -28,6 +28,24 @@ export interface MongoGame {
     width: number;
     height: number;
 
+    /**
+     * Where the canvas' local (0, 0) sits relative to the season's canonical
+     * (0, 0) - the accumulated anchor offset of every expansion so far.
+     * `canonical = local - origin`. Zero until the first expansion.
+     *
+     * A mirror of `CanvasService.originX`/`originY`, kept here for the same
+     * reason width and height are: the live canvas only knows about the season
+     * it is playing, and `GET /game` has to answer for a finished one too. The
+     * canvas remains the authority - `recover()` restores it from the
+     * recording, and `attach()` reconciles the document against it.
+     *
+     * Backfilled to zero on boot rather than left optional - zero is the only
+     * defensible answer for a season that never recorded an anchor, and a
+     * required field keeps every reader from having to spell that out.
+     */
+    originX: number;
+    originY: number;
+
     /** When the game is scheduled to start. */
     startsAt: Date;
     /** When it is scheduled to end, or null for open-ended. */

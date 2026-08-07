@@ -306,3 +306,144 @@ describe("CanvasService.exclusive", () => {
         expect(order).toEqual(["first", "second", "caught", "third"]);
     });
 });
+
+describe("CanvasService canonical coordinates", () => {
+    test("starts with local and canonical coordinates identical", () => {
+        const canvas = makeCanvas(10, 10);
+
+        expect(canvas.originX).toBe(0);
+        expect(canvas.originY).toBe(0);
+        expect(canvas.toCanonical({ x: 3, y: 4 })).toEqual({ x: 3, y: 4 });
+    });
+
+    test("keeps a canonical point on the same artwork across a resize", () => {
+        const canvas = makeCanvas(10, 10);
+
+        canvas.setPixel({
+            id: canvas.startPoint({ x: 2, y: 3 }),
+            color: 0x00ff00,
+            author: null,
+            tag: null,
+        });
+
+        const canonical = canvas.toCanonical({ x: 2, y: 3 });
+
+        canvas.resize(20, 20, "bottom-right");
+
+        // The artwork moved to (12, 13) locally, but is still canonical (2, 3).
+        expect(canvas.originX).toBe(10);
+        expect(canvas.originY).toBe(10);
+        expect(canvas.toLocal(canonical)).toEqual({ x: 12, y: 13 });
+        expect(
+            canvas.getColor(canvas.startPoint(canvas.toLocal(canonical))),
+        ).toBe(0x00ff00);
+    });
+
+    test("accumulates across expansions", () => {
+        const canvas = makeCanvas(10, 10);
+
+        canvas.resize(20, 20, "bottom-right");
+        canvas.resize(30, 24, "center");
+
+        // 10 from the first, then half of each remaining axis.
+        expect(canvas.originX).toBe(15);
+        expect(canvas.originY).toBe(12);
+    });
+
+    test("leaves the origin alone when nothing actually grows", () => {
+        const canvas = makeCanvas(10, 10);
+
+        canvas.resize(20, 20, "bottom-right");
+        canvas.resize(20, 20, "center");
+
+        expect(canvas.originX).toBe(10);
+        expect(canvas.originY).toBe(10);
+    });
+
+    test("goes negative for art painted into space a resize added", () => {
+        const canvas = makeCanvas(10, 10);
+
+        canvas.resize(20, 20, "bottom-right");
+        // Local (0, 0) is now ten pixels left of and above where art started.
+        expect(canvas.toCanonical({ x: 0, y: 0 })).toEqual({ x: -10, y: -10 });
+    });
+
+    test("a new season is a new canonical space", () => {
+        const canvas = makeCanvas(10, 10);
+
+        canvas.resize(20, 20, "center");
+        canvas.reset(10, 10);
+
+        expect(canvas.originX).toBe(0);
+        expect(canvas.originY).toBe(0);
+    });
+});
+
+describe("CanvasService.checksum", () => {
+    const paint = (
+        canvas: CanvasService,
+        x: number,
+        y: number,
+        color: number,
+    ) =>
+        canvas.setPixel({
+            id: canvas.startPoint({ x, y }),
+            color,
+            author: null,
+            tag: null,
+        });
+
+    test("is blind to a resize that only moves the artwork", () => {
+        const canvas = makeCanvas(10, 10);
+
+        paint(canvas, 1, 1, 0xff0000);
+        paint(canvas, 4, 7, 0x0000ff);
+
+        const before = canvas.checksum();
+
+        canvas.resize(40, 40, "center");
+
+        /* The whole point: same art, same digest. A checksum over raw ids
+         * would change here purely because the width did, and the Go and C
+         * readers would have no way to agree with this one. */
+        expect(canvas.checksum()).toBe(before);
+    });
+
+    test("changes when a pixel does", () => {
+        const canvas = makeCanvas(10, 10);
+
+        paint(canvas, 1, 1, 0xff0000);
+        const before = canvas.checksum();
+
+        paint(canvas, 1, 1, 0xff0001);
+
+        expect(canvas.checksum()).not.toBe(before);
+    });
+
+    test("is independent of the order pixels were painted in", () => {
+        const one = makeCanvas(10, 10);
+        paint(one, 8, 8, 0x112233);
+        paint(one, 0, 0, 0x445566);
+
+        const two = makeCanvas(10, 10);
+        paint(two, 0, 0, 0x445566);
+        paint(two, 8, 8, 0x112233);
+
+        expect(one.checksum()).toBe(two.checksum());
+    });
+
+    test("ignores untouched white but not white somebody placed", () => {
+        const blank = makeCanvas(10, 10);
+        const painted = makeCanvas(10, 10);
+
+        painted.setPixel({
+            id: painted.startPoint({ x: 5, y: 5 }),
+            color: 0xffffff,
+            author: 7n,
+            tag: null,
+        });
+
+        expect(makeCanvas(20, 20).checksum()).toBe(blank.checksum());
+        expect(painted.checksum()).not.toBe(blank.checksum());
+    });
+});
