@@ -36,7 +36,7 @@ describe("resolveModeConfigs", () => {
     });
 
     test("refuses a mode this build does not know", () => {
-        expect(() => resolveModeConfigs([{ id: "infection" }])).toThrow(
+        expect(() => resolveModeConfigs([{ id: "gravity" }])).toThrow(
             UnknownModeError,
         );
     });

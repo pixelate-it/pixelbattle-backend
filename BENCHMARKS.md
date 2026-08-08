@@ -256,6 +256,37 @@ at them; the stats arrays exist for the duration of one aggregation.
 absolute epoch-ms `uint64` would have been ~7 B (+23%) for the same information,
 since the top 40 bits are identical for every pixel in the file.
 
+## 7. What a painting game mode costs the recording
+
+A mode that paints writes ordinary deltas, so its pixels cost what any pixel
+costs. Measured by writing 100 deltas of 60 pixels each — one flush's worth of
+the Infection mode at its default 4 px/s over the 15 s `syncTime` — into a real
+`.mltn` and diffing the file size:
+
+| what                            | measured |
+| ------------------------------- | -------: |
+| bytes per mode-painted pixel    | **12.3** |
+| Infection at 4 px/s, per day    |   4.3 MB |
+| Infection at `maxPerTick` (64)  |    68 MB |
+
+12.3 B/px rather than the ~9 B a player's pixel costs, because every one
+carries an author (`SYSTEM_AUTHORS`) and an `offset`, and none carries a tag.
+
+The 4 px/s figure is the one that matters: a three-day season adds ~13 MB,
+which is noise next to what the players themselves write. `maxPerTick` is the
+ceiling a misconfigured season could reach, not a rate anything sustains — the
+growth curve falls off with the blot's own area, so 64 px/s is only reachable
+while the blot is tiny.
+
+`MODES_MAX_PIXELS_PER_SWEEP` (2048) bounds every mode together, which at one
+sweep per second is 25 MB/s of recording in the worst case. That is the number
+to revisit before adding a third painting mode — not because the disk cares,
+but because the same pixels go out to every connected client as `Batch` frames.
+
+**Not measured yet:** how a season-long blot affects `recover()` (§1). The
+replay cost is per delta chunk, so it should scale exactly with the figures
+above, but a real season is the only way to know.
+
 ## Recommendations
 
 **Done:** the dirty flag and `compressionLevel: 6` (§3).

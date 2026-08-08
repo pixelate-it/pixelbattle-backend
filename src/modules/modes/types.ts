@@ -57,12 +57,13 @@ export interface ModeContext<C = unknown> {
     paint(pixels: Iterable<ExtraPixel>): number;
 
     /**
-     * State that may be lost.
+     * The mode's own memory, and all of it it gets.
      *
-     * Anything a mode cannot afford to lose has to be derivable from the
-     * canvas instead (the plan's §1.1), because a restart replays the
-     * recording and nothing else. This is for what genuinely does not matter:
-     * a respawn timer, a fractional remainder, a scan cursor.
+     * Starts empty on every boot, so a mode holding anything that matters has
+     * to rebuild it in `onRecover` from the canvas - which the recording has
+     * just replayed, and which is therefore the only durable record a mode
+     * has. Anything that cannot be rebuilt that way (a respawn timer, a
+     * fractional remainder, a scan cursor) has to be survivable as a loss.
      */
     readonly scratch: Map<string, unknown>;
 }
@@ -117,10 +118,16 @@ export interface GameMode<C = unknown> {
     onRecover?(ctx: ModeContext<C>): void;
 
     /**
-     * The canvas grew. Ids are `y * width + x`, so every one a mode is holding
-     * now names a different pixel; `offset` is where the old top-left landed.
+     * The canvas grew.
+     *
+     * Ids are `y * width + x`, so every one a mode is holding now names a
+     * different pixel - `previous` carries what they meant, since `ctx.canvas`
+     * is already the new one. Usually the simplest correct answer is to
+     * re-derive from the canvas exactly as `onRecover` does: `resize` carries
+     * authorship across, so whatever a mode reads its state from is still
+     * there, at the right coordinates.
      */
-    onExpand?(ctx: ModeContext<C>, offset: Point): void;
+    onExpand?(ctx: ModeContext<C>, previous: PreviousCanvas): void;
 
     /** The season ended. Timers are stopped from outside. */
     onEnd?(ctx: ModeContext<C>): void;
@@ -190,6 +197,14 @@ export interface GameMode<C = unknown> {
         cooldown: number,
         p: Placement,
     ): number;
+}
+
+/** What the canvas looked like before an expansion. */
+export interface PreviousCanvas {
+    width: number;
+    height: number;
+    /** Where the old top-left corner ended up in the new canvas. */
+    offset: Point;
 }
 
 /** A mode paired with the context built for the season it is running in. */
