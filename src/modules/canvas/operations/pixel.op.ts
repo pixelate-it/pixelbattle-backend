@@ -10,111 +10,122 @@ import {
 import { GameStatus } from "@modules/game/entity";
 import { UserRole, type MongoUser } from "@modules/users";
 import { Envelope } from "@proto";
-import { broadcast, getIpAddress, translate, webhook } from "@utils";
-import { config } from "@core/config";
+import { broadcast, getIpAddress, translate } from "@utils";
 import type { FastifyRequest } from "fastify";
+import type { WebSocket } from "@fastify/websocket";
+import type { TemporaryId } from "@utils";
 // Leaf import: the barrel pulls in the route tree, and this file is loaded from
 // the websocket plugin.
 import { placementCooldown as cooldown } from "../cooldown";
+import { expectCooldown, timingPenalty } from "./timing";
 
-const TIMING_SWEEP_IDLE_MS = 30 * 60 * 1000;
-const timing = new Map<bigint, { lastAt: number; streak: number }>();
+/**
+ * The player behind this socket, or a `WebSocketError` explaining why there
+ * isn't one that may place right now.
+ *
+ * Ordered cheapest-first, and deliberately so: an unauthenticated socket has no
+ * business learning the season's state from which error it gets back, and a
+ * closed season should cost no database round-trip.
+ */
+async function authorize(request: FastifyRequest): Promise<MongoUser> {
+    /* Read once and guarded: `auth` is null whenever the token did not
+     * verify at connect time, which an authenticated-looking client
+     * reaches all on its own - the access token expires while the tab is
+     * open, the reconnect races its own refresh, and the socket comes up
+     * unauthenticated while the page still believes it is signed in. Every
+     * placement then threw a TypeError instead of an error the client
+     * could be told about, and since only a WebSocketError is answered,
+     * the ack the client was waiting on simply never came: five seconds
+     * later it declared the connection dead and reconnected, into exactly
+     * the same state. */
+    const auth = request.auth;
+    if (!auth?.sid || !request.user) throw new UserNotFoundError();
 
-setInterval(() => {
-    const now = Date.now();
-    for (const [userId, state] of timing) {
-        if (now - state.lastAt > TIMING_SWEEP_IDLE_MS) timing.delete(userId);
-    }
-}, TIMING_SWEEP_IDLE_MS);
+    if (request.server.game.status !== GameStatus.Running)
+        throw new GameNotRunningError();
 
-function timingPenalty(
-    user: MongoUser,
-    expectedCooldown: number,
-    request: FastifyRequest,
-): number {
-    const now = Date.now();
-    const state = timing.get(user._id);
-
-    if (!state) {
-        timing.set(user._id, { lastAt: now, streak: 0 });
-        return 0;
-    }
-
-    const delta = now - state.lastAt;
-    const drift = Math.abs(delta - expectedCooldown);
-    const suspicious = drift <= config.security.timing.jitterToleranceMs;
-
-    state.streak = suspicious ? state.streak + 1 : 0;
-    state.lastAt = now;
-
-    if (state.streak < config.security.timing.streakThreshold) return 0;
-
-    const strikeIndex =
-        state.streak - config.security.timing.streakThreshold + 1;
-    const penalty = Math.min(
-        config.security.timing.basePenaltyMs * strikeIndex,
-        config.security.timing.maxPenaltyMs,
+    const session = await request.server.repository.sessions.findById(
+        BigInt(auth.sid),
     );
+    if (!session) throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
 
-    request.server.log.info(
-        {
-            id: user._id.toString(),
-            streak: state.streak,
-            driftMs: drift,
-            penaltyMs: penalty,
-            enforced: config.security.timing.enforcePenalty,
+    const user = await request.server.repository.users.findById(
+        request.user._id,
+    );
+    if (!user) throw new UserNotFoundError();
+
+    return user;
+}
+
+/**
+ * Charges this placement's cooldown and returns the deadline to hand back.
+ *
+ * Staff are exempt, which is why nothing here runs for them - including the
+ * timing heuristic, whose whole premise is a cooldown to be suspiciously
+ * punctual about.
+ */
+function charge(user: MongoUser, request: FastifyRequest): number | undefined {
+    if (user.role < UserRole.Academy) {
+        const penalty = timingPenalty(user, request);
+        const effective = request.server.game.cooldown + penalty;
+
+        cooldown.set(user._id, effective);
+
+        // What the next interval is measured against - see TimingState.expected.
+        expectCooldown(user._id, effective);
+    }
+
+    return cooldown.get(user._id);
+}
+
+/**
+ * Sends the placing socket its correlated ack and everyone else the plain
+ * broadcast copy.
+ *
+ * The cooldown deadline rides only on the ack: it is authoritative per-user
+ * state, and nobody else's client has any use for it.
+ */
+function announce({
+    pixel,
+    cooldownUntil,
+    correlationId,
+    socket,
+    tid,
+}: {
+    pixel: { id: number; color: number };
+    cooldownUntil: number | undefined;
+    /** The envelope this answers. Nullable exactly as the wire type is. */
+    correlationId: number | null | undefined;
+    socket: WebSocket;
+    tid: TemporaryId;
+}) {
+    const authorMessage = Envelope.encode({
+        id: tid.nextId,
+        timestamp: Date.now(),
+        correlationId,
+        server: {
+            pixel,
+            ...(cooldownUntil !== undefined && {
+                cooldown: { until: cooldownUntil },
+            }),
         },
-        "pixel.suspicious_timing",
+    }).finish();
+
+    const broadcastMessage = Envelope.encode({
+        id: 0,
+        timestamp: Date.now(),
+        server: { pixel },
+    }).finish();
+
+    broadcast((client) =>
+        client === socket ? authorMessage : broadcastMessage,
     );
-
-    // Only alert on the transition (the first placement that crosses the
-    // threshold), not on every subsequent suspicious pixel in the streak -
-    // the log line above still fires every time for the full trail.
-    if (state.streak === config.security.timing.streakThreshold)
-        webhook.security
-            .suspiciousTiming({
-                player: user,
-                streak: state.streak,
-                driftMs: drift,
-            })
-            .catch(() => {});
-
-    return config.security.timing.enforcePenalty ? penalty : 0;
 }
 
 export const pixel: WebSocketOperation = {
     payload: "pixel",
     async handler({ message, socket, request, tid }) {
-        /* Read once and guarded: `auth` is null whenever the token did not
-         * verify at connect time, which an authenticated-looking client
-         * reaches all on its own - the access token expires while the tab is
-         * open, the reconnect races its own refresh, and the socket comes up
-         * unauthenticated while the page still believes it is signed in. Every
-         * placement then threw a TypeError instead of an error the client
-         * could be told about, and since only a WebSocketError is answered,
-         * the ack the client was waiting on simply never came: five seconds
-         * later it declared the connection dead and reconnected, into exactly
-         * the same state. */
-        const auth = request.auth;
-        if (!auth?.sid || !request.user) throw new UserNotFoundError();
-
-        /* Cheap, but deliberately behind the identity check: an unauthenticated
-         * socket has no business learning the season's state from which error
-         * it gets back. Still ahead of the session and user lookups, so a
-         * closed season costs no database round-trip. */
-        if (request.server.game.status !== GameStatus.Running)
-            throw new GameNotRunningError();
-
-        const session = await request.server.repository.sessions.findById(
-            BigInt(auth.sid),
-        );
-        if (!session)
-            throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
-
-        const user = await request.server.repository.users.findById(
-            request.user._id,
-        );
-        if (!user) throw new UserNotFoundError();
+        const user = await authorize(request);
         if (user.banned) return;
 
         if (cooldown.has(user._id))
@@ -138,16 +149,7 @@ export const pixel: WebSocketOperation = {
         const px = request.server.canvas.getPixel(id);
         if (!px) throw new EntityNotFoundError("pixel");
 
-        if (user.role < UserRole.Academy) {
-            const penalty = timingPenalty(
-                user,
-                request.server.game.cooldown,
-                request,
-            );
-            cooldown.set(user._id, request.server.game.cooldown + penalty);
-        }
-
-        const cooldownUntil = cooldown.get(user._id);
+        const cooldownUntil = charge(user, request);
 
         /* A season with the tag war off attributes nothing, so no tag can gain
          * ground on the canvas. Defensive `!== false`: a game document written
@@ -191,30 +193,12 @@ export const pixel: WebSocketOperation = {
             "pixel.place",
         );
 
-        const sp = { id, color };
-
-        const authorMessage = Envelope.encode({
-            id: tid.nextId,
-            timestamp: Date.now(),
+        announce({
+            pixel: { id, color },
+            cooldownUntil,
             correlationId: message.id,
-            server: {
-                pixel: sp,
-                ...(cooldownUntil !== undefined && {
-                    cooldown: { until: cooldownUntil },
-                }),
-            },
-        }).finish();
-
-        const broadcastMessage = Envelope.encode({
-            id: 0,
-            timestamp: Date.now(),
-            server: {
-                pixel: sp,
-            },
-        }).finish();
-
-        broadcast((client) =>
-            client === socket ? authorMessage : broadcastMessage,
-        );
+            socket,
+            tid,
+        });
     },
 };
