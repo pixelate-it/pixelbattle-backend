@@ -17,7 +17,7 @@ import type { TemporaryId } from "@utils";
 // Leaf import: the barrel pulls in the route tree, and this file is loaded from
 // the websocket plugin.
 import { placementCooldown as cooldown } from "../cooldown";
-import { activeModes, composePlacement } from "@modules/modes";
+import { composePlacement } from "@modules/modes";
 import { expectCooldown, timingPenalty } from "./timing";
 
 /**
@@ -177,7 +177,7 @@ export const pixel: WebSocketOperation = {
          * color to write, any pixels to write with it, and what to charge. A
          * season without modes returns the placement untouched. */
         const composed = composePlacement(
-            activeModes(request.server),
+            request.server.modes?.active() ?? [],
             request.server.game.cooldown,
             { id, color, user },
         );
@@ -214,6 +214,13 @@ export const pixel: WebSocketOperation = {
                 author: user._id,
             });
         }
+
+        /* Modes that track what is on the canvas hear about it here. Optional
+         * chaining for the same reason stats is: the operation has to keep
+         * working without the plugin. */
+        request.server.modes?.notify(
+            new Set([id, ...composed.extra.map((extra) => extra.id)]),
+        );
 
         /* Live season totals. Counted here because an overwritten pixel leaves
          * no trace on the canvas, so "placed" has no other live source. The

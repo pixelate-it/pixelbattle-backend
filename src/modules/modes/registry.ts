@@ -1,5 +1,4 @@
 import Ajv, { type ValidateFunction } from "ajv";
-import { config } from "@core/config";
 import { MODE_MANIFESTS, isModeId, type ModeId, type ModeTrait } from "@shared";
 import {
     DuplicateModeError,
@@ -7,10 +6,9 @@ import {
     InvalidModeConfigError,
     UnknownModeError,
 } from "@core/errors/api";
-import type { MongoGame, GameModeConfig } from "@modules/game/entity";
-import type { CanvasService } from "@modules/canvas/service";
+import type { GameModeConfig } from "@modules/game/entity";
 import { palette } from "./modes/palette";
-import type { BoundMode, GameMode } from "./types";
+import type { GameMode } from "./types";
 
 /**
  * Every mode this build knows how to run.
@@ -88,61 +86,4 @@ export function resolveModeConfigs(
 
         return { id, config };
     });
-}
-
-/**
- * The modes a game is running, paired with the context they act through.
- *
- * Rebuilt whenever the game document or the canvas changes identity rather
- * than cached forever: `game` is read straight off the document, and a stale
- * one would have a mode acting on the previous season's settings.
- */
-export function bindModes(game: MongoGame, canvas: CanvasService): BoundMode[] {
-    return (game.modes ?? [])
-        .filter((entry): entry is GameModeConfig => isModeId(entry.id))
-        .map((entry) => ({
-            def: MODES[entry.id] as GameMode<unknown>,
-            ctx: { config: entry.config, game, canvas },
-        }));
-}
-
-/**
- * The bound modes for whatever season is live, rebuilt only when it changes.
- *
- * Placement is hot enough that rebuilding contexts per pixel would be waste,
- * and stale enough to be wrong if they were never rebuilt: `ctx.game` is the
- * document itself, so a cached binding from the previous season would have a
- * mode reading last season's settings. Keyed on the document identity, which
- * `GameService` replaces wholesale on every save.
- */
-let bound: {
-    game: MongoGame;
-    canvas: CanvasService;
-    modes: BoundMode[];
-} | null = null;
-
-export function activeModes(app: {
-    game: MongoGame;
-    canvas: CanvasService;
-}): BoundMode[] {
-    /* The master switch reports "no modes" rather than unbinding them: a
-     * season keeps its modes on the document, so flipping this back on
-     * resumes rather than resets. */
-    if (!config.modes.enabled) return [];
-
-    if (bound && bound.game === app.game && bound.canvas === app.canvas)
-        return bound.modes;
-
-    bound = {
-        game: app.game,
-        canvas: app.canvas,
-        modes: bindModes(app.game, app.canvas),
-    };
-
-    return bound.modes;
-}
-
-/** Drops the memo. Tests only - nothing in the app outlives its own process. */
-export function resetActiveModes() {
-    bound = null;
 }

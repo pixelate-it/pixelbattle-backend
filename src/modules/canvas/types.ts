@@ -118,3 +118,12 @@ export type PixelMeta = Omit<Pixel, "color"> & {
      */
     placedAt: number | null;
 };
+
+/**
+ * How many pixels ride in one `Batch` frame.
+ *
+ * A revert or a mode sweep can touch tens of thousands at once, and one
+ * envelope per pixel would be tens of thousands of frames; one envelope for
+ * all of them would be a message no client wants to decode in a single tick.
+ */
+export const BROADCAST_CHUNK = 4096;

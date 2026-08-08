@@ -234,6 +234,21 @@ export const config = {
         maxPerGame: import.meta.env.MODES_MAX_PER_GAME
             ? parseInt(import.meta.env.MODES_MAX_PER_GAME)
             : 4,
+        /* Resolution of the shared timer. A mode declaring a shorter tick is
+         * rounded up to this rather than firing every sweep. */
+        sweepMs: import.meta.env.MODES_SWEEP_MS
+            ? parseInt(import.meta.env.MODES_SWEEP_MS)
+            : 1000,
+        /**
+         * Pixels every mode together may paint in one sweep.
+         *
+         * Shared rather than per-mode: three painting modes would otherwise
+         * triple what a season costs its recording and every connected client,
+         * with nobody having chosen that. Spent in registry order.
+         */
+        maxPixelsPerSweep: import.meta.env.MODES_MAX_PIXELS_PER_SWEEP
+            ? parseInt(import.meta.env.MODES_MAX_PIXELS_PER_SWEEP)
+            : 2048,
     },
     expiresIn: 30000,
     syncTime: 15000,

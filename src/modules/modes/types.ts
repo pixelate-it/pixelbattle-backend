@@ -3,6 +3,8 @@ import type { WebSocketError } from "@core/errors";
 import type { MongoUser } from "@modules/users";
 import type { MongoGame } from "@modules/game/entity";
 import type { CanvasService } from "@modules/canvas/service";
+import type { Point } from "@modules/canvas/types";
+import type { FastifyBaseLogger } from "fastify";
 
 /**
  * The read-only face of the canvas a mode is given.
@@ -23,19 +25,46 @@ export type ReadonlyCanvas = Pick<
     | "toLocal"
 >;
 
-/**
- * What a mode is handed on every call.
- *
- * Painting, the mode's own scratch state and the online count are not here
- * yet: they belong to the tick, and nothing ticks until `ModeService` exists.
- * Adding them then is additive - no mode written against this shape has to
- * change.
- */
+/** What a mode is handed on every call. */
 export interface ModeContext<C = unknown> {
     /** This season's config for this mode, already merged with its defaults. */
     readonly config: C;
+    /** The live season. A getter: `GameService` replaces the document often. */
     readonly game: MongoGame;
     readonly canvas: ReadonlyCanvas;
+    readonly log: FastifyBaseLogger;
+
+    /**
+     * Players connected right now.
+     *
+     * A mode that changes the canvas on a timer has to answer for what it does
+     * while nobody is there to react - which is a design question, not a
+     * technical one, so it is handed the number rather than a policy.
+     */
+    readonly online: number;
+
+    /** The reserved author this mode's pixels are written under. */
+    readonly author: bigint;
+
+    /**
+     * The only way a mode writes to the canvas. Throws outside `onTick`.
+     *
+     * Returns how many pixels actually landed: a write can be refused because
+     * the sweep's budget ran out or because the pixel belongs to another mode,
+     * and neither is an error - a mode that cannot grow this tick simply does
+     * not grow this tick.
+     */
+    paint(pixels: Iterable<ExtraPixel>): number;
+
+    /**
+     * State that may be lost.
+     *
+     * Anything a mode cannot afford to lose has to be derivable from the
+     * canvas instead (the plan's §1.1), because a restart replays the
+     * recording and nothing else. This is for what genuinely does not matter:
+     * a respawn timer, a fractional remainder, a scan cursor.
+     */
+    readonly scratch: Map<string, unknown>;
 }
 
 /** A placement a player is attempting, after bounds have been checked. */
@@ -60,6 +89,9 @@ export interface GameMode<C = unknown> {
     readonly id: ModeId;
     readonly traits: readonly ModeTrait[];
 
+    /** How often `onTick` is due. Rounded up to a multiple of the sweep. */
+    readonly tickMs?: number;
+
     /**
      * Other modes' pixels this one may overwrite (§1.5 of the plan).
      *
@@ -68,6 +100,51 @@ export interface GameMode<C = unknown> {
      * in one place rather than spread across two `onTick`s.
      */
     readonly overrides?: readonly ModeId[];
+
+    // -- lifecycle ---------------------------------------------------------
+
+    /** The season just started: blank canvas, nothing to recover. */
+    onStart?(ctx: ModeContext<C>): void;
+
+    /**
+     * The process just came back and the recording has been replayed.
+     *
+     * Rebuild everything from `ctx.canvas`; `scratch` starts empty and has to
+     * be survivable as such. Must not paint - the canvas at this point is
+     * exactly what the recording said, and writing here would append to a
+     * season's history on every restart.
+     */
+    onRecover?(ctx: ModeContext<C>): void;
+
+    /**
+     * The canvas grew. Ids are `y * width + x`, so every one a mode is holding
+     * now names a different pixel; `offset` is where the old top-left landed.
+     */
+    onExpand?(ctx: ModeContext<C>, offset: Point): void;
+
+    /** The season ended. Timers are stopped from outside. */
+    onEnd?(ctx: ModeContext<C>): void;
+
+    /**
+     * The mode's own turn to act, inside the sweep's exclusive hold on the
+     * canvas.
+     *
+     * Synchronous on purpose: the sweep holds `canvas.exclusive()`, so an
+     * `await` in here would block `sync()` and `expand()` for as long as it
+     * takes. A mode has no business doing IO.
+     */
+    onTick?(ctx: ModeContext<C>): void;
+
+    /**
+     * Pixels just written by somebody - a player, a moderator fill, a
+     * rollback, another mode.
+     *
+     * Careful: this only arrives if every write site remembers to announce it,
+     * and a new write site is easy to add without noticing. A mode whose state
+     * would be *wrong* rather than merely stale is better off verifying it
+     * lazily against the canvas (see the infection mode) than trusting this.
+     */
+    onPlaced?(ctx: ModeContext<C>, ids: ReadonlySet<number>): void;
 
     // -- additive slots: any number of modes, folded together --------------
 
