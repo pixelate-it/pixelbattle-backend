@@ -1,4 +1,5 @@
 import type { ModeId, ModeTrait } from "@shared";
+import type { ModeState } from "@proto";
 import type { WebSocketError } from "@core/errors";
 import type { MongoUser } from "@modules/users";
 import type { MongoGame } from "@modules/game/entity";
@@ -67,6 +68,14 @@ export interface ModeContext<C = unknown> {
      */
     readonly scratch: Map<string, unknown>;
 }
+
+/**
+ * What a mode publishes about itself, minus the `id` the service fills in.
+ *
+ * The proto message's oneof, so a mode names its own branch and cannot
+ * accidentally answer in another mode's shape.
+ */
+export type PublicState = Omit<ModeState, "id">;
 
 /** A placement a player is attempting, after bounds have been checked. */
 export interface Placement {
@@ -152,6 +161,26 @@ export interface GameMode<C = unknown> {
      * lazily against the canvas (see the infection mode) than trusting this.
      */
     onPlaced?(ctx: ModeContext<C>, ids: ReadonlySet<number>): void;
+
+    /**
+     * What this mode wants every client to know about it right now.
+     *
+     * Called outside the sweep and outside `exclusive()`, so it may read the
+     * canvas but must be cheap and must not write: it runs on every lifecycle
+     * broadcast and again whenever the service checks whether anything moved.
+     *
+     * Returning nothing is a real answer - Entropy has nothing to say beyond
+     * the settings the season was scheduled with, and those already reach the
+     * client over HTTP. The mode is still listed; it is the id that tells a
+     * client the mode is running at all, which is how one already connected
+     * finds out a mode was switched on or stopped mid-season.
+     *
+     * Only publish what a player is meant to act on. This is a broadcast to
+     * everybody, and anything in it that a mode would rather players did not
+     * plan around - where a blot is about to appear, say - is published to the
+     * people who would plan around it hardest.
+     */
+    publicState?(ctx: ModeContext<C>): PublicState | undefined;
 
     // -- additive slots: any number of modes, folded together --------------
 

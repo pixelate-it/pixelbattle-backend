@@ -249,6 +249,22 @@ export const config = {
         maxPixelsPerSweep: import.meta.env.MODES_MAX_PIXELS_PER_SWEEP
             ? parseInt(import.meta.env.MODES_MAX_PIXELS_PER_SWEEP)
             : 2048,
+        /**
+         * Shortest gap between two broadcasts of what the modes are doing.
+         *
+         * This goes to every connected client, so it is throttled for the same
+         * reason the online count is - and it is throttled harder, because
+         * what it carries is a counter rather than a countdown. A blot's
+         * respawn deadline is a moment the client counts down to on its own;
+         * only the size of the blot goes stale, and it goes stale by a pixel
+         * or two.
+         *
+         * Nothing is sent at all unless something actually changed, so a
+         * season without modes - or one whose modes are idle - costs nothing.
+         */
+        statePushMs: import.meta.env.MODES_STATE_PUSH_MS
+            ? parseInt(import.meta.env.MODES_STATE_PUSH_MS)
+            : 15000,
     },
     expiresIn: 30000,
     syncTime: 15000,

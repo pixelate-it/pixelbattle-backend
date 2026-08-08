@@ -258,6 +258,49 @@ describe("infection", () => {
         expect(ctx.scratch.size).toBeGreaterThan(0);
     });
 
+    /**
+     * The size players are shown is the size the growth rate is computed from
+     * - the mode publishes what it is acting on, not a second count taken
+     * another way, or the two drift and the slowdown stops matching the
+     * picture.
+     */
+    test("publishes the blot it is acting on", () => {
+        const { ctx, infect } = harness();
+        infect(9, 10, 17);
+        infection.onRecover!(ctx);
+
+        expect(infection.publicState!(ctx)).toMatchObject({
+            infection: { infected: 3, respawnAt: undefined },
+        });
+    });
+
+    /* The deadline is the whole reason wiping the blot out is not a win, so it
+     * has to be visible - and only while it is real. */
+    test("names the next outbreak only while the canvas is clear", () => {
+        const { ctx, infect, cure } = harness({
+            config: { respawnDelayMs: 60_000 },
+        });
+
+        infect(9);
+        infection.onRecover!(ctx);
+        cure(9);
+
+        /* Two ticks, and the pair is the mechanic: curing is found lazily -
+         * nothing notifies the mode that a pixel changed hands, which is what
+         * makes it free - so one tick discovers the blot is gone and the next
+         * one starts counting towards the outbreak that replaces it. */
+        run(ctx, 2);
+
+        const state = infection.publicState!(ctx)!.infection!;
+        expect(state.infected).toBe(0);
+        expect(state.respawnAt).toBeGreaterThan(Date.now());
+
+        run(ctx);
+        expect(infection.publicState!(ctx)!.infection!.respawnAt).toBe(
+            state.respawnAt,
+        );
+    });
+
     test("respects the paint budget it is given", () => {
         const { ctx, infect, count } = harness({
             budget: 2,

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { chunk } from "es-toolkit";
 import { config } from "@core/config";
-import { Envelope } from "@proto";
+import { Envelope, type ModeState } from "@proto";
 import { broadcast } from "@utils";
 import { GameStatus } from "@modules/game/entity";
 import { BROADCAST_CHUNK } from "@modules/canvas/types";
@@ -39,6 +39,10 @@ export class ModeService {
 
     /** Live painter, only while a sweep is in progress. */
     private painter: Painter | null = null;
+
+    /** What `states()` last answered when it was broadcast, and when. */
+    private published: string | null = null;
+    private publishedAt = 0;
 
     private constructor(
         private readonly app: FastifyInstance,
@@ -245,6 +249,66 @@ export class ModeService {
         }
     }
 
+    // -- what the client is told ------------------------------------------
+
+    /**
+     * What every running mode has to say for itself, for `GameState.modes`.
+     *
+     * The list itself is the message when a mode has nothing to publish: a
+     * client compares it against what it was holding, and a mode that appeared
+     * or vanished is a mode switched on or stopped mid-season.
+     */
+    public states(): ModeState[] {
+        if (!config.modes.enabled) return [];
+
+        this.active();
+
+        return this.slots.map((slot) => {
+            const id = slot.bound.def.id;
+
+            try {
+                return { id, ...slot.bound.def.publicState?.(slot.bound.ctx) };
+            } catch (err) {
+                /* One mode failing to describe itself must not cost the others
+                 * their entry, and least of all cost the broadcast its game
+                 * state - the same rule `forEach` follows for a mode's turn. */
+                this.app.log.error({ err, mode: id }, "mode.state_failed");
+                return { id };
+            }
+        });
+    }
+
+    /**
+     * Broadcasts the game state if the modes are saying something new, at most
+     * once per `statePushMs`.
+     *
+     * The whole `GameState` rather than a payload of only `modes`: every field
+     * on it is optional, so a partial one is legal on the wire but ambiguous
+     * to read - clients tell a full payload from a heartbeat by whether
+     * `canvas` is on it, and a third shape would make that test wrong rather
+     * than incomplete.
+     *
+     * Change is measured against what was last *sent*, not last computed, so a
+     * value that wobbles and comes back within one window stays off the wire.
+     */
+    private pushState(now: number) {
+        let next: string;
+        try {
+            next = JSON.stringify(this.states());
+        } catch (err) {
+            this.app.log.error({ err }, "mode.state_failed");
+            return;
+        }
+
+        if (next === this.published) return;
+        if (now - this.publishedAt < config.modes.statePushMs) return;
+
+        this.published = next;
+        this.publishedAt = now;
+
+        this.app.games.broadcastState();
+    }
+
     /** Announces writes made by anything other than a sweep. */
     public notify(ids: ReadonlySet<number>) {
         if (!ids.size) return;
@@ -287,51 +351,62 @@ export class ModeService {
              * mode painting on it would edit a finished season's artwork. */
             if (this.app.game.status !== GameStatus.Running) return;
 
-            this.active();
-
             const now = Date.now();
-            const due = this.slots.filter(
-                (slot) => slot.bound.def.onTick && now >= slot.nextTickAt,
-            );
-            if (!due.length) return;
 
-            const painter = new Painter(
-                this.app.canvas,
-                config.modes.maxPixelsPerSweep,
-            );
+            await this.paintDue(now);
 
-            const written = await this.app.canvas.exclusive(async () => {
-                this.painter = painter;
-
-                for (const slot of due) {
-                    slot.nextTickAt = now + slot.tickMs;
-
-                    painter.bind(slot.author, slot.overrides);
-                    try {
-                        slot.bound.def.onTick!(slot.bound.ctx);
-                    } catch (err) {
-                        this.app.log.error(
-                            { err, mode: slot.bound.def.id },
-                            "mode.tick_failed",
-                        );
-                    }
-                }
-
-                this.painter = null;
-
-                return painter.commit();
-            });
-
-            if (!written.size) return;
-
-            this.publish(written);
-            this.notify(written);
+            /* After the painting, so what is published is what the sweep just
+             * did rather than what it was about to do - and outside it, since
+             * a mode that never paints still has state to announce. */
+            this.pushState(now);
         } catch (err) {
             this.app.log.error({ err }, "mode.sweep_failed");
         } finally {
             this.painter = null;
             this.sweeping = false;
         }
+    }
+
+    /** Gives every mode whose turn has come its turn, in one exclusive hold. */
+    private async paintDue(now: number) {
+        this.active();
+
+        const due = this.slots.filter(
+            (slot) => slot.bound.def.onTick && now >= slot.nextTickAt,
+        );
+        if (!due.length) return;
+
+        const painter = new Painter(
+            this.app.canvas,
+            config.modes.maxPixelsPerSweep,
+        );
+
+        const written = await this.app.canvas.exclusive(async () => {
+            this.painter = painter;
+
+            for (const slot of due) {
+                slot.nextTickAt = now + slot.tickMs;
+
+                painter.bind(slot.author, slot.overrides);
+                try {
+                    slot.bound.def.onTick!(slot.bound.ctx);
+                } catch (err) {
+                    this.app.log.error(
+                        { err, mode: slot.bound.def.id },
+                        "mode.tick_failed",
+                    );
+                }
+            }
+
+            this.painter = null;
+
+            return painter.commit();
+        });
+
+        if (!written.size) return;
+
+        this.publish(written);
+        this.notify(written);
     }
 
     /**
