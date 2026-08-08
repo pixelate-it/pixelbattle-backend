@@ -32,7 +32,7 @@ describe("resolveModeConfigs", () => {
     test("merges a config onto the mode's defaults", () => {
         expect(
             resolveModeConfigs([{ id: "palette", config: { colors } }]),
-        ).toEqual([{ id: "palette", config: { colors } }]);
+        ).toEqual([{ id: "palette", config: { colors }, disabledAt: null }]);
     });
 
     test("refuses a mode this build does not know", () => {

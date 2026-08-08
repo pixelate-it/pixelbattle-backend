@@ -5,7 +5,9 @@ import { Envelope } from "@proto";
 import { broadcast } from "@utils";
 import { GameStatus } from "@modules/game/entity";
 import { BROADCAST_CHUNK } from "@modules/canvas/types";
+import type { ModeId } from "@shared";
 import { systemAuthorFor } from "./authors";
+import { releasePixels } from "./release";
 import { Painter } from "./painter";
 import { MODES, MODE_ORDER } from "./registry";
 import type { BoundMode, GameMode, ModeContext, PreviousCanvas } from "./types";
@@ -77,9 +79,21 @@ export class ModeService {
         return this.slots.map((slot) => slot.bound);
     }
 
+    /**
+     * Forces the next `active()` to rebuild, after the season's modes have
+     * changed under us - which only a mid-season stop does.
+     */
+    public reload() {
+        this.boundTo = null;
+    }
+
     private rebind() {
         const game = this.app.game;
-        const declared = new Set((game.modes ?? []).map((entry) => entry.id));
+        const declared = new Set(
+            (game.modes ?? [])
+                .filter((entry) => !entry.disabledAt)
+                .map((entry) => entry.id),
+        );
 
         this.boundTo = game._id;
         this.slots = MODE_ORDER.filter((id) => declared.has(id)).map((id) => {
@@ -168,6 +182,37 @@ export class ModeService {
 
     public end() {
         this.forEach((slot) => slot.bound.def.onEnd?.(slot.bound.ctx));
+    }
+
+    /**
+     * Stops one mode on a live season and decides what becomes of its pixels.
+     *
+     * `freeze` leaves them exactly where they are, owned by a mode that is no
+     * longer running - fastest, and right when the plan is to work out what
+     * happened before deciding. `release` hands them back to nobody, which
+     * leaves the canvas in a state players can act on and the recording in one
+     * that still adds up.
+     *
+     * Either way the mode's entry stays on the game document: a season has to
+     * remember what it was played under.
+     */
+    public async stop(
+        id: ModeId,
+        behaviour: "freeze" | "release",
+    ): Promise<number> {
+        const slot = this.slots.find((entry) => entry.bound.def.id === id);
+
+        /* Read before the reload, since that is what drops the binding this
+         * needs the author from. */
+        const author = slot?.author ?? systemAuthorFor(id);
+
+        this.reload();
+
+        if (behaviour === "freeze" || !author) return 0;
+
+        return this.app.canvas.exclusive(async () =>
+            releasePixels(this.app.canvas, author),
+        );
     }
 
     /** Announces writes made by anything other than a sweep. */

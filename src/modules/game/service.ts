@@ -6,6 +6,7 @@ import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
 import type { CanvasAnchor, CanvasService } from "@modules/canvas";
 import { resetHistorySessions } from "@modules/canvas/routes/get-history.route";
 import { GameStatus, type GameModeConfig, type MongoGame } from "./entity";
+import type { ModeId } from "@shared";
 import { EventStatus, GameEvents } from "./discord";
 
 /** Fields an admin may supply when scheduling a game. */
@@ -543,6 +544,49 @@ export class GameService {
      * Cancels a scheduled game. Returns null if it is no longer Scheduled -
      * the tick may have started it since the caller looked.
      */
+    /**
+     * Stops one of the live season's modes without ending the season.
+     *
+     * The one exception to "modes are settled before a season starts": this is
+     * an operational lever, not a design one - a mode misbehaving on a running
+     * canvas needs an answer that is neither "wait for the season to end" nor
+     * "turn every mode off at once".
+     *
+     * Only ever stops. Starting a mode mid-season would run its `onStart`
+     * against a canvas that is already half painted, which is not what any of
+     * them are written for.
+     */
+    public async disableMode(
+        id: ModeId,
+        behaviour: "freeze" | "release",
+    ): Promise<{ game: MongoGame; released: number } | null> {
+        const game = this.current;
+        const entry = (game.modes ?? []).find((mode) => mode.id === id);
+
+        if (!entry || entry.disabledAt) return null;
+
+        const modes = (game.modes ?? []).map((mode) =>
+            mode.id === id ? { ...mode, disabledAt: new Date() } : mode,
+        );
+
+        const updated = await this.save(game._id, { modes });
+        if (this.current._id === updated._id) this.current = updated;
+
+        const released = (await this.app.modes?.stop(id, behaviour)) ?? 0;
+
+        this.app.log.warn(
+            {
+                game: updated._id.toString(),
+                mode: id,
+                behaviour,
+                released,
+            },
+            "game.mode_disabled",
+        );
+
+        return { game: updated, released };
+    }
+
     public async cancel(game: MongoGame): Promise<MongoGame | null> {
         /* Database first, Discord second: the class contract is that the
          * database is the source of truth and Discord is a mirror. The old
