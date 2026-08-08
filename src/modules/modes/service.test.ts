@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import type { FastifyInstance } from "fastify";
+import { config } from "@core/config";
 import { GameStatus, type MongoGame } from "@modules/game/entity";
 import type { CanvasService } from "@modules/canvas/service";
 import type { PixelMeta } from "@modules/canvas/types";
@@ -77,15 +78,19 @@ function fakeApp(
         })),
     } as unknown as MongoGame;
 
+    const broadcasts = mock(() => {});
+
     const app = {
         game,
         canvas,
+        games: { broadcastState: broadcasts },
         log: { error: () => {}, warn: () => {}, info: () => {} },
     } as unknown as FastifyInstance;
 
     return {
         app,
         pixels,
+        broadcasts,
         service: ModeService.create(app, () => online),
         setGame: (next: Partial<MongoGame>) =>
             Object.assign(app.game as MongoGame, next),
@@ -95,6 +100,10 @@ function fakeApp(
 /** Drives one sweep without waiting on the interval. */
 const sweep = (service: ModeService) =>
     (service as unknown as { sweep(): Promise<void> }).sweep();
+
+/** Drives the state push at a chosen moment, since it is throttled by time. */
+const pushState = (service: ModeService, now: number) =>
+    (service as unknown as { pushState(now: number): void }).pushState(now);
 
 describe("ModeService", () => {
     test("binds only the modes the season declares, in registry order", () => {
@@ -239,6 +248,92 @@ describe("ModeService", () => {
         await sweep(service);
 
         expect(onTick).toHaveBeenCalledTimes(1);
+        service.destroy();
+    });
+
+    // -- what the client is told ------------------------------------------
+
+    test("lists every running mode, with whatever it publishes", () => {
+        install("infection", {
+            publicState: () => ({ infection: { infected: 7 } }),
+        });
+        /* A mode with nothing to say is still listed: the id alone is what
+         * tells an already-connected client the mode is running. */
+        install("decay", {});
+
+        const { service } = fakeApp([{ id: "infection" }, { id: "decay" }]);
+
+        expect(service.states()).toEqual([
+            { id: "infection" as never, infection: { infected: 7 } },
+            { id: "decay" as never },
+        ]);
+        service.destroy();
+    });
+
+    test("a mode failing to describe itself keeps its place and the others", () => {
+        install("infection", {
+            publicState: () => {
+                throw new Error("boom");
+            },
+        });
+        install("decay", { publicState: () => ({ palette: { colors: [1] } }) });
+
+        const { service } = fakeApp([{ id: "infection" }, { id: "decay" }]);
+
+        expect(service.states()).toEqual([
+            { id: "infection" as never },
+            { id: "decay" as never, palette: { colors: [1] } },
+        ]);
+        service.destroy();
+    });
+
+    test("broadcasts when the modes start saying something else", () => {
+        let infected = 1;
+        install("infection", {
+            publicState: () => ({ infection: { infected } }),
+        });
+
+        const { service, broadcasts } = fakeApp([{ id: "infection" }]);
+        const start = 1_000_000;
+
+        pushState(service, start);
+        expect(broadcasts).toHaveBeenCalledTimes(1);
+
+        /* Unchanged: silent however long it has been. This one goes to every
+         * connected client, so "nothing moved" has to cost nothing. */
+        pushState(service, start + 60_000);
+        expect(broadcasts).toHaveBeenCalledTimes(1);
+
+        infected = 2;
+        pushState(service, start + 120_000);
+        expect(broadcasts).toHaveBeenCalledTimes(2);
+
+        service.destroy();
+    });
+
+    /* A blot changes size every second; a broadcast to everybody every second
+     * is not what that is worth. Change is measured against what was last
+     * *sent*, so a value that wobbles inside one window and comes back never
+     * reaches the wire at all. */
+    test("does not broadcast again inside the throttle window", () => {
+        let infected = 1;
+        install("infection", {
+            publicState: () => ({ infection: { infected } }),
+        });
+
+        const { service, broadcasts } = fakeApp([{ id: "infection" }]);
+        const start = 1_000_000;
+
+        pushState(service, start);
+
+        infected = 2;
+        pushState(service, start + 1000);
+        expect(broadcasts).toHaveBeenCalledTimes(1);
+
+        infected = 1;
+        pushState(service, start + config.modes.statePushMs);
+        expect(broadcasts).toHaveBeenCalledTimes(1);
+
         service.destroy();
     });
 

@@ -382,4 +382,27 @@ export const infection: GameMode<InfectionConfig> = {
         const painted = ctx.paint(spread);
         for (const pixel of spread.slice(0, painted)) add(s, pixel.id);
     },
+
+    publicState(ctx) {
+        const s = state(ctx);
+
+        /* Where the blot is is deliberately not published. The size of it is
+         * what a player decides against - whether it is worth fighting, and
+         * whether the canvas is still worth painting on - and the deadline is
+         * what stops a full clean-up looking like a win. A map of the front
+         * would only be worth having to a client automating placements
+         * against it. */
+        return {
+            infection: {
+                infected: s.infected.length,
+                /* Only while it is actually gone. `extinctSince` is left
+                 * standing from an earlier outbreak once a new one is
+                 * running, so the count is what decides, not the timestamp. */
+                respawnAt:
+                    !s.infected.length && s.extinctSince !== null
+                        ? s.extinctSince + ctx.config.respawnDelayMs
+                        : undefined,
+            },
+        };
+    },
 };

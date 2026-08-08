@@ -707,10 +707,23 @@ export class GameService {
                 originX: this.current.originX ?? 0,
                 originY: this.current.originY ?? 0,
             },
+            /* From the service, not the document: the document says which modes
+             * the season is played under, and this says what they are doing -
+             * a list a client can compare against its own to see one switched
+             * on or stopped. Optional because the modes plugin is registered
+             * after this one, so `state()` can be reached before it exists. */
+            modes: this.app.modes?.states() ?? [],
         };
     }
 
-    private broadcastState() {
+    /**
+     * Sends the state to everybody.
+     *
+     * Public because `ModeService` calls it too: a mode's own state rides on
+     * this payload, and the alternative was a second shape on the wire for
+     * clients to tell apart from a full one.
+     */
+    public broadcastState() {
         try {
             broadcast(
                 Envelope.encode({

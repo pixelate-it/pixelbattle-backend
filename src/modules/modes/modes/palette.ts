@@ -27,4 +27,16 @@ export const palette: GameMode<PaletteConfig> = {
 
         return { error: new ColorNotAllowedError(ctx.config.colors) };
     },
+
+    /* The same set the refusal carries, sent before there is anything to
+     * refuse. A client that has it can grey the rest of the picker out, which
+     * is the difference between a season with a palette and a season that
+     * keeps saying no for reasons the player has to infer.
+     *
+     * It is also on `GET /game` as this mode's config, and that is what a
+     * client loads with - this exists for the mode being switched on partway
+     * through, when nobody is going to reload. */
+    publicState(ctx) {
+        return { palette: { colors: ctx.config.colors } };
+    },
 };
