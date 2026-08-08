@@ -9,6 +9,7 @@ import { remove } from "./delete.route";
 import { expand } from "./expand.route";
 import { modes } from "./modes.route";
 import { disableMode } from "./disable-mode.route";
+import { enableMode } from "./enable-mode.route";
 
 export async function gameRoutes(app: FastifyInstance) {
     await app.register(async (app) => {
@@ -25,6 +26,11 @@ export async function gameRoutes(app: FastifyInstance) {
          * lists the ones that have not been announced yet - names, sizes and
          * exact start times included. The panel is its only consumer. */
         app.route(schedule);
+
+        /* Admin, unlike stopping: switching a mode on changes the rules
+         * under everybody playing, which is a decision about the season
+         * rather than a response to an incident. */
+        app.route(enableMode);
     });
 
     /* Moderator, not Admin: stopping a mode is what somebody reaches for while

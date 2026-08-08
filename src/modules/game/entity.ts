@@ -44,6 +44,16 @@ export interface GameModeConfig {
      * describe something nobody can account for afterwards.
      */
     disabledAt: Date | null;
+
+    /**
+     * When this mode was switched on mid-season, or null if it has been
+     * running since the season started.
+     *
+     * Same reason as `disabledAt`: a canvas that started sprouting infection
+     * on the second day did not do so on its own, and this is the only record
+     * of that anywhere.
+     */
+    enabledAt: Date | null;
 }
 
 export interface MongoGame {
