@@ -1,3 +1,5 @@
+import type { ModeId } from "@shared";
+
 /**
  * Largest epoch-ms a `Date` can represent. Anything past it becomes an
  * `Invalid Date`, whose `toISOString()` throws - which is exactly what
@@ -5,6 +7,18 @@
  * already been inserted. Bound it at the schema instead.
  */
 export const MAX_TIMESTAMP = 8_640_000_000_000_000;
+
+/**
+ * Bounds on a season's placement cooldown, in ms.
+ *
+ * Enforced in two places for two different reasons, which is why they live
+ * here rather than inline in either: `POST /game` holds an admin to them, and
+ * `composePlacement` holds the *modes* to them, so that a season's mechanics
+ * can never compound their way to a cooldown an admin was not allowed to
+ * configure by hand.
+ */
+export const MIN_COOLDOWN = 100;
+export const MAX_COOLDOWN = 60_000;
 
 export enum GameStatus {
     /** Announced, not started yet. The scheduler starts it at startsAt. */
@@ -15,6 +29,12 @@ export enum GameStatus {
     Ended = 2,
     /** Called off before it started. Never becomes Running. */
     Cancelled = 3,
+}
+
+/** One mode a season runs, with its settings already merged onto defaults. */
+export interface GameModeConfig {
+    id: ModeId;
+    config: Record<string, unknown>;
 }
 
 export interface MongoGame {
@@ -66,6 +86,17 @@ export interface MongoGame {
      * this field existed behaves as enabled even ahead of the backfill.
      */
     tagsEnabled: boolean;
+
+    /**
+     * Modes this season runs, or empty for a plain pixel battle.
+     *
+     * A set, not a sequence: the order modes apply in comes from the registry,
+     * so that an admin reordering a form cannot silently rebalance a season.
+     *
+     * Read as `modes ?? []` everywhere, so a document written before the field
+     * existed behaves as a season without modes even ahead of the backfill.
+     */
+    modes: GameModeConfig[];
 
     /**
      * When this season's stats finished aggregating, or null while they have

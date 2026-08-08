@@ -5,7 +5,7 @@ import { broadcast, snowflake } from "@utils";
 import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
 import type { CanvasAnchor, CanvasService } from "@modules/canvas";
 import { resetHistorySessions } from "@modules/canvas/routes/get-history.route";
-import { GameStatus, type MongoGame } from "./entity";
+import { GameStatus, type GameModeConfig, type MongoGame } from "./entity";
 import { EventStatus, GameEvents } from "./discord";
 
 /** Fields an admin may supply when scheduling a game. */
@@ -17,11 +17,16 @@ export interface GameDraft {
     startsAt: Date;
     endsAt?: Date | null;
     tagsEnabled?: boolean;
+    /** Already validated and normalised by `resolveModeConfigs`. */
+    modes?: GameModeConfig[];
 }
 
 /** Fields an admin may change on an existing game. */
 export type GameEdit = Partial<
-    Pick<MongoGame, "name" | "cooldown" | "startsAt" | "endsAt" | "tagsEnabled">
+    Pick<
+        MongoGame,
+        "name" | "cooldown" | "startsAt" | "endsAt" | "tagsEnabled" | "modes"
+    >
 >;
 
 const STATUS_TO_PROTO: Record<GameStatus, ProtoGameStatus> = {
@@ -464,6 +469,7 @@ export class GameService {
             // moves this.
             originX: 0,
             originY: 0,
+            modes: draft.modes ?? [],
             startsAt: draft.startsAt,
             endsAt: draft.endsAt ?? null,
             startedAt: null,
@@ -645,6 +651,9 @@ export class GameService {
             startedAt: now,
             endedAt: null,
             tagsEnabled: config.game.tagsEnabled,
+            /* A bootstrapped season runs plain. Modes are a per-season choice
+             * an admin makes, and there is nobody to have made it here. */
+            modes: [],
             statsComputedAt: null,
             statsStartedAt: null,
             statsError: null,
@@ -711,6 +720,8 @@ export class GameService {
                     // Tags per season did not exist yet; these all ran with
                     // attribution on, so that is what they are recorded as.
                     tagsEnabled: true,
+                    // Modes came later still; none of these ran any.
+                    modes: [],
                     /* Their recordings are long gone, so there is nothing to
                      * aggregate - mark them done rather than have the job
                      * retry a missing file for every one, forever. */

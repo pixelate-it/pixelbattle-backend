@@ -1,0 +1,116 @@
+// Leaf import - see the note in @modules/canvas/operations/pixel.op.ts.
+import { MAX_COOLDOWN, MIN_COOLDOWN } from "@modules/game/entity";
+import type { BoundMode, ExtraPixel, ModeContext, Placement } from "./types";
+
+export interface ComposedPlacement {
+    /** The color to actually write, after every filter has had a turn. */
+    color: number;
+    /** Pixels to write alongside it, already filtered. */
+    extra: ExtraPixel[];
+    /** What to charge, clamped. */
+    cooldown: number;
+}
+
+/**
+ * Folds every active mode's opinion into one decision about a placement.
+ *
+ * The point of the shapes here is that they compose without anybody writing a
+ * rule about any particular pair of modes. Each additive slot is a fold with a
+ * neutral element, so "this mode doesn't implement that slot" needs no special
+ * case and a single mode is just a fold of length one. The cooldown is
+ * multiplicative rather than absolute for the same reason: two modes that each
+ * return a number would need a tie-break, whereas two that each return a
+ * factor simply multiply, and the order they were declared in cannot change
+ * the answer.
+ *
+ * Throws the veto's error rather than returning it - a refusal reaches the
+ * client the same way every other placement error does.
+ */
+export function composePlacement(
+    modes: readonly BoundMode[],
+    base: number,
+    placement: Placement,
+): ComposedPlacement {
+    if (!modes.length) {
+        return { color: placement.color, extra: [], cooldown: base };
+    }
+
+    for (const mode of modes) {
+        const veto = mode.def.vetoPlacement?.(
+            mode.ctx as ModeContext,
+            placement,
+        );
+        if (veto) throw veto.error;
+    }
+
+    const filter = (color: number) =>
+        modes.reduce(
+            (current, mode) =>
+                mode.def.filterColor?.(
+                    mode.ctx as ModeContext,
+                    current,
+                    placement,
+                ) ?? current,
+            color,
+        );
+
+    const factor = modes.reduce(
+        (product, mode) =>
+            product *
+            (mode.def.cooldownFactor?.(mode.ctx as ModeContext, placement) ??
+                1),
+        1,
+    );
+
+    const penalty = modes.reduce(
+        (sum, mode) =>
+            sum +
+            (mode.def.cooldownPenalty?.(mode.ctx as ModeContext, placement) ??
+                0),
+        0,
+    );
+
+    let cooldown = clamp(base * factor + penalty);
+
+    /* The replacing slot goes last, on top of what the additive ones arrived
+     * at. Validation guarantees at most one mode carries it, so `find` is not
+     * picking a winner - there is only ever one. */
+    const owner = modes.find((mode) => mode.def.resolveCooldown);
+    if (owner)
+        cooldown = clamp(
+            owner.def.resolveCooldown!(
+                owner.ctx as ModeContext,
+                cooldown,
+                placement,
+            ),
+        );
+
+    const extra = modes.flatMap(
+        (mode) =>
+            mode.def.expandPlacement?.(mode.ctx as ModeContext, placement) ??
+            [],
+    );
+
+    return {
+        color: filter(placement.color),
+        extra: extra.map((pixel) => ({
+            ...pixel,
+            // See GameMode.filterColor: an unfiltered extra is a way around
+            // every mode that restricts what may be placed.
+            color: filter(pixel.color),
+        })),
+        cooldown,
+    };
+}
+
+/**
+ * Holds a mode-adjusted cooldown to the same range an admin is held to.
+ *
+ * The line is "a season could have been configured this way by hand". Without
+ * it, three modes at half each turn a 15s season into 1.9s - not a discount
+ * but a different game, and one the timing heuristics were not written
+ * against.
+ */
+function clamp(cooldown: number) {
+    return Math.min(Math.max(Math.round(cooldown), MIN_COOLDOWN), MAX_COOLDOWN);
+}

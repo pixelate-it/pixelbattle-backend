@@ -27,6 +27,11 @@ export function serializeGame(game: MongoGame) {
         // Defensive read: a document written before the field existed, and not
         // yet backfilled, is an enabled season.
         tagsEnabled: game.tagsEnabled !== false,
+        /* The season's own settings, not the manifests - a client needs the
+         * palette *this* season allows, and for a finished season this is the
+         * only record of what it was played under. Same defensive read as
+         * tagsEnabled. */
+        modes: game.modes ?? [],
         canvas: {
             width: game.width,
             height: game.height,
