@@ -35,6 +35,15 @@ export enum GameStatus {
 export interface GameModeConfig {
     id: ModeId;
     config: Record<string, unknown>;
+
+    /**
+     * When this mode was stopped mid-season, or null while it is running.
+     *
+     * The entry stays on the document rather than being removed: a season has
+     * to remember what it was played under, or its recording and its stats
+     * describe something nobody can account for afterwards.
+     */
+    disabledAt: Date | null;
 }
 
 export interface MongoGame {

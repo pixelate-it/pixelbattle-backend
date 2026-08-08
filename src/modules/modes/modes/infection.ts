@@ -313,9 +313,13 @@ function respawn(ctx: Ctx) {
 export const infection: GameMode<InfectionConfig> = {
     id: "infection",
     traits: ["paints"],
-    /* Nothing to override yet. When Entropy lands it goes here: a blot must be
-     * able to spread across faded pixels, or "let the old art rot" quietly
-     * becomes "build a firebreak", which is not a rule anybody wrote down. */
+    /* A blot spreads across faded pixels. Without this Entropy would work as a
+     * firebreak - paint something, abandon it, and the rot it turns into stops
+     * the infection dead - which is not a rule anybody wrote down and not one
+     * a player could ever guess. The reverse is not true: Entropy leaves
+     * infected pixels alone, and they are never old anyway, since spreading
+     * restamps them. */
+    overrides: ["decay"],
     tickMs: 1000,
 
     onStart(ctx) {

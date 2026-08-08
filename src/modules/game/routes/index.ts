@@ -8,6 +8,7 @@ import { patch } from "./patch.route";
 import { remove } from "./delete.route";
 import { expand } from "./expand.route";
 import { modes } from "./modes.route";
+import { disableMode } from "./disable-mode.route";
 
 export async function gameRoutes(app: FastifyInstance) {
     await app.register(async (app) => {
@@ -24,6 +25,17 @@ export async function gameRoutes(app: FastifyInstance) {
          * lists the ones that have not been announced yet - names, sizes and
          * exact start times included. The panel is its only consumer. */
         app.route(schedule);
+    });
+
+    /* Moderator, not Admin: stopping a mode is what somebody reaches for while
+     * a canvas is being eaten, and the people watching the canvas are
+     * moderators. */
+    await app.register(async (app) => {
+        await app.register(bindUser);
+        await app.register(authRequired);
+        await app.register(minUserRole, { minRole: UserRole.Moderator });
+
+        app.route(disableMode);
     });
 
     app.route(get);

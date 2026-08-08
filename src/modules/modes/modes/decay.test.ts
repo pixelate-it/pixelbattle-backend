@@ -1,0 +1,189 @@
+import { describe, expect, test } from "bun:test";
+import { MODE_MANIFESTS } from "@shared";
+import type { PixelMeta } from "@modules/canvas/types";
+import { SYSTEM_AUTHORS } from "../authors";
+import type { ModeContext } from "../types";
+import { decay, type DecayConfig } from "./decay";
+
+const defaults = MODE_MANIFESTS.decay.defaults as unknown as DecayConfig;
+const PLAYER = 900_000_000_000_000_001n;
+const NOW = 1_800_000_000_000;
+
+function harness(config: Partial<DecayConfig> = {}, size = 16) {
+    const pixels = new Map<number, PixelMeta>();
+    const colors = new Map<number, number>();
+
+    for (let id = 0; id < size; id++) {
+        pixels.set(id, { id, author: null, tag: null, placedAt: null });
+        colors.set(id, 0xffffff);
+    }
+
+    const ctx = {
+        config: { ...defaults, ...config },
+        canvas: {
+            width: size,
+            height: 1,
+            getPixel: (id: number) => pixels.get(id),
+            getColor: (id: number) => colors.get(id) ?? 0xffffff,
+        },
+        log: { info: () => {}, warn: () => {}, error: () => {} },
+        online: 5,
+        author: SYSTEM_AUTHORS.decay,
+        scratch: new Map(),
+        paint: (batch: Iterable<{ id: number; color: number }>) => {
+            let painted = 0;
+            for (const pixel of batch) {
+                colors.set(pixel.id, pixel.color);
+                pixels.set(pixel.id, {
+                    id: pixel.id,
+                    author: SYSTEM_AUTHORS.decay,
+                    tag: null,
+                    // As the real Painter does: a write restamps the pixel.
+                    placedAt: Date.now(),
+                });
+                painted++;
+            }
+            return painted;
+        },
+    } as unknown as ModeContext<DecayConfig>;
+
+    return {
+        ctx,
+        colors,
+        paint: (id: number, color: number, placedAt: number | null) => {
+            colors.set(id, color);
+            pixels.set(id, { id, author: PLAYER, tag: null, placedAt });
+        },
+    };
+}
+
+const at = <T>(now: number, run: () => T): T => {
+    const real = Date.now;
+    Date.now = () => now;
+    try {
+        return run();
+    } finally {
+        Date.now = real;
+    }
+};
+
+describe("decay", () => {
+    test("fades art nobody has touched in a while", () => {
+        const { ctx, colors, paint } = harness({ ageMs: 1000, scanTicks: 1 });
+        paint(0, 0x000000, NOW - 5000);
+
+        at(NOW, () => decay.onTick!(ctx));
+
+        expect(colors.get(0)).not.toBe(0x000000);
+        expect(colors.get(0)! & 0xff).toBeGreaterThan(0);
+    });
+
+    test("leaves art that is still being tended", () => {
+        const { ctx, colors, paint } = harness({ ageMs: 10_000, scanTicks: 1 });
+        paint(0, 0x000000, NOW - 1000);
+
+        at(NOW, () => decay.onTick!(ctx));
+
+        expect(colors.get(0)).toBe(0x000000);
+    });
+
+    /* Repainting restamps the pixel, so it cannot fade again until it has been
+     * abandoned for another full ageMs. That is what makes the rate one step
+     * per ageMs rather than one per scan, and what makes a single touch put a
+     * piece back to the beginning. */
+    test("does not fade the same pixel twice in a row", () => {
+        const { ctx, colors, paint } = harness({ ageMs: 1000, scanTicks: 1 });
+        paint(0, 0x000000, NOW - 5000);
+
+        at(NOW, () => decay.onTick!(ctx));
+        const once = colors.get(0)!;
+
+        at(NOW + 1, () => decay.onTick!(ctx));
+
+        expect(colors.get(0)).toBe(once);
+    });
+
+    /* Fading by a fraction of what is left never actually arrives. Two guards
+     * against the tail: a step that lands close enough goes all the way... */
+    test("snaps home instead of approaching white forever", () => {
+        const { ctx, colors, paint } = harness({
+            ageMs: 1000,
+            scanTicks: 1,
+            stepFraction: 0.9,
+        });
+        paint(0, 0xf0f0f0, NOW - 5000);
+
+        at(NOW, () => decay.onTick!(ctx));
+
+        expect(colors.get(0)).toBe(0xffffff);
+    });
+
+    /* ...and one that is already there is never picked up at all, so a pixel a
+     * shade off white does not get rewritten into every delta forever. */
+    test("leaves a pixel that is already as good as white", () => {
+        const { ctx, colors, paint } = harness({ ageMs: 1000, scanTicks: 1 });
+        paint(0, 0xfefefe, NOW - 5000);
+
+        at(NOW, () => decay.onTick!(ctx));
+
+        expect(colors.get(0)).toBe(0xfefefe);
+    });
+
+    test("ignores pixels that are already white", () => {
+        const { ctx, colors } = harness({ ageMs: 1000, scanTicks: 1 });
+
+        at(NOW, () => decay.onTick!(ctx));
+
+        expect([...colors.values()].every((color) => color === 0xffffff)).toBe(
+            true,
+        );
+    });
+
+    /**
+     * A negative `placedAt` is a bound - "no later than" - which a pixel picks
+     * up from an expansion or a rollback. Ageing something out from under a
+     * player on a time the server only half knows is the wrong direction to
+     * guess in.
+     */
+    test("leaves a pixel whose time is only a bound", () => {
+        const { ctx, colors, paint } = harness({ ageMs: 1000, scanTicks: 1 });
+        paint(0, 0x000000, -(NOW - 5000));
+
+        at(NOW, () => decay.onTick!(ctx));
+
+        expect(colors.get(0)).toBe(0x000000);
+    });
+
+    /* A full pass at the size cap is 1.5M reads; doing that every tick to find
+     * a few hundred pixels would be the most expensive thing on the server. */
+    test("spreads one pass over scanTicks, and wraps", () => {
+        const { ctx, colors, paint } = harness({ ageMs: 1000, scanTicks: 4 });
+        for (let id = 0; id < 16; id++) paint(id, 0x000000, NOW - 5000);
+
+        at(NOW, () => decay.onTick!(ctx));
+
+        const touched = [...colors.values()].filter(
+            (color) => color !== 0x000000,
+        ).length;
+        expect(touched).toBe(4);
+
+        // Second tick picks up where it left off rather than starting over.
+        at(NOW + 1, () => decay.onTick!(ctx));
+        expect(colors.get(4)).not.toBe(0x000000);
+    });
+
+    test("never exceeds maxPerTick", () => {
+        const { ctx, colors, paint } = harness({
+            ageMs: 1000,
+            scanTicks: 1,
+            maxPerTick: 3,
+        });
+        for (let id = 0; id < 16; id++) paint(id, 0x000000, NOW - 5000);
+
+        at(NOW, () => decay.onTick!(ctx));
+
+        expect(
+            [...colors.values()].filter((color) => color !== 0x000000).length,
+        ).toBe(3);
+    });
+});

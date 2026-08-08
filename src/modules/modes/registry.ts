@@ -7,6 +7,7 @@ import {
     UnknownModeError,
 } from "@core/errors/api";
 import type { GameModeConfig } from "@modules/game/entity";
+import { decay } from "./modes/decay";
 import { infection } from "./modes/infection";
 import { palette } from "./modes/palette";
 import type { GameMode } from "./types";
@@ -28,6 +29,7 @@ export const MODES = {
      * may place is decided before anything acts on the canvas. */
     palette,
     infection,
+    decay,
 } satisfies Record<ModeId, GameMode<never>>;
 
 export const MODE_ORDER = Object.keys(MODES) as ModeId[];
@@ -88,6 +90,6 @@ export function resolveModeConfigs(
                 ajv.errorsText(validate.errors),
             );
 
-        return { id, config };
+        return { id, config, disabledAt: null };
     });
 }
