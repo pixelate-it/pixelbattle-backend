@@ -215,6 +215,36 @@ export class ModeService {
         );
     }
 
+    /**
+     * Brings one mode into a season that is already under way - a mode just
+     * added, or one being started again after a stop.
+     *
+     * `onRecover`, not `onStart`. The distinction is the whole of what makes
+     * this safe: `onStart` means "the canvas is blank, begin", which is not
+     * true here, while `onRecover` means "rebuild yourself from this canvas",
+     * which is exactly the question. It is the same call a restart makes, so
+     * no mode needs anything special written for this path.
+     *
+     * What that gives depends on how the mode was stopped, and the difference
+     * is worth being plain about: after `freeze` its pixels are still its own
+     * and it picks up where it left off, whereas after `release` they belong
+     * to nobody and there is nothing to find - Infection would start over with
+     * a fresh outbreak rather than reclaiming the old blot.
+     */
+    public resume(id: ModeId) {
+        this.reload();
+        this.active();
+
+        const slot = this.slots.find((entry) => entry.bound.def.id === id);
+        if (!slot) return;
+
+        try {
+            slot.bound.def.onRecover?.(slot.bound.ctx);
+        } catch (err) {
+            this.app.log.error({ err, mode: id }, "mode.resume_failed");
+        }
+    }
+
     /** Announces writes made by anything other than a sweep. */
     public notify(ids: ReadonlySet<number>) {
         if (!ids.size) return;

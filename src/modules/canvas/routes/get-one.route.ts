@@ -1,7 +1,22 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
+import { MODE_MANIFESTS, type ModeId } from "@shared";
+import { isSystemAuthor, SYSTEM_AUTHORS } from "@modules/modes/authors";
 import { placementTime } from "../types";
+
+/** The manifest behind a reserved author id, if this build still has one. */
+function modeFor(author: bigint | null) {
+    const id = (Object.keys(SYSTEM_AUTHORS) as ModeId[]).find(
+        (mode) =>
+            SYSTEM_AUTHORS[mode as keyof typeof SYSTEM_AUTHORS] === author,
+    );
+
+    /* A retired mode keeps its reserved id but loses its manifest, and the
+     * pixels it painted outlive it in the recording. Nothing to name, so the
+     * pixel reads as unauthored - which it now effectively is. */
+    return id ? (MODE_MANIFESTS[id] ?? null) : null;
+}
 
 export const getOne: RouteOptions<
     Server,
@@ -64,7 +79,17 @@ export const getOne: RouteOptions<
 
         const placed = placementTime(pixel.placedAt);
 
+        /* A mode's pixels carry a reserved author that is not a user, so the
+         * lookup would come back empty and the pixel would read as having no
+         * author at all - which is what a moderator fill looks like, and a
+         * different thing entirely. Named instead, from the same manifest the
+         * client builds its panel from. */
+        const mode = isSystemAuthor(pixel.author)
+            ? modeFor(pixel.author)
+            : null;
+
         const author =
+            !mode &&
             pixel.author &&
             (await request.server.repository.users.findById(pixel.author));
         const tag =
@@ -81,6 +106,14 @@ export const getOne: RouteOptions<
                 _id: author._id,
                 username: author.username,
                 role: author.role,
+            },
+            /* Present instead of `author` when a game mode painted this.
+             * Absent on every ordinary pixel, so a client that has never heard
+             * of modes sees exactly what it saw before. */
+            system: mode && {
+                id: mode.id,
+                name: mode.name,
+                accent: mode.accent,
             },
             /* Projected rather than passed through: the tag document carries
              * ownership and membership fields that have no business on a public

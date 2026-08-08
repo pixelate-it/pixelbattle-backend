@@ -587,6 +587,75 @@ export class GameService {
         return { game: updated, released };
     }
 
+    /**
+     * Switches a mode on for the season that is running, adding it if it was
+     * never declared and restarting it if it was stopped.
+     *
+     * Deliberately allowed, where it once was not. The rule used to be "modes
+     * are settled before a season starts", on the grounds that `onStart`
+     * assumes a blank canvas - but a mode joining mid-season does not go
+     * through `onStart` at all, it goes through `onRecover`, which is the same
+     * path a restart takes and which every mode already has to handle.
+     *
+     * What it costs is a gameplay question rather than a technical one: the
+     * rules change under the people playing, so this broadcasts and is logged
+     * loudly.
+     */
+    public async enableMode(
+        id: ModeId,
+        config: Record<string, unknown> | undefined,
+        resolve: (
+            requested: { id: string; config?: Record<string, unknown> }[],
+        ) => GameModeConfig[],
+    ): Promise<MongoGame | null> {
+        const game = this.current;
+        if (game.status !== GameStatus.Running) return null;
+
+        const existing = (game.modes ?? []).find((mode) => mode.id === id);
+
+        /* Validated through the same path a scheduled season takes, including
+         * the checks on which modes may share one - a mode added by hand must
+         * not be able to reach a combination the schedule would have refused. */
+        const others = (game.modes ?? []).filter(
+            (mode) => mode.id !== id && !mode.disabledAt,
+        );
+        const [resolved] = resolve([
+            ...others.map((mode) => ({ id: mode.id, config: mode.config })),
+            { id, config: config ?? existing?.config },
+        ]).filter((mode) => mode.id === id);
+
+        if (!resolved) return null;
+
+        const entry: GameModeConfig = {
+            ...resolved,
+            disabledAt: null,
+            // Kept if it has been running since the start; stamped otherwise.
+            enabledAt: existing?.enabledAt ?? new Date(),
+        };
+
+        const modes = existing
+            ? (game.modes ?? []).map((mode) => (mode.id === id ? entry : mode))
+            : [...(game.modes ?? []), entry];
+
+        const updated = await this.save(game._id, { modes });
+        if (this.current._id === updated._id) this.current = updated;
+
+        this.app.modes?.resume(id);
+
+        this.app.log.warn(
+            {
+                game: updated._id.toString(),
+                mode: id,
+                added: !existing,
+            },
+            "game.mode_enabled",
+        );
+
+        this.broadcastState();
+
+        return updated;
+    }
+
     public async cancel(game: MongoGame): Promise<MongoGame | null> {
         /* Database first, Discord second: the class contract is that the
          * database is the source of truth and Discord is a mirror. The old
