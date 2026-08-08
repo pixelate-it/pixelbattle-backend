@@ -7,6 +7,7 @@ import {
     UnknownModeError,
 } from "@core/errors/api";
 import type { GameModeConfig } from "@modules/game/entity";
+import { infection } from "./modes/infection";
 import { palette } from "./modes/palette";
 import type { GameMode } from "./types";
 
@@ -23,7 +24,10 @@ import type { GameMode } from "./types";
  * manifest without an implementation does not compile.
  */
 export const MODES = {
+    /* Declaration order is application order (§1.6 of the plan): what a player
+     * may place is decided before anything acts on the canvas. */
     palette,
+    infection,
 } satisfies Record<ModeId, GameMode<never>>;
 
 export const MODE_ORDER = Object.keys(MODES) as ModeId[];

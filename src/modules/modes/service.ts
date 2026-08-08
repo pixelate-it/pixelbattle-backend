@@ -5,11 +5,10 @@ import { Envelope } from "@proto";
 import { broadcast } from "@utils";
 import { GameStatus } from "@modules/game/entity";
 import { BROADCAST_CHUNK } from "@modules/canvas/types";
-import type { Point } from "@modules/canvas/types";
 import { systemAuthorFor } from "./authors";
 import { Painter } from "./painter";
 import { MODES, MODE_ORDER } from "./registry";
-import type { BoundMode, GameMode, ModeContext } from "./types";
+import type { BoundMode, GameMode, ModeContext, PreviousCanvas } from "./types";
 
 interface Slot {
     bound: BoundMode;
@@ -161,9 +160,9 @@ export class ModeService {
     }
 
     /** The canvas grew: every id a mode holds now names a different pixel. */
-    public expand(offset: Point) {
+    public expand(previous: PreviousCanvas) {
         this.forEach((slot) =>
-            slot.bound.def.onExpand?.(slot.bound.ctx, offset),
+            slot.bound.def.onExpand?.(slot.bound.ctx, previous),
         );
     }
 

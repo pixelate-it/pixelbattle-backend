@@ -416,6 +416,11 @@ export class GameService {
          * `current` had become. */
         const game = this.current;
 
+        /* Captured before the resize: a mode holding pixel ids needs to know
+         * what width they were numbered against, and the canvas is about to
+         * stop being able to say. */
+        const previous = { width: canvas.width, height: canvas.height };
+
         const offset = await canvas.exclusive(async () => {
             await canvas.flush();
 
@@ -435,7 +440,7 @@ export class GameService {
 
         /* Same reason as the heat map above: a mode holding pixel ids is
          * holding `y * width + x` against a width that just changed. */
-        this.app.modes?.expand(offset);
+        this.app.modes?.expand({ ...previous, offset });
 
         /* The origin comes off the canvas rather than being added up here -
          * resize() has just accumulated this expansion's anchor offset into

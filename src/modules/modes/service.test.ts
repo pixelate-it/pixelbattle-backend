@@ -11,7 +11,11 @@ import type { GameMode, ModeContext } from "./types";
 mock.module("@utils", () => ({ broadcast: () => {} }));
 
 const registry = MODES as unknown as Record<string, GameMode<unknown>>;
-const installed: string[] = [];
+const installed: {
+    id: string;
+    previous: GameMode<unknown> | undefined;
+    ordered: boolean;
+}[] = [];
 
 /**
  * Puts a stand-in mode in the registry for the length of one test.
@@ -21,15 +25,24 @@ const installed: string[] = [];
  * taken at load, precisely so production order cannot drift at run time.
  */
 function install(id: string, def: Partial<GameMode<unknown>>) {
+    /* Some of these shadow real modes ("infection" is one). Put the original
+     * back afterwards rather than deleting the key, or the suite runs the rest
+     * of its tests against a registry with a hole in it. */
+    const previous = registry[id];
+    const ordered = !MODE_ORDER.includes(id as never);
+
     registry[id] = { id, traits: [], ...def } as GameMode<unknown>;
-    MODE_ORDER.push(id as never);
-    installed.push(id);
+    if (ordered) MODE_ORDER.push(id as never);
+
+    installed.push({ id, previous, ordered });
 }
 
 afterEach(() => {
-    for (const id of installed) {
-        delete registry[id];
-        MODE_ORDER.splice(MODE_ORDER.indexOf(id as never), 1);
+    for (const { id, previous, ordered } of installed.reverse()) {
+        if (previous) registry[id] = previous;
+        else delete registry[id];
+
+        if (ordered) MODE_ORDER.splice(MODE_ORDER.indexOf(id as never), 1);
     }
     installed.length = 0;
 });
