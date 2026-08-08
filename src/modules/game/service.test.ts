@@ -25,6 +25,7 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     startedAt: null,
     endedAt: null,
     tagsEnabled: true,
+    modes: [],
     statsComputedAt: null,
     statsStartedAt: null,
     statsError: null,

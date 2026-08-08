@@ -561,5 +561,10 @@ function buildError(err: WebSocketError) {
     const payload: any = { code: err.statusCode };
     if (err.data?.until) payload.cooldown = { until: err.data.until };
     if (err.data?.max) payload.bounds = { max: err.data.max };
+    /* Length-checked rather than truthiness-checked: `details` is a oneof, so
+     * setting an empty palette would still claim that branch and tell the
+     * client its season allows no colors at all. */
+    const colors = err.data?.colors;
+    if (Array.isArray(colors) && colors.length) payload.palette = { colors };
     return payload;
 }

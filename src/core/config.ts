@@ -221,6 +221,20 @@ export const config = {
     avatars: {
         dir: import.meta.env.AVATARS_DIR ?? "./avatars",
     },
+    modes: {
+        /**
+         * Master switch for game modes. A season keeps its modes on the
+         * document either way - this only stops them acting, so that a mode
+         * misbehaving on a live season can be stopped without a schema change
+         * or a rollback.
+         */
+        enabled: import.meta.env.MODES_ENABLED !== "false",
+        /* A ceiling on how many a season may declare. Not a technical limit -
+         * a season nobody can explain in a sentence is the real cost. */
+        maxPerGame: import.meta.env.MODES_MAX_PER_GAME
+            ? parseInt(import.meta.env.MODES_MAX_PER_GAME)
+            : 4,
+    },
     expiresIn: 30000,
     syncTime: 15000,
 

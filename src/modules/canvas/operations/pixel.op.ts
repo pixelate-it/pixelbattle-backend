@@ -17,6 +17,7 @@ import type { TemporaryId } from "@utils";
 // Leaf import: the barrel pulls in the route tree, and this file is loaded from
 // the websocket plugin.
 import { placementCooldown as cooldown } from "../cooldown";
+import { activeModes, composePlacement } from "@modules/modes";
 import { expectCooldown, timingPenalty } from "./timing";
 
 /**
@@ -64,10 +65,14 @@ async function authorize(request: FastifyRequest): Promise<MongoUser> {
  * timing heuristic, whose whole premise is a cooldown to be suspiciously
  * punctual about.
  */
-function charge(user: MongoUser, request: FastifyRequest): number | undefined {
+function charge(
+    user: MongoUser,
+    request: FastifyRequest,
+    base: number,
+): number | undefined {
     if (user.role < UserRole.Academy) {
         const penalty = timingPenalty(user, request);
-        const effective = request.server.game.cooldown + penalty;
+        const effective = base + penalty;
 
         cooldown.set(user._id, effective);
 
@@ -87,12 +92,15 @@ function charge(user: MongoUser, request: FastifyRequest): number | undefined {
  */
 function announce({
     pixel,
+    extra,
     cooldownUntil,
     correlationId,
     socket,
     tid,
 }: {
     pixel: { id: number; color: number };
+    /** Pixels a mode added to this placement. Usually empty. */
+    extra: readonly { id: number; color: number }[];
     cooldownUntil: number | undefined;
     /** The envelope this answers. Nullable exactly as the wire type is. */
     correlationId: number | null | undefined;
@@ -119,6 +127,21 @@ function announce({
 
     broadcast((client) =>
         client === socket ? authorMessage : broadcastMessage,
+    );
+
+    if (!extra.length) return;
+
+    /* A second frame, to everyone including the author. It cannot ride on the
+     * ack: that one is correlated, and the client settles its pending
+     * placement against it - one pixel, the one it asked for. The extras are
+     * scattered and belong to nobody's request, which is what `Batch` is for
+     * (see common/v1/pixel.proto). */
+    broadcast(
+        Envelope.encode({
+            id: 0,
+            timestamp: Date.now(),
+            server: { batch: { pixels: [...extra] } },
+        }).finish(),
     );
 }
 
@@ -149,7 +172,17 @@ export const pixel: WebSocketOperation = {
         const px = request.server.canvas.getPixel(id);
         if (!px) throw new EntityNotFoundError("pixel");
 
-        const cooldownUntil = charge(user, request);
+        /* Everything the season's modes have to say about this placement, in
+         * one fold: a refusal throws from here, and what comes back is the
+         * color to write, any pixels to write with it, and what to charge. A
+         * season without modes returns the placement untouched. */
+        const composed = composePlacement(
+            activeModes(request.server),
+            request.server.game.cooldown,
+            { id, color, user },
+        );
+
+        const cooldownUntil = charge(user, request, composed.cooldown);
 
         /* A season with the tag war off attributes nothing, so no tag can gain
          * ground on the canvas. Defensive `!== false`: a game document written
@@ -166,10 +199,21 @@ export const pixel: WebSocketOperation = {
 
         request.server.canvas.setPixel({
             id,
-            color,
+            color: composed.color,
             tag,
             author: user._id,
         });
+
+        /* Attributed to the player exactly as the pixel they aimed at is: an
+         * extra is their placement too, just somewhere a mode decided. */
+        for (const extra of composed.extra) {
+            request.server.canvas.setPixel({
+                id: extra.id,
+                color: extra.color,
+                tag,
+                author: user._id,
+            });
+        }
 
         /* Live season totals. Counted here because an overwritten pixel leaves
          * no trace on the canvas, so "placed" has no other live source. The
@@ -187,14 +231,15 @@ export const pixel: WebSocketOperation = {
                 id: user._id.toString(),
                 nickname: user.username,
                 tag: tag?.toString() ?? "-",
-                color: translate.string(color),
+                color: translate.string(composed.color),
                 ip: getIpAddress(request),
             },
             "pixel.place",
         );
 
         announce({
-            pixel: { id, color },
+            pixel: { id, color: composed.color },
+            extra: composed.extra,
             cooldownUntil,
             correlationId: message.id,
             socket,
