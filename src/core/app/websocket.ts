@@ -11,7 +11,7 @@ import { SocketCloseCode } from "@protocol";
 import type { WebSocketOperation, WebSocketOperationsMap } from "./types";
 
 import { ping } from "@modules/root";
-import { pixel } from "@modules/canvas";
+import { cooldownUntil, pixel } from "@modules/canvas";
 import { config } from "@core/config";
 
 const isValidPacket = (length: number) => length >= 8 && length <= 256;
@@ -441,6 +441,30 @@ export const websocket = fp(
                                 );
                             }
                             clients.auth.set(request.user._id, socket);
+
+                            /* A reload empties the client's countdown - it is
+                             * held in memory - so without this the only way it
+                             * learns it still owes a wait is by placing a pixel
+                             * and being refused. One wasted click after every
+                             * refresh. Sent only when something is actually
+                             * owed: absent means "nothing", not "unknown".
+                             *
+                             * `timestamp` rides along for the same reason the
+                             * ack's does: the deadline is in our clock, and the
+                             * client re-anchors it against ours rather than
+                             * trusting the two to agree. */
+                            const until = cooldownUntil(request.user._id);
+                            if (until !== undefined) {
+                                socket.send(
+                                    Envelope.encode({
+                                        id: tid.nextId,
+                                        timestamp: Date.now(),
+                                        server: {
+                                            user: { cooldownUntil: until },
+                                        },
+                                    }).finish(),
+                                );
+                            }
                         }
 
                         broadcastOnline();
