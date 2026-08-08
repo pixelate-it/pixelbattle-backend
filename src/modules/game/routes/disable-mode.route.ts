@@ -4,7 +4,7 @@ import { isModeId } from "@shared";
 import { EntityNotFoundError, UnknownModeError } from "@core/errors/api";
 import { serializeGame } from "./serialize";
 
-interface Body {
+interface Query {
     behaviour: "freeze" | "release";
 }
 
@@ -25,7 +25,7 @@ export const disableMode: RouteOptions<
     Server,
     IncomingMessage,
     ServerResponse,
-    { Body: Body; Params: { id: string } }
+    { Querystring: Query; Params: { id: string } }
 > = {
     method: "DELETE",
     url: "/current/modes/:id",
@@ -35,7 +35,11 @@ export const disableMode: RouteOptions<
             required: ["id"],
             properties: { id: { type: "string", minLength: 1, maxLength: 32 } },
         },
-        body: {
+        /* A query parameter rather than a body. A body on DELETE has no
+         * defined semantics, and anything between the client and here is
+         * within its rights to drop it - which, with cloudflared in front of
+         * this, is a failure that would only ever show up in production. */
+        querystring: {
             type: "object",
             required: ["behaviour"],
             additionalProperties: false,
@@ -56,7 +60,7 @@ export const disableMode: RouteOptions<
 
         const result = await request.server.games.disableMode(
             id,
-            request.body.behaviour,
+            request.query.behaviour,
         );
 
         /* Not on this season, or already stopped. Either way there is no such
