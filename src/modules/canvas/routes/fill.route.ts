@@ -79,6 +79,16 @@ export const fill: RouteOptions<
             null,
         );
 
+        /* A fill writes `author: null`, so as far as a mode is concerned these
+         * pixels have just been released - which is right, and which it has to
+         * be told about. */
+        const filled = new Set<number>();
+        for (let y = startY; y < endY; y++)
+            for (let x = startX; x < endX; x++)
+                filled.add(canvas.startPoint({ x, y }));
+
+        request.server.modes?.notify(filled);
+
         request.server.log.info(
             {
                 startX,

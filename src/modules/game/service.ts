@@ -349,6 +349,10 @@ export class GameService {
             "game.started",
         );
 
+        /* A blank canvas is exactly what a mode's onStart is written for, and
+         * it has to run before anything can be placed on it. */
+        this.app.modes?.start();
+
         /* A fresh season starts everyone's live totals at zero - the canvas
          * has just been blanked, so carrying the old counts over would credit
          * placements that are no longer on it. */
@@ -380,6 +384,8 @@ export class GameService {
              * first, so the checksum it stamps covers what is on disk. */
             await canvas.recording?.finalize();
         });
+
+        this.app.modes?.end();
 
         this.current = await this.save(game._id, {
             status: GameStatus.Ended,
@@ -426,6 +432,10 @@ export class GameService {
          * than reset, or an expansion would erase the record of exactly the
          * area that got busy enough to need expanding around. */
         this.app.stats?.onCanvasResize(width, height, offset);
+
+        /* Same reason as the heat map above: a mode holding pixel ids is
+         * holding `y * width + x` against a width that just changed. */
+        this.app.modes?.expand(offset);
 
         /* The origin comes off the canvas rather than being added up here -
          * resize() has just accumulated this expansion's anchor offset into

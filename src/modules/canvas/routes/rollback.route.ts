@@ -17,13 +17,13 @@ import { GameStatus } from "@modules/game/entity";
 import { issueBan } from "@modules/bans/issue";
 import { Envelope } from "@proto";
 import { broadcast, getIpAddress, webhook } from "@utils";
+import { BROADCAST_CHUNK } from "../types";
 import { readRecordingEvents, recordingPath } from "../reader";
 import { planRollback, rollbackTargets } from "../rollback";
 
 const HOUR_MS = 60 * 60 * 1000;
 
 /** Pixels per broadcast frame. Keeps one revert off a multi-megabyte message. */
-const BROADCAST_CHUNK = 4096;
 
 export const rollback: RouteOptions<
     Server,
@@ -176,6 +176,12 @@ export const rollback: RouteOptions<
                 );
             }
         });
+
+        /* A revert can hand pixels back to a player, or blank them - either way
+         * a mode tracking the canvas needs to know they moved. */
+        request.server.modes?.notify(
+            new Set(plan.restore.map((pixel) => pixel.id)),
+        );
 
         const issued =
             ban && !player.banned

@@ -1,0 +1,289 @@
+import type { FastifyInstance } from "fastify";
+import { chunk } from "es-toolkit";
+import { config } from "@core/config";
+import { Envelope } from "@proto";
+import { broadcast } from "@utils";
+import { GameStatus } from "@modules/game/entity";
+import { BROADCAST_CHUNK } from "@modules/canvas/types";
+import type { Point } from "@modules/canvas/types";
+import { systemAuthorFor } from "./authors";
+import { Painter } from "./painter";
+import { MODES, MODE_ORDER } from "./registry";
+import type { BoundMode, GameMode, ModeContext } from "./types";
+
+interface Slot {
+    bound: BoundMode;
+    author: bigint;
+    overrides: ReadonlySet<bigint>;
+    tickMs: number;
+    nextTickAt: number;
+}
+
+/**
+ * Runs the season's modes: binds them to the game they belong to, gives them a
+ * turn on a timer, and is the only place their writes reach the canvas.
+ *
+ * One timer for every mode rather than one each, and one `exclusive()` for the
+ * whole sweep: everything painted in a sweep then lands in a single delta and
+ * a single broadcast, so a season with three painting modes costs the
+ * recording one frame per sweep rather than three.
+ */
+export class ModeService {
+    private interval?: Timer;
+    private sweeping = false;
+
+    private slots: Slot[] = [];
+    /** Which season `slots` were built for. */
+    private boundTo: bigint | null = null;
+
+    /** Live painter, only while a sweep is in progress. */
+    private painter: Painter | null = null;
+
+    private constructor(
+        private readonly app: FastifyInstance,
+        /** Late-bound: the websocket plugin owns the count, and importing it
+         * here would close a cycle through the canvas module. */
+        private readonly onlineCount: () => number,
+    ) {}
+
+    static create(app: FastifyInstance, onlineCount: () => number) {
+        const service = new ModeService(app, onlineCount);
+
+        service.interval = setInterval(
+            () => void service.sweep(),
+            config.modes.sweepMs,
+        );
+
+        return service;
+    }
+
+    destroy() {
+        clearInterval(this.interval);
+    }
+
+    /**
+     * The modes this season is running, bound to their contexts.
+     *
+     * Rebuilt when the *season* changes, not when the game document does:
+     * `GameService` replaces `current` on every save, and rebinding on that
+     * would throw away `scratch` several times a season - a respawn timer
+     * quietly restarting because a recording filename got written.
+     */
+    public active(): readonly BoundMode[] {
+        if (!config.modes.enabled) return [];
+
+        const game = this.app.game;
+        if (this.boundTo !== game._id) this.rebind();
+
+        return this.slots.map((slot) => slot.bound);
+    }
+
+    private rebind() {
+        const game = this.app.game;
+        const declared = new Set((game.modes ?? []).map((entry) => entry.id));
+
+        this.boundTo = game._id;
+        this.slots = MODE_ORDER.filter((id) => declared.has(id)).map((id) => {
+            const entry = (game.modes ?? []).find((mode) => mode.id === id)!;
+            const def = MODES[id] as GameMode<unknown>;
+
+            /* A mode that never paints has no reserved author, and asking for
+             * one would be a lie about what it does. Zero is unreachable
+             * through `paint`, which is only handed out with a real author. */
+            const author = systemAuthorFor(id) ?? 0n;
+
+            const overrides = new Set(
+                (def.overrides ?? [])
+                    .map((other) => systemAuthorFor(other))
+                    .filter((value): value is bigint => value !== null),
+            );
+
+            const service = this;
+            const ctx: ModeContext<unknown> = {
+                config: entry.config,
+                /* Getters, not snapshots: the document is replaced on every
+                 * save and the canvas is swapped wholesale by a resize, and a
+                 * mode holding either from bind time would be acting on a
+                 * canvas that no longer exists. */
+                get game() {
+                    return service.app.game;
+                },
+                get canvas() {
+                    return service.app.canvas;
+                },
+                get online() {
+                    return service.onlineCount();
+                },
+                get log() {
+                    return service.app.log;
+                },
+                author,
+                scratch: new Map(),
+                paint: (pixels) => {
+                    if (!service.painter)
+                        throw new Error(
+                            "ctx.paint() is only available inside onTick",
+                        );
+
+                    return service.painter.paint(pixels);
+                },
+            };
+
+            return {
+                bound: { def, ctx },
+                author,
+                overrides,
+                /* Rounded up to the sweep: a mode asking for less than the
+                 * resolution would otherwise fire every sweep and quietly run
+                 * faster than it declared. */
+                tickMs: Math.max(
+                    def.tickMs ?? config.modes.sweepMs,
+                    config.modes.sweepMs,
+                ),
+                nextTickAt: 0,
+            };
+        });
+    }
+
+    // -- lifecycle ---------------------------------------------------------
+
+    /** A fresh season: blank canvas, no state to recover. */
+    public start() {
+        this.forEach((slot) => slot.bound.def.onStart?.(slot.bound.ctx));
+    }
+
+    /**
+     * After the recording has been replayed. Modes rebuild whatever they hold
+     * from the canvas; nothing here may paint.
+     */
+    public recover() {
+        this.forEach((slot) => slot.bound.def.onRecover?.(slot.bound.ctx));
+    }
+
+    /** The canvas grew: every id a mode holds now names a different pixel. */
+    public expand(offset: Point) {
+        this.forEach((slot) =>
+            slot.bound.def.onExpand?.(slot.bound.ctx, offset),
+        );
+    }
+
+    public end() {
+        this.forEach((slot) => slot.bound.def.onEnd?.(slot.bound.ctx));
+    }
+
+    /** Announces writes made by anything other than a sweep. */
+    public notify(ids: ReadonlySet<number>) {
+        if (!ids.size) return;
+
+        this.forEach((slot) => slot.bound.def.onPlaced?.(slot.bound.ctx, ids));
+    }
+
+    /**
+     * Runs `run` for each active mode, and never lets one mode's failure stop
+     * the others: a mode is a season's rules, not the server, and one throwing
+     * should cost that mode its turn rather than take the tick down.
+     */
+    private forEach(run: (slot: Slot) => void) {
+        if (!config.modes.enabled) return;
+
+        this.active();
+
+        for (const slot of this.slots) {
+            try {
+                run(slot);
+            } catch (err) {
+                this.app.log.error(
+                    { err, mode: slot.bound.def.id },
+                    "mode.failed",
+                );
+            }
+        }
+    }
+
+    // -- the sweep ---------------------------------------------------------
+
+    private async sweep() {
+        // A sweep can outlast its interval - see GameService.tick.
+        if (this.sweeping) return;
+        this.sweeping = true;
+
+        try {
+            if (!config.modes.enabled) return;
+            /* Between seasons the canvas is frozen and still being served; a
+             * mode painting on it would edit a finished season's artwork. */
+            if (this.app.game.status !== GameStatus.Running) return;
+
+            this.active();
+
+            const now = Date.now();
+            const due = this.slots.filter(
+                (slot) => slot.bound.def.onTick && now >= slot.nextTickAt,
+            );
+            if (!due.length) return;
+
+            const painter = new Painter(
+                this.app.canvas,
+                config.modes.maxPixelsPerSweep,
+            );
+
+            const written = await this.app.canvas.exclusive(async () => {
+                this.painter = painter;
+
+                for (const slot of due) {
+                    slot.nextTickAt = now + slot.tickMs;
+
+                    painter.bind(slot.author, slot.overrides);
+                    try {
+                        slot.bound.def.onTick!(slot.bound.ctx);
+                    } catch (err) {
+                        this.app.log.error(
+                            { err, mode: slot.bound.def.id },
+                            "mode.tick_failed",
+                        );
+                    }
+                }
+
+                this.painter = null;
+
+                return painter.commit();
+            });
+
+            if (!written.size) return;
+
+            this.publish(written);
+            this.notify(written);
+        } catch (err) {
+            this.app.log.error({ err }, "mode.sweep_failed");
+        } finally {
+            this.painter = null;
+            this.sweeping = false;
+        }
+    }
+
+    /**
+     * Sends a sweep's pixels out as `Batch` frames.
+     *
+     * Not one envelope per pixel: a sweep is scattered pixels changing at
+     * once, which is exactly what `common.v1.Batch` was added for.
+     */
+    private publish(ids: ReadonlySet<number>) {
+        const canvas = this.app.canvas;
+
+        for (const frame of chunk([...ids], BROADCAST_CHUNK)) {
+            broadcast(
+                Envelope.encode({
+                    id: 0,
+                    timestamp: Date.now(),
+                    server: {
+                        batch: {
+                            pixels: frame.map((id) => ({
+                                id,
+                                color: canvas.getColor(id),
+                            })),
+                        },
+                    },
+                }).finish(),
+            );
+        }
+    }
+}
