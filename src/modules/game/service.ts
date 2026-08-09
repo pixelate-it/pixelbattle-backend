@@ -512,24 +512,43 @@ export class GameService {
          * stop being able to say. */
         const previous = { width: canvas.width, height: canvas.height };
 
-        /* Grows or cuts, and the caller has already decided which - `resize`
-         * refuses to shrink and `contract` refuses to grow, so passing the
-         * wrong one is an error rather than a silent loss of artwork. */
-        const shrinking = width < canvas.width || height < canvas.height;
+        const shrinking = width < previous.width || height < previous.height;
 
         const { offset, destroyed } = await canvas.exclusive(async () => {
             await canvas.flush();
 
-            const result = shrinking
-                ? canvas.contract(width, height, anchor)
-                : {
-                      offset: canvas.resize(width, height, anchor),
-                      destroyed: 0,
-                  };
+            /* One axis can grow while the other is cut - a season that was
+             * rectangular before a mode took charge of the size does exactly
+             * that on its first move. Neither canvas method handles a mixed
+             * change, and neither should: `resize` refuses to lose artwork and
+             * `contract` refuses to invent it, which is what makes calling the
+             * wrong one an exception instead of a quiet loss.
+             *
+             * So it is done as the two operations it actually is - grow every
+             * axis that grows, then cut every axis that shrinks. Only one
+             * keyframe either way, since it is written after both and carries
+             * the canvas as it finally is. */
+            const grown = canvas.resize(
+                Math.max(width, canvas.width),
+                Math.max(height, canvas.height),
+                anchor,
+            );
+
+            const cut =
+                width < canvas.width || height < canvas.height
+                    ? canvas.contract(width, height, anchor)
+                    : { offset: { x: 0, y: 0 }, destroyed: 0 };
 
             await canvas.recording!.writeResize();
 
-            return result;
+            return {
+                // Where the old top-left ended up, across both halves.
+                offset: {
+                    x: grown.x + cut.offset.x,
+                    y: grown.y + cut.offset.y,
+                },
+                destroyed: cut.destroyed,
+            };
         });
 
         await canvas.buildImage();
