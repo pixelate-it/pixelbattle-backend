@@ -102,19 +102,29 @@ describe("CanvasService.resize", () => {
         });
     });
 
+    /* Blank is now the *absence* of an entry rather than an entry saying
+     * nothing - the seeding that used to create one per addressable id was
+     * 99% of a resize. On the canvas that means the same thing: white, nobody's,
+     * never placed. */
     test("leaves the new area blank and unowned", () => {
         const canvas = seeded();
         canvas.resize(8, 6, "top-left");
 
         const id = canvas.startPoint({ x: 7, y: 5 });
 
+        expect(canvas.contains(id)).toBe(true);
         expect(canvas.getColor(id)).toBe(0xffffff);
-        expect(canvas.getPixel(id)).toEqual({
-            id,
-            author: null,
-            tag: null,
-            placedAt: null,
-        });
+        expect(canvas.getPixel(id)).toBeUndefined();
+    });
+
+    test("carries only the pixels somebody painted", () => {
+        const canvas = seeded();
+        const painted = canvas.pixels.size;
+
+        canvas.resize(80, 60, "center");
+
+        // Not 4,800 entries for a canvas of that many addressable ids.
+        expect(canvas.pixels.size).toBe(painted);
     });
 
     test("keeps every pre-existing pixel addressable after the remap", () => {
@@ -268,12 +278,9 @@ describe("CanvasService.reset", () => {
 
         expect(canvas.width).toBe(6);
         expect(canvas.getColor(5)).toBe(0xffffff);
-        expect(canvas.getPixel(5)).toEqual({
-            id: 5,
-            author: null,
-            tag: null,
-            placedAt: null,
-        });
+        // Blank is an absent entry - see resize above.
+        expect(canvas.getPixel(5)).toBeUndefined();
+        expect(canvas.pixels.size).toBe(0);
 
         await canvas.sync();
         expect(wrote).toBe(false);

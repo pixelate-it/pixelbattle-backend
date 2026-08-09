@@ -1,6 +1,15 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
+
+/* What an unpainted pixel answers with. Frozen and shared: it is read and
+ * never kept, and one object is cheaper than one per request for a canvas that
+ * is mostly white. */
+const BLANK = Object.freeze({
+    author: null,
+    tag: null,
+    placedAt: null,
+});
 import { MODE_MANIFESTS, type ModeId } from "@shared";
 import { isSystemAuthor, SYSTEM_AUTHORS } from "@modules/modes/authors";
 import { placementTime } from "../types";
@@ -66,8 +75,12 @@ export const getOne: RouteOptions<
             });
         else point = request.query.id;
 
-        const pixel = canvas.getPixel(point);
-        if (!pixel) throw new EntityNotFoundError("pixel");
+        /* Bounds first, contents second: a pixel nobody has ever painted is a
+         * real pixel that happens to be white, and `pixels` no longer stores
+         * one. Only an id off the canvas is a 404. */
+        if (!canvas.contains(point)) throw new EntityNotFoundError("pixel");
+
+        const pixel = canvas.getPixel(point) ?? BLANK;
 
         /* The address that survives an expansion. A local (x, y) is a position
          * in the current buffer, and an expansion anchored anywhere but

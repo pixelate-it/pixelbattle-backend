@@ -66,10 +66,15 @@ export class Painter {
         for (const pixel of pixels) {
             if (this.remaining <= 0) break;
 
-            const current = this.canvas.getPixel(pixel.id);
             // Out of bounds, or a stale id from before an expansion.
-            if (!current) continue;
-            if (!this.mayWrite(current.author)) continue;
+            if (!this.canvas.contains(pixel.id)) continue;
+
+            /* A blank pixel has no entry and belongs to nobody, which is
+             * exactly what a mode is usually painting onto - reading absence
+             * as "not on the canvas" would have stopped Infection spreading
+             * anywhere it had not already been. */
+            const current = this.canvas.getPixel(pixel.id);
+            if (!this.mayWrite(current?.author ?? null)) continue;
 
             this.canvas.setPixel({
                 id: pixel.id,

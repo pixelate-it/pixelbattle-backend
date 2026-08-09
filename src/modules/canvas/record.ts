@@ -512,14 +512,22 @@ export class RecordingService {
              * optional, so this is the narrowing that keeps them numbers. */
             if (pixel.id == null || pixel.color == null) continue;
 
-            const meta = this.canvas.getPixel(pixel.id);
             // Out of bounds for the size the recording itself declared.
-            if (!meta) continue;
+            if (!this.canvas.contains(pixel.id)) continue;
 
-            this.canvas.setColor(pixel.id, pixel.color);
-            meta.author = fromLong(pixel.author);
-            meta.tag = fromLong(pixel.tag);
-            meta.placedAt = placedAtFrom(at, pixel.offset);
+            /* Through `restore` rather than by mutating what `getPixel`
+             * returns: a blank pixel has nothing stored to mutate now that
+             * `pixels` is sparse, and this is the path that puts the first
+             * paint on one. */
+            this.canvas.restore(
+                {
+                    id: pixel.id,
+                    color: pixel.color,
+                    author: fromLong(pixel.author),
+                    tag: fromLong(pixel.tag),
+                },
+                placedAtFrom(at, pixel.offset),
+            );
         }
     }
 
@@ -566,14 +574,19 @@ export class RecordingService {
         const timestamp = Date.now();
 
         const changes = Array.from(changedPixelIds).map((id) => {
-            const pixel = this.canvas.getPixel(id)!;
+            /* Every id in here arrived through `setPixel`, which stores a
+             * meta alongside the colour - so this is present. Defaulted
+             * rather than asserted anyway: one pixel recorded without its
+             * author is a smaller loss than a flush that throws and takes the
+             * whole delta with it. */
+            const pixel = this.canvas.getPixel(id);
 
             return {
                 id,
                 color: this.canvas.getColor(id),
-                author: toLong(pixel.author),
-                tag: toLong(pixel.tag),
-                offset: offsetFrom(timestamp, pixel.placedAt),
+                author: toLong(pixel?.author ?? null),
+                tag: toLong(pixel?.tag ?? null),
+                offset: offsetFrom(timestamp, pixel?.placedAt ?? null),
             };
         });
 

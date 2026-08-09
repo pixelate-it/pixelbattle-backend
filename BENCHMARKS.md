@@ -207,7 +207,43 @@ HTTP, WebSocket frames, pings, PoW handshakes. Given the frontend has a
 `buildImage` is the only part that does not block — sharp is off-thread, which
 is why wall (1,962 ms) exceeds blocked (1,776 ms).
 
-### It is one line
+### It was one line — and it is gone
+
+`pixels` is sparse as of the change below: an entry exists only for a pixel
+somebody painted, and `contains()` answers the bounds question the missing
+entry used to. `colors` is untouched and still dense — it is what sharp
+renders, and a row of it moves as one memcpy.
+
+Re-measured 1000² → 1224², center anchor, **on a different machine** (Ryzen
+laptop, Bun 1.3.14) — so read the two columns against each other and not
+against the table above:
+
+| painted | seeded (before) | sparse (after) |
+| ------- | --------------: | -------------: |
+| blank   |          441 ms |     **9.1 ms** |
+| 10%     |          592 ms |    **88.9 ms** |
+| 50%     |          895 ms |   **357.5 ms** |
+| 100%    |        1,073 ms |   **787.2 ms** |
+
+Faster at every fill level, and the gap widens as the canvas gets emptier —
+which is the direction every real canvas points. Growing a `Map` from empty
+beats seeding it and overwriting even when every pixel is painted, isolated:
+
+```
+grow from empty     : 582ms
+array -> new Map    : 641ms   (V8 does not pre-size from it)
+seed then overwrite : 1070ms
+```
+
+The remaining cost at 100% is `Map` growth, which is inherent; the copy loop
+itself no longer allocates, since the old map is dropped whole and its entries
+are re-addressed in place.
+
+Memory follows the same shape by construction: ~190 B per **painted** pixel
+rather than per addressable one. A 1224² canvas 5% painted holds 75K entries
+instead of 1.5M.
+
+### What the cost used to be
 
 Breaking `resize()` apart at 1224²:
 
@@ -263,11 +299,11 @@ costs. Measured by writing 100 deltas of 60 pixels each — one flush's worth of
 the Infection mode at its default 4 px/s over the 15 s `syncTime` — into a real
 `.mltn` and diffing the file size:
 
-| what                            | measured |
-| ------------------------------- | -------: |
-| bytes per mode-painted pixel    | **12.3** |
-| Infection at 4 px/s, per day    |   4.3 MB |
-| Infection at `maxPerTick` (64)  |    68 MB |
+| what                           | measured |
+| ------------------------------ | -------: |
+| bytes per mode-painted pixel   | **12.3** |
+| Infection at 4 px/s, per day   |   4.3 MB |
+| Infection at `maxPerTick` (64) |    68 MB |
 
 12.3 B/px rather than the ~9 B a player's pixel costs, because every one
 carries an author (`SYSTEM_AUTHORS`) and an `offset`, and none carries a tag.
