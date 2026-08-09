@@ -24,7 +24,10 @@ export interface LagReport {
  */
 export class LagMonitor {
     private skipped = 0;
-    private reportedAt = 0;
+    /* Negative infinity rather than zero, so the first report is due whatever
+     * clock the caller is on - with zero, the throttle silently swallowed
+     * everything that happened in the first `reportEveryMs` of the epoch. */
+    private reportedAt = -Infinity;
 
     constructor(
         private readonly intervalMs: number,
