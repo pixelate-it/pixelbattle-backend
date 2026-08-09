@@ -111,6 +111,18 @@ function step(ctx: Ctx, direction: 1 | -1): boolean {
     const side = ctx.canvas.width + direction * size * 2;
     if (side > maxSide || side < startSide) return false;
 
+    /* The canvas has a floor of its own, below the configured one: it cannot
+     * cut into the coordinate space the season started in, because the origin
+     * on the wire is a uint32 and a negative one would put every permalink and
+     * stencil out by the difference. A season whose canvas was already wider
+     * than `startSide` when this mode took over hits that first, and asking
+     * anyway would be an error in the log every tick for the rest of it. */
+    if (
+        direction < 0 &&
+        size > Math.min(ctx.canvas.originX, ctx.canvas.originY)
+    )
+        return false;
+
     ctx.requestResize(side, side, "center");
 
     return true;

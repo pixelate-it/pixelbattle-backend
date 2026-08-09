@@ -29,6 +29,12 @@ export type ReadonlyCanvas = Pick<
     | "startPointXY"
     | "toCanonical"
     | "toLocal"
+    /* How far the canvas has already moved from the space the season started
+     * in. A mode that cuts the canvas needs it: the origin cannot go negative
+     * (both `Canvas.origin_x` and molten's are uint32), so this is the room
+     * left to cut. */
+    | "originX"
+    | "originY"
 >;
 
 /** What a mode is handed on every call. */

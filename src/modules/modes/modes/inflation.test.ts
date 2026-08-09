@@ -22,8 +22,13 @@ afterEach(() => setSystemTime());
  */
 function harness({
     side = 12,
+    origin = 1000,
     config = {},
-}: { side?: number; config?: Partial<InflationConfig> } = {}) {
+}: {
+    side?: number;
+    origin?: number;
+    config?: Partial<InflationConfig>;
+} = {}) {
     const pixels = new Map<number, PixelMeta>();
     const resizes: [number, number, string][] = [];
 
@@ -32,6 +37,10 @@ function harness({
         height: side,
         pixels,
         getPixel: (id: number) => pixels.get(id),
+        /* Room the canvas has to give back. A season that started smaller than
+         * it is now has some; one at its original size has none. */
+        originX: origin,
+        originY: origin,
     };
 
     const ctx = {
@@ -169,6 +178,20 @@ describe("inflation", () => {
     test("never falls below the size it started at", () => {
         setSystemTime(new Date(NOW));
         const { ctx, resizes } = harness({ side: 8 });
+
+        inflation.onTick!(ctx);
+        setSystemTime(new Date(NOW + 10 * 60_000));
+        inflation.onTick!(ctx);
+
+        expect(resizes).toEqual([]);
+    });
+
+    /* The canvas has a floor of its own, below the configured one: it cannot
+     * cut into the space the season started in, because the origin on the wire
+     * is a uint32. Asking anyway is an error in the log every tick. */
+    test("stops cutting when the canvas has no origin left to give back", () => {
+        setSystemTime(new Date(NOW));
+        const { ctx, resizes } = harness({ side: 200, origin: 0 });
 
         inflation.onTick!(ctx);
         setSystemTime(new Date(NOW + 10 * 60_000));
