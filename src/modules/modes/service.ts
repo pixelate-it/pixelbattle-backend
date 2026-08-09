@@ -36,6 +36,8 @@ export class ModeService {
     private slots: Slot[] = [];
     /** Which season `slots` were built for. */
     private boundTo: bigint | null = null;
+    /** Set by `reload`: the season's mode list changed under the binding. */
+    private stale = false;
 
     /** Live painter, only while a sweep is in progress. */
     private painter: Painter | null = null;
@@ -78,17 +80,17 @@ export class ModeService {
         if (!config.modes.enabled) return [];
 
         const game = this.app.game;
-        if (this.boundTo !== game._id) this.rebind();
+        if (this.stale || this.boundTo !== game._id) this.rebind();
 
         return this.slots.map((slot) => slot.bound);
     }
 
     /**
      * Forces the next `active()` to rebuild, after the season's modes have
-     * changed under us - which only a mid-season stop does.
+     * changed under us - a mid-season stop or start.
      */
     public reload() {
-        this.boundTo = null;
+        this.stale = true;
     }
 
     private rebind() {
@@ -99,6 +101,30 @@ export class ModeService {
                 .map((entry) => entry.id),
         );
 
+        /**
+         * What each mode already running was remembering.
+         *
+         * Carried across, and it has to be: a rebind is triggered by *any*
+         * mode being switched on or stopped, and the modes that were not
+         * touched have no idea it happened. Infection kept its blot in here -
+         * dropping it left the mode looking at a canvas covered in its own
+         * pixels while believing it had none, so it declared itself extinct
+         * and seeded a fresh outbreak, and the old blot sat there for the rest
+         * of the season growing not at all.
+         *
+         * Only within one season. A new one is a blank canvas and every mode
+         * starts over, which is what `boundTo` decides below.
+         */
+        const remembered = new Map(
+            this.boundTo === game._id
+                ? this.slots.map((slot) => [
+                      slot.bound.def.id,
+                      { scratch: slot.bound.ctx.scratch, at: slot.nextTickAt },
+                  ])
+                : [],
+        );
+
+        this.stale = false;
         this.boundTo = game._id;
         this.slots = MODE_ORDER.filter((id) => declared.has(id)).map((id) => {
             const entry = (game.modes ?? []).find((mode) => mode.id === id)!;
@@ -135,7 +161,10 @@ export class ModeService {
                     return service.app.log;
                 },
                 author,
-                scratch: new Map(),
+                /* The mode's own memory, kept across a rebind within the
+                 * season - see `remembered`. Everything else on the context is
+                 * rebuilt, so a config edited by an admin takes effect. */
+                scratch: remembered.get(id)?.scratch ?? new Map(),
                 paint: (pixels) => {
                     if (!service.painter)
                         throw new Error(
@@ -157,7 +186,9 @@ export class ModeService {
                     def.tickMs ?? config.modes.sweepMs,
                     config.modes.sweepMs,
                 ),
-                nextTickAt: 0,
+                /* Carried too, or a mode could be made to tick faster than it
+                 * declared by switching another one on and off. */
+                nextTickAt: remembered.get(id)?.at ?? 0,
             };
         });
     }
