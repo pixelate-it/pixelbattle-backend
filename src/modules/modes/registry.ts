@@ -92,6 +92,40 @@ const crossChecks: Partial<
 };
 
 /**
+ * Refuses a season whose canvas is not the size its modes need it to be.
+ *
+ * Only Inflation cares, and it cares absolutely. It runs the canvas between a
+ * floor and a ceiling by resizing it centred, which moves the origin - and the
+ * origin is a `uint32` on the wire, both here (`Canvas.origin_x`) and in
+ * molten's `Keyframe`. So the canvas can never be cut *inside* the coordinate
+ * space the season started in, which makes the season's starting size a hard
+ * floor underneath the configured one.
+ *
+ * Schedule a 100x100 season with `startSide: 8` and nothing errors: the mode
+ * simply never gets below 100, and an admin is left watching a mode that
+ * ignores three quarters of its own configuration. Caught here instead, at the
+ * one moment the size is still free to be anything.
+ */
+export function checkSeasonSize(
+    modes: readonly GameModeConfig[],
+    width: number,
+    height: number,
+): string | null {
+    const entry = modes.find((mode) => mode.id === "inflation");
+    if (!entry) return null;
+
+    const side = entry.config.startSide as number;
+
+    if (width !== side || height !== side)
+        return (
+            `the "inflation" mode runs the canvas from ${side}x${side}, so the ` +
+            `season has to start at that size, not ${width}x${height}`
+        );
+
+    return null;
+}
+
+/**
  * Checks a requested set of modes and returns it normalised: deduplicated
  * against the registry's order, with each config validated and merged onto its
  * defaults.
