@@ -2,10 +2,11 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { isModeId } from "@shared";
 import { EntityNotFoundError, UnknownModeError } from "@core/errors/api";
+import type { ModeStopBehaviour } from "@modules/modes";
 import { serializeGame } from "./serialize";
 
 interface Query {
-    behaviour: "freeze" | "release";
+    behaviour: ModeStopBehaviour;
 }
 
 /**
@@ -15,11 +16,13 @@ interface Query {
  * canvas is being eaten, and the people watching the canvas are moderators.
  * It can only ever stop a mode - see `GameService.disableMode`.
  *
- * `behaviour` is required and has no default. Both answers are defensible and
- * neither is obviously safer, so making the caller name one is better than
+ * `behaviour` is required and has no default. Every answer is defensible and
+ * none is obviously safest, so making the caller name one is better than
  * picking for them: `freeze` leaves the mode's pixels owned by something no
  * longer running, `release` hands them back to nobody and is what leaves the
- * canvas in a state players can act on.
+ * canvas in a state players can act on, and `revert` puts back what the mode
+ * painted over - as far as the recording reaches, which is
+ * `ROLLBACK_MAX_HOURS` and no further.
  */
 export const disableMode: RouteOptions<
     Server,
@@ -44,7 +47,10 @@ export const disableMode: RouteOptions<
             required: ["behaviour"],
             additionalProperties: false,
             properties: {
-                behaviour: { type: "string", enum: ["freeze", "release"] },
+                behaviour: {
+                    type: "string",
+                    enum: ["freeze", "release", "revert"],
+                },
             },
         },
     },

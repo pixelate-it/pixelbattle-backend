@@ -813,6 +813,79 @@ describe("GameService.attach origin reconcile", () => {
     });
 });
 
+describe("GameService mode revert", () => {
+    const running = () =>
+        makeGame({
+            _id: 1n,
+            status: GameStatus.Running,
+            startsAt: new Date(NOW - MINUTE),
+            startedAt: new Date(NOW - MINUTE),
+            recording: "1.mltn",
+            modes: [
+                {
+                    id: "infection" as never,
+                    config: {},
+                    disabledAt: null,
+                    enabledAt: new Date(NOW - MINUTE),
+                    trialUntil: null,
+                },
+            ],
+        });
+
+    /**
+     * Undoing has to come first, while the pixels are still the mode's own and
+     * therefore still findable: `release` rewrites their author to nobody, and
+     * after that there is nothing to look for.
+     */
+    test("undoes before it releases", async () => {
+        const { app, store } = makeApp([running()]);
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        const order: string[] = [];
+        (app as unknown as { modes: unknown }).modes = {
+            stop: async (_id: string, behaviour: string) => {
+                order.push(`stop:${behaviour}`);
+                return 0;
+            },
+            notify: () => {},
+        };
+        (service as unknown as { revertMode(): Promise<number> }).revertMode =
+            async () => {
+                order.push("revert");
+                return 7;
+            };
+
+        const result = await service.disableMode(
+            "infection" as never,
+            "revert",
+        );
+
+        expect(result).not.toBeNull();
+        // Released after the undo, so nothing is left owned by a dead mode.
+        expect(order).toEqual(["revert", "stop:release"]);
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
+    });
+
+    /* Freezing is a pause, not an undo - it must never reach the recording. */
+    test("freeze does not revert", async () => {
+        const { app } = makeApp([running()]);
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        let reverted = false;
+        (service as unknown as { revertMode(): Promise<number> }).revertMode =
+            async () => {
+                reverted = true;
+                return 0;
+            };
+
+        await service.disableMode("infection" as never, "freeze");
+
+        expect(reverted).toBe(false);
+    });
+});
+
 describe("GameService canvas resize", () => {
     const attach = async (seed: MongoGame[], canvas = makeCanvas(300, 120)) => {
         const { app, store } = makeApp(seed);
