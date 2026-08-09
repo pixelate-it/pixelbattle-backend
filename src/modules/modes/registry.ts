@@ -90,6 +90,12 @@ export function resolveModeConfigs(
                 ajv.errorsText(validate.errors),
             );
 
-        return { id, config, disabledAt: null, enabledAt: null };
+        return {
+            id,
+            config,
+            disabledAt: null,
+            enabledAt: null,
+            trialUntil: null,
+        };
     });
 }

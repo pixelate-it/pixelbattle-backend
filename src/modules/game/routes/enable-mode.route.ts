@@ -3,10 +3,12 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { isModeId } from "@shared";
 import { InvalidGameStateError, UnknownModeError } from "@core/errors/api";
 import { resolveModeConfigs } from "@modules/modes";
+import { MAX_TRIAL_MS, MIN_TRIAL_MS } from "../entity";
 import { serializeGame } from "./serialize";
 
 interface Body {
     config?: Record<string, unknown>;
+    trialMs?: number;
 }
 
 /**
@@ -21,6 +23,10 @@ interface Body {
  * Note what resuming means depends on how the mode was stopped: after `freeze`
  * its pixels are still its own and it carries on, after `release` they belong
  * to nobody and it effectively begins again.
+ *
+ * `trialMs` runs it for a fixed window instead of indefinitely - the way a
+ * combination of modes gets tried on real players without scheduling a season
+ * to do it, which would end the one being played.
  */
 export const enableMode: RouteOptions<
     Server,
@@ -44,6 +50,15 @@ export const enableMode: RouteOptions<
                  * the handler - see post.route.ts. Absent keeps whatever the
                  * mode was configured with, or its defaults if it is new. */
                 config: { type: "object" },
+                /* A trial: the mode switches itself off after this long and
+                 * hands its pixels back. Absent means "leave it on", and also
+                 * clears a trial the mode was already under - see
+                 * GameModeConfig.trialUntil. */
+                trialMs: {
+                    type: "integer",
+                    minimum: MIN_TRIAL_MS,
+                    maximum: MAX_TRIAL_MS,
+                },
             },
         },
     },
@@ -61,6 +76,7 @@ export const enableMode: RouteOptions<
             id,
             request.body?.config,
             resolveModeConfigs,
+            request.body?.trialMs,
         );
 
         if (!game)

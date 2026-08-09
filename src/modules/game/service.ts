@@ -217,11 +217,56 @@ export class GameService {
             const [due] = await this.app.repository.games.findDue(now);
             if (due) await this.start(due);
 
+            await this.expireTrials(now);
             await this.reconcileEvents(now);
         } catch (err) {
             this.app.log.error({ err }, "game.tick_failed");
         } finally {
             this.ticking = false;
+        }
+    }
+
+    /**
+     * Switches off any mode whose trial window has run out.
+     *
+     * The tick's resolution is `config.game.tickMs`, so a trial ends within a
+     * quarter of a minute of its deadline rather than on it - which is right
+     * for something measured in hours and stated to nobody as a countdown.
+     *
+     * One at a time, and re-read from `current` each round, because
+     * `disableMode` writes the document and replaces it.
+     */
+    private async expireTrials(now: Date) {
+        for (;;) {
+            const due = (this.current.modes ?? []).find(
+                (mode) =>
+                    !mode.disabledAt &&
+                    mode.trialUntil &&
+                    mode.trialUntil <= now,
+            );
+
+            if (!due) return;
+
+            this.app.log.warn(
+                {
+                    game: this.current._id.toString(),
+                    mode: due.id,
+                    trialUntil: due.trialUntil?.toISOString(),
+                },
+                "game.mode_trial_expired",
+            );
+
+            /* Released rather than frozen: a trial ending has to leave the
+             * canvas in a state players can act on, and pixels belonging to a
+             * mode that is no longer running are the one thing nobody can. */
+            const result = await this.disableMode(due.id, "release");
+
+            /* Only reachable if the entry was already disabled, which the
+             * filter rules out - but a `null` here would otherwise be an
+             * endless loop rather than a bug that shows up. */
+            if (!result) return;
+
+            this.broadcastState();
         }
     }
 
@@ -607,6 +652,14 @@ export class GameService {
         resolve: (
             requested: { id: string; config?: Record<string, unknown> }[],
         ) => GameModeConfig[],
+        /**
+         * How long to run it for, or absent to run it until it is stopped by
+         * hand. See `GameModeConfig.trialUntil`.
+         *
+         * Absent clears any trial the mode was already under, so switching a
+         * mode on plainly is always the way to say "and leave it on".
+         */
+        trialMs?: number,
     ): Promise<MongoGame | null> {
         const game = this.current;
         if (game.status !== GameStatus.Running) return null;
@@ -631,6 +684,7 @@ export class GameService {
             disabledAt: null,
             // Kept if it has been running since the start; stamped otherwise.
             enabledAt: existing?.enabledAt ?? new Date(),
+            trialUntil: trialMs ? new Date(Date.now() + trialMs) : null,
         };
 
         const modes = existing
@@ -647,6 +701,7 @@ export class GameService {
                 game: updated._id.toString(),
                 mode: id,
                 added: !existing,
+                trialUntil: entry.trialUntil?.toISOString() ?? null,
             },
             "game.mode_enabled",
         );
