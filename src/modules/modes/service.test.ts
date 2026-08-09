@@ -50,13 +50,15 @@ afterEach(() => {
 
 function fakeApp(
     modes: { id: string; config?: Record<string, unknown> }[],
-    { status = GameStatus.Running, online = 5 } = {},
+    { status = GameStatus.Running, online = 5, resizeThrows = false } = {},
 ) {
     const pixels = new Map<number, PixelMeta>();
     for (let id = 0; id < 16; id++)
         pixels.set(id, { id, author: null, tag: null, placedAt: null });
 
     const canvas = {
+        width: 8,
+        height: 2,
         getPixel: (id: number) => pixels.get(id),
         contains: (id: number) => id >= 0 && id < 16,
         getColor: () => 0x4b2d5e,
@@ -80,11 +82,18 @@ function fakeApp(
     } as unknown as MongoGame;
 
     const broadcasts = mock(() => {});
+    const resizes: [number, number, string][] = [];
 
     const app = {
         game,
         canvas,
-        games: { broadcastState: broadcasts },
+        games: {
+            broadcastState: broadcasts,
+            resizeCanvas: async (w: number, h: number, anchor: string) => {
+                resizes.push([w, h, anchor]);
+                if (resizeThrows) throw new Error("nope");
+            },
+        },
         log: { error: () => {}, warn: () => {}, info: () => {} },
     } as unknown as FastifyInstance;
 
@@ -92,6 +101,7 @@ function fakeApp(
         app,
         pixels,
         broadcasts,
+        resizes,
         service: ModeService.create(app, () => online),
         setGame: (next: Partial<MongoGame>) =>
             Object.assign(app.game as MongoGame, next),
@@ -282,6 +292,88 @@ describe("ModeService", () => {
         await sweep(service);
 
         expect(onTick).toHaveBeenCalledTimes(1);
+        service.destroy();
+    });
+
+    // -- owning the canvas size --------------------------------------------
+
+    /* A tick runs inside the sweep's exclusive() hold on the canvas, and
+     * resizing takes that same hold - doing it from the tick would have the
+     * canvas wait on itself. So the tick asks and the service carries it out
+     * afterwards. */
+    test("carries out a size a mode asked for, once the sweep has let go", async () => {
+        install("infection", {
+            traits: ["relocates"],
+            onTick: (ctx) => ctx.requestResize(12, 12, "center"),
+        });
+
+        const { service, resizes } = fakeApp([{ id: "infection" }]);
+        await sweep(service);
+
+        expect(resizes).toEqual([[12, 12, "center"]]);
+        service.destroy();
+    });
+
+    test("asking for the size it already is does nothing", async () => {
+        install("infection", {
+            traits: ["relocates"],
+            onTick: (ctx) => ctx.requestResize(8, 2, "center"),
+        });
+
+        const { service, resizes } = fakeApp([{ id: "infection" }]);
+        await sweep(service);
+
+        expect(resizes).toEqual([]);
+        service.destroy();
+    });
+
+    /* The trait is what says a mode owns the season's size, and it is
+     * exclusive - so it is also what stops two modes fighting over one
+     * number. */
+    test("a mode without the trait may not resize", async () => {
+        install("infection", {
+            onTick: (ctx) => ctx.requestResize(12, 12, "center"),
+        });
+
+        const { service, resizes } = fakeApp([{ id: "infection" }]);
+        await sweep(service);
+
+        expect(resizes).toEqual([]);
+        expect(service.relocating()).toBe(false);
+        service.destroy();
+    });
+
+    test("says when a mode owns the size", () => {
+        install("infection", { traits: ["relocates"] });
+
+        const { service } = fakeApp([{ id: "infection" }]);
+
+        expect(service.relocating()).toBe(true);
+        service.destroy();
+    });
+
+    /* Cleared before the work, so a resize that throws is not retried every
+     * sweep for the rest of the season - the mode asks again when it next
+     * wants to, with a size that reflects the canvas as it is by then. */
+    test("does not repeat a resize that failed", async () => {
+        install("infection", {
+            traits: ["relocates"],
+            onTick: (ctx) => {
+                if (!ctx.scratch.get("asked")) {
+                    ctx.scratch.set("asked", true);
+                    ctx.requestResize(12, 12, "center");
+                }
+            },
+        });
+
+        const { service, resizes } = fakeApp([{ id: "infection" }], {
+            resizeThrows: true,
+        });
+
+        await sweep(service);
+        await sweep(service);
+
+        expect(resizes).toEqual([[12, 12, "center"]]);
         service.destroy();
     });
 

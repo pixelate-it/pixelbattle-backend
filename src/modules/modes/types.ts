@@ -4,7 +4,7 @@ import type { WebSocketError } from "@core/errors";
 import type { MongoUser } from "@modules/users";
 import type { MongoGame } from "@modules/game/entity";
 import type { CanvasService } from "@modules/canvas/service";
-import type { Point } from "@modules/canvas/types";
+import type { CanvasAnchor, Point } from "@modules/canvas/types";
 import type { FastifyBaseLogger } from "fastify";
 
 /**
@@ -56,6 +56,26 @@ export interface ModeContext<C = unknown> {
      * not grow this tick.
      */
     paint(pixels: Iterable<ExtraPixel>): number;
+
+    /**
+     * Asks for the season's canvas to be a different size.
+     *
+     * A request rather than a call, and that is not squeamishness: a tick runs
+     * inside the sweep's `exclusive()` hold on the canvas, and resizing takes
+     * that same hold to flush and keyframe - doing it from here would deadlock
+     * the canvas against itself. `ModeService` carries the request out once the
+     * sweep has let go, so the size changes a moment after the tick that asked
+     * rather than during it.
+     *
+     * Only a mode whose manifest carries the `relocates` trait may ask; the
+     * trait is exclusive, so at most one mode a season owns the size. Growing
+     * keeps every pixel; shrinking **destroys** everything outside the new
+     * bounds, and there is no undo.
+     *
+     * The last request in a tick wins. Asking for the size it already is does
+     * nothing.
+     */
+    requestResize(width: number, height: number, anchor: CanvasAnchor): void;
 
     /**
      * The mode's own memory, and all of it it gets.
