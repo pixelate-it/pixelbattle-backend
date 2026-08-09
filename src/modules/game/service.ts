@@ -133,56 +133,51 @@ export class GameService {
             });
         }
 
-        /* recover() trusts the recording over the database for canvas size, so
-         * a season expanded before an unclean shutdown comes back at its real
-         * size. Reconcile the two - but only ever upwards, on both sides: a
-         * canvas is grow-only, so whichever source is larger is the one that
-         * saw the expansion, and the smaller one is missing history rather
-         * than describing a shrink. */
+        /**
+         * The recording is the authority on canvas size, and the document is
+         * its mirror.
+         *
+         * This used to reconcile "only upwards", on the grounds that a canvas
+         * could only grow, so whichever source was larger had to be the one
+         * that saw the expansion - a canvas that came back smaller was
+         * regrown, never written back. A `relocates` mode cuts the canvas down
+         * as part of how its season is played, and under that rule every
+         * restart would have inflated it back to its historical maximum.
+         *
+         * So: follow the canvas, in both directions, exactly as the origin
+         * already does. `recover()` replays the file in order and ends at the
+         * last keyframe in it, which *is* the sequence of sizes the season
+         * actually had.
+         *
+         * The cost, accepted deliberately: "the canvas shrank because it was
+         * meant to" is no longer distinguishable from "the recording lost its
+         * tail". What bounds it is that a keyframe is written on every size
+         * change, deltas are fsynced per flush, and `recover()` truncates at
+         * the last chunk that parsed - so a lost tail costs at most one
+         * `syncTime`. Logged loudly rather than repaired, because repairing it
+         * would mean guessing which of the two happened.
+         */
         const stored = `${this.current.width}x${this.current.height}`;
         const recovered = `${canvas.width}x${canvas.height}`;
 
         if (
-            canvas.width > this.current.width ||
-            canvas.height > this.current.height
+            canvas.width !== this.current.width ||
+            canvas.height !== this.current.height
         ) {
             this.app.log.warn(
                 { game: this.current._id.toString(), stored, recovered },
-                "game.canvas_size_reconciled",
+                "game.canvas_size_followed",
             );
 
             this.current = await this.save(this.current._id, {
-                width: Math.max(canvas.width, this.current.width),
-                height: Math.max(canvas.height, this.current.height),
+                width: canvas.width,
+                height: canvas.height,
             });
-        } else if (
-            canvas.width < this.current.width ||
-            canvas.height < this.current.height
-        ) {
-            /* The recording never got the expansion the database recorded -
-             * lost or truncated. Grow the canvas back instead of writing the
-             * smaller size over the real one, and keyframe it so the recording
-             * agrees from here on. Top-left keeps every (x, y) where it was. */
-            this.app.log.error(
-                { game: this.current._id.toString(), stored, recovered },
-                "game.canvas_size_regrown",
-            );
-
-            await canvas.exclusive(async () => {
-                canvas.resize(
-                    this.current.width,
-                    this.current.height,
-                    "top-left",
-                );
-                await canvas.recording?.writeResize();
-            });
-
-            await canvas.buildImage();
         }
 
-        /* The origin follows the canvas unconditionally, which is *not* the
-         * "only upwards" rule the size uses - and deliberately so. The origin
-         * describes the layout of the buffer that is actually in memory, and
+        /* The origin follows the canvas for the same reason the size above now
+         * does, and it always did: the origin describes the layout of the
+         * buffer that is actually in memory, and
          * every canonical coordinate handed to a client is converted against
          * it. Keeping a larger stored value over a canvas that came back
          * without that expansion (or that was just regrown top-left above,
