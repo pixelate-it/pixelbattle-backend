@@ -621,25 +621,31 @@ describe("GameService scheduling", () => {
         service.destroy();
     });
 
-    test("regrows a canvas recovered smaller instead of shrinking the game", async () => {
+    /**
+     * The document follows the canvas in both directions now. It used to be
+     * reconciled "only upwards" - a canvas is grow-only, so the larger of the
+     * two had to be the one that saw the expansion - but a `relocates` mode
+     * cuts the canvas down as part of how its season is played, and that rule
+     * would have inflated it back to its historical maximum on every restart.
+     *
+     * The cost is that a truncated recording now writes its smaller size back
+     * instead of being repaired. Bounded to one `syncTime`, logged, and not
+     * guessable apart from a deliberate cut - see `attach`.
+     */
+    test("follows a canvas that came back smaller instead of regrowing it", async () => {
         const { app, store } = makeApp([
             makeGame({ _id: 1n, status: GameStatus.Running }),
         ]);
 
         const service = track(await GameService.create(app));
-        // A lost or truncated recording never replayed the expansion.
         const canvas = makeCanvas(50, 50);
         await service.attach(canvas);
 
-        // The stored size is the real one; a canvas only ever grows.
-        expect(store.get(1n)!.width).toBe(100);
-        expect(store.get(1n)!.height).toBe(100);
-        expect(canvas.width).toBe(100);
-        expect(canvas.calls).toEqual([
-            "resize:100x100:top-left",
-            "writeResize",
-            "buildImage",
-        ]);
+        expect(store.get(1n)!.width).toBe(50);
+        expect(store.get(1n)!.height).toBe(50);
+        expect(canvas.width).toBe(50);
+        // Nothing is rewritten on the canvas: the recording is the authority.
+        expect(canvas.calls).toEqual([]);
     });
 });
 
@@ -759,13 +765,11 @@ describe("GameService.attach origin reconcile", () => {
         service.destroy();
     });
 
-    test("follows the canvas down, unlike the size", async () => {
-        /* The mirror image: the document claims an expansion the recording
-         * lost. The size is regrown (never written down over), but the origin
-         * has to describe the buffer that actually exists - the regrow anchors
-         * top-left, which is not where the original anchor put the art, and a
-         * stale origin would put every canonical coordinate out by the
-         * difference. */
+    test("follows the canvas down, size and origin together", async () => {
+        /* The document claims an expansion the recording does not have. Both
+         * numbers describe the buffer that actually exists, so both follow it:
+         * a stale origin would put every canonical coordinate - every shared
+         * link, every stencil - out by the difference. */
         const { app, store } = makeApp([
             makeGame({
                 _id: 1n,
@@ -782,9 +786,9 @@ describe("GameService.attach origin reconcile", () => {
 
         await service.attach(canvas);
 
-        expect(canvas.calls).toContain("resize:200x200:top-left");
-        // Size kept, origin corrected to what the canvas can actually offer.
-        expect(store.get(1n)!.width).toBe(200);
+        // The canvas is left alone; the document is corrected to match it.
+        expect(canvas.calls).toEqual([]);
+        expect(store.get(1n)!.width).toBe(100);
         expect(store.get(1n)!.originX).toBe(0);
 
         service.destroy();
