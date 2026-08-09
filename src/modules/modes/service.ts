@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { chunk } from "es-toolkit";
 import { config } from "@core/config";
 import { Envelope, type ModeState } from "@proto";
-import { broadcast } from "@utils";
+import { broadcast, LagMonitor } from "@utils";
 import { GameStatus } from "@modules/game/entity";
 import { BROADCAST_CHUNK, type CanvasAnchor } from "@modules/canvas/types";
 import type { ModeId } from "@shared";
@@ -32,6 +32,10 @@ interface Slot {
 export class ModeService {
     private interval?: Timer;
     private sweeping = false;
+
+    /* A sweep that outlasts its interval costs the next one, and every mode
+     * then ticks slower than it declared. Silent otherwise - see LagMonitor. */
+    private readonly lag = new LagMonitor(config.modes.sweepMs);
 
     private slots: Slot[] = [];
     /** Which season `slots` were built for. */
@@ -417,8 +421,10 @@ export class ModeService {
 
     private async sweep() {
         // A sweep can outlast its interval - see GameService.tick.
-        if (this.sweeping) return;
+        if (this.sweeping) return this.lag.skip();
         this.sweeping = true;
+
+        const startedAt = Date.now();
 
         try {
             if (!config.modes.enabled) return;
@@ -445,6 +451,9 @@ export class ModeService {
         } finally {
             this.painter = null;
             this.sweeping = false;
+
+            const behind = this.lag.done(startedAt, Date.now());
+            if (behind) this.app.log.warn(behind, "mode.sweep_behind");
         }
     }
 
