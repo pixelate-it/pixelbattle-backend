@@ -169,6 +169,24 @@ function makeCanvas(width = 100, height = 100) {
 
             return offset;
         },
+        contract(w: number, h: number, anchor: string) {
+            calls.push(`contract:${w}x${h}:${anchor}`);
+
+            const cut = {
+                x: anchor === "center" ? Math.floor((canvas.width - w) / 2) : 0,
+                y:
+                    anchor === "center"
+                        ? Math.floor((canvas.height - h) / 2)
+                        : 0,
+            };
+
+            canvas.width = w;
+            canvas.height = h;
+            canvas.originX -= cut.x;
+            canvas.originY -= cut.y;
+
+            return { offset: { x: -cut.x, y: -cut.y }, destroyed: 0 };
+        },
         recording: {
             filename: "1753531200000.mltn" as string | null,
             roll: async () => {
@@ -792,6 +810,65 @@ describe("GameService.attach origin reconcile", () => {
         expect(store.get(1n)!.originX).toBe(0);
 
         service.destroy();
+    });
+});
+
+describe("GameService canvas resize", () => {
+    const attach = async (seed: MongoGame[], canvas = makeCanvas(300, 120)) => {
+        const { app, store } = makeApp(seed);
+        const service = track(await GameService.create(app));
+
+        await service.attach(canvas);
+        canvas.calls.length = 0;
+
+        return { service, store, canvas };
+    };
+
+    const running = () =>
+        makeGame({
+            _id: 1n,
+            status: GameStatus.Running,
+            width: 300,
+            height: 120,
+            startsAt: new Date(NOW - MINUTE),
+            startedAt: new Date(NOW - MINUTE),
+        });
+
+    /**
+     * One axis grows while the other is cut - which is exactly what a season
+     * that was rectangular before a mode took charge of its size does on the
+     * mode's first move. Neither canvas method handles that on its own, and
+     * neither should, so it is carried out as the two operations it is.
+     */
+    test("grows one axis and cuts the other in one go", async () => {
+        const { service, store, canvas } = await attach([running()]);
+
+        await service.resizeCanvas(296, 296, "center");
+
+        expect(canvas.calls).toEqual([
+            "flush",
+            // Grown to cover both axes first...
+            "resize:300x296:center",
+            // ...then cut down to the target, and keyframed once.
+            "contract:296x296:center",
+            "writeResize",
+            "buildImage",
+        ]);
+        expect(store.get(1n)!.width).toBe(296);
+        expect(store.get(1n)!.height).toBe(296);
+    });
+
+    test("a pure grow never reaches the cut", async () => {
+        const { service, canvas } = await attach([running()]);
+
+        await service.resizeCanvas(400, 400, "center");
+
+        expect(canvas.calls).toEqual([
+            "flush",
+            "resize:400x400:center",
+            "writeResize",
+            "buildImage",
+        ]);
     });
 });
 
