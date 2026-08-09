@@ -213,8 +213,12 @@ export const inflation: GameMode<InflationConfig> = {
 
         if (now < s.shrinkAt) return;
 
-        s.shrinkAt = null;
-        step(ctx, -1);
+        /* Re-armed straight away rather than cleared, at the delay the *new*
+         * size earns. A canvas that is still short of the share is still
+         * falling, and a moment of "no countdown" between two cuts is a moment
+         * the panel tells players the opposite. Cleared only when there is
+         * nowhere left to fall. */
+        s.shrinkAt = step(ctx, -1) ? Date.now() + delay(ctx) : null;
     },
 
     publicState(ctx) {

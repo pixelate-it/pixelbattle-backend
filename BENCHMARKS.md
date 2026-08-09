@@ -292,6 +292,45 @@ at them; the stats arrays exist for the duration of one aggregation.
 absolute epoch-ms `uint64` would have been ~7 B (+23%) for the same information,
 since the top 40 bits are identical for every pixel in the file.
 
+## 6.5. What a mode that resizes the canvas costs the recording
+
+A `relocates` mode changes the canvas size as part of how its season is played,
+and **every size change writes a keyframe carrying the whole painted canvas**.
+Measured by writing one resize keyframe into a real `.mltn` and diffing the file
+size (Ryzen laptop, Bun 1.3.14):
+
+| canvas  | painted | pixels | keyframe |  per pixel |
+| ------- | ------: | -----: | -------: | ---------: |
+| 100×100 |    100% |    10K |  215 KiB | **22.0 B** |
+| 100×100 |     25% |   2.5K |   54 KiB |     22.0 B |
+| 200×200 |    100% |    40K |  882 KiB |     22.6 B |
+| 320×320 |    100% |   102K |  2.3 MiB |     23.8 B |
+
+It tracks the **painted** count, not the area - a quarter-painted canvas costs a
+quarter as much - which is the same sparseness `sparsePixels` always had and
+which §5's change made cheap to walk.
+
+22 B/px against the 12.3 B/px a mode's _delta_ pixel costs (§7), because a
+keyframe carries an absolute id per pixel where a delta packs a run of them.
+
+What that means for Inflation at its default 100×100 ceiling, breathing between
+96 and 100 as it does at equilibrium:
+
+| cut every | keyframes/day | per day (full canvas) |
+| --------- | ------------: | --------------------: |
+| 1 minute  |         1,440 |            **300 MB** |
+| 2 minutes |           720 |                150 MB |
+| 5 minutes |           288 |                 60 MB |
+
+A three-day season at two minutes is ~450 MB, against ~40 MB for the deltas of
+the same season. **The keyframes are the recording.** Two consequences worth
+stating before such a season is announced: the shrink delay is a storage knob as
+much as a gameplay one, and molten's per-resize video segment has to be dealt
+with (a single canvas scaled to a fixed frame) or a season produces thousands of
+segments.
+
+---
+
 ## 7. What a painting game mode costs the recording
 
 A mode that paints writes ordinary deltas, so its pixels cost what any pixel
