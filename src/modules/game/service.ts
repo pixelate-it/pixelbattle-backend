@@ -761,10 +761,11 @@ export class GameService {
      * running for days cannot be undone in full, and pretending otherwise
      * would mean replaying a season to answer one click.
      *
-     * Throws rather than degrading. An expansion inside the window makes the
-     * undo impossible - and a season under a `relocates` mode guarantees one -
-     * so this refuses often, and it has to say so out loud: the caller asked
-     * to undo, and doing something else instead is worse than doing nothing.
+     * Throws rather than degrading: the caller asked to undo, and doing
+     * something else instead is worse than doing nothing. A resize in the
+     * window is no longer one of the reasons - `planRollback` follows art
+     * through those by canonical coordinate - so what is left is a season with
+     * no recording to read.
      */
     private async revertMode(id: ModeId): Promise<number> {
         const canvas = this.canvas;

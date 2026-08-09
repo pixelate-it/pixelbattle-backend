@@ -28,17 +28,23 @@ export interface RestoredPixel {
 
 export interface RollbackPlan {
     restore: RestoredPixel[];
-    /**
-     * True when the canvas was expanded after the cutoff.
-     *
-     * Pixel ids are `y * width + x`, so an expansion re-addresses every pixel.
-     * The live canvas' ids are post-expansion while the state at the cutoff is
-     * in the old addressing, and nothing in the recording says which anchor was
-     * used - so the two cannot be lined up. The caller refuses rather than
-     * restoring art to scattered coordinates.
-     */
-    expandedAfterCutoff: boolean;
 }
+
+/**
+ * Packs a canonical coordinate into one number, for keying.
+ *
+ * Canonical coordinates are signed - anything painted into space a resize
+ * added on the left or top sits before the origin - and both axes are bounded
+ * by the 4096-per-side canvas limit, so a biased pair fits comfortably in a
+ * safe integer. A string key would be correct too and is what this started as;
+ * it is called once per recorded pixel, which on a season's recording is
+ * millions of allocations for a value that is thrown away immediately.
+ */
+const CANON_SPAN = 1 << 16;
+const CANON_BIAS = 1 << 15;
+
+const canonKey = (x: number, y: number) =>
+    (x + CANON_BIAS) * CANON_SPAN + (y + CANON_BIAS);
 
 const toBig = (value: Long | number | null | undefined): bigint | null => {
     if (value == null) return null;
@@ -93,16 +99,51 @@ export async function planRollback(
     events: AsyncIterable<RecordingEvent>,
     targets: ReadonlySet<number>,
     since: number,
+    /** The canvas the target ids are addressed against - the live one. */
+    current: { width: number; originX: number; originY: number },
 ): Promise<RollbackPlan> {
+    /**
+     * Targets by canonical coordinate, and back to the id to restore them at.
+     *
+     * This is what lets a rollback cross a resize. A pixel id is `y * width +
+     * x`, so it names a different place on either side of one, and a plan that
+     * tracked ids could only ever describe a canvas that had not changed size
+     * since - which is why this used to refuse outright. A canonical
+     * coordinate is fixed to the artwork instead of to the buffer, so both
+     * sides of a resize convert into the same key and the question stops being
+     * about addressing at all.
+     */
+    const wanted = new Map<number, number>();
+
+    for (const id of targets) {
+        const x = (id % current.width) - current.originX;
+        const y = Math.floor(id / current.width) - current.originY;
+
+        wanted.set(canonKey(x, y), id);
+    }
+
     const state = new Map<number, RestoredPixel>();
-    let expandedAfterCutoff = false;
     let sized = false;
 
-    const record = (pixel: PixelData, at: number | null) => {
-        if (pixel.id == null || !targets.has(pixel.id)) return;
+    /* The addressing in force at this point of the replay. Every sized
+     * keyframe replaces it, and everything between two of them - deltas and
+     * plain keyframes alike - is addressed against the earlier one. */
+    let width = 0;
+    let originX = 0;
+    let originY = 0;
 
-        state.set(pixel.id, {
-            id: pixel.id,
+    const record = (pixel: PixelData, at: number | null) => {
+        if (pixel.id == null || !width) return;
+
+        const x = (pixel.id % width) - originX;
+        const y = Math.floor(pixel.id / width) - originY;
+
+        const key = canonKey(x, y);
+        const id = wanted.get(key);
+        if (id === undefined) return;
+
+        state.set(key, {
+            id,
             color: pixel.color ?? BLANK_COLOR,
             author: toBig(pixel.author),
             tag: toBig(pixel.tag),
@@ -113,29 +154,21 @@ export async function planRollback(
 
     for await (const event of events) {
         if (event.type === "resize") {
-            if (event.at !== null && event.at > since) {
-                /* Every recording opens with a sizing keyframe, so the first
-                 * one is the addressing rather than a change to it. A window
-                 * reaching back past the start of the season lands here - the
-                 * hour a game begins, any window at all does - and reading that
-                 * as an expansion refused the whole rollback, count and all.
-                 *
-                 * Nothing in the recording predates the cutoff, so every target
-                 * falls through to blank below. That answer is the same in any
-                 * addressing, which is what makes stopping here safe even if
-                 * the canvas was expanded later on. */
-                if (!sized) break;
-
-                expandedAfterCutoff = true;
-                break;
-            }
+            /* Past the cutoff: this and everything after it belong to the
+             * future of the moment being restored. Stopping is all that is
+             * needed - what was collected before is keyed canonically and does
+             * not care that the canvas has since changed shape. */
+            if (event.at !== null && event.at > since) break;
 
             sized = true;
+            width = event.width;
+            originX = event.originX;
+            originY = event.originY;
 
             /* A sized keyframe rebuilds the canvas from scratch and carries
              * everything that survived, so every earlier state is superseded -
-             * and, crucially, re-addressed. Dropping what came before is what
-             * makes tracking a fixed id set correct across an expansion. */
+             * including pixels a shrink destroyed, which are simply absent from
+             * it and fall through to blank. */
             state.clear();
             for (const pixel of event.pixels) record(pixel, event.at);
 
@@ -167,9 +200,14 @@ export async function planRollback(
 
     const restore: RestoredPixel[] = [];
 
-    for (const id of targets) {
+    for (const [key, id] of wanted) {
+        /* A target the replay never reached was unpainted at the cutoff -
+         * either nothing had been placed there yet, or the canvas of that
+         * moment did not extend that far. Both revert to blank, and `sized`
+         * marks the case where the recording never established an addressing
+         * at all, which is the same answer for a different reason. */
         restore.push(
-            state.get(id) ?? {
+            state.get(key) ?? {
                 id,
                 color: BLANK_COLOR,
                 author: null,
@@ -179,5 +217,7 @@ export async function planRollback(
         );
     }
 
-    return { restore, expandedAfterCutoff };
+    void sized;
+
+    return { restore };
 }

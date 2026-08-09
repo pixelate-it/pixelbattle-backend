@@ -143,6 +143,18 @@ export type RecordingEvent =
           type: "resize";
           width: number;
           height: number;
+          /**
+           * Where this canvas' local (0, 0) sits relative to the season's
+           * canonical (0, 0) - `canonical = local - origin`.
+           *
+           * The whole reason a reader can follow art across a resize: a local
+           * id means something different on either side of one, and this is
+           * what converts both sides into the coordinates that do not move.
+           * Zero for a pre-v4 recording, which is the only answer available
+           * and the right one for a season that never expanded.
+           */
+          originX: number;
+          originY: number;
           pixels: PixelData[];
           at: number | null;
       }
@@ -202,7 +214,15 @@ export function toRecordingEvents(chunk: RecordingChunk): RecordingEvent[] {
 
         return [
             width != null && height != null
-                ? { type: "resize", width, height, pixels: pixels ?? [], at }
+                ? {
+                      type: "resize",
+                      width,
+                      height,
+                      originX: chunk.keyframe.originX ?? 0,
+                      originY: chunk.keyframe.originY ?? 0,
+                      pixels: pixels ?? [],
+                      at,
+                  }
                 : { type: "keyframe", pixels: pixels ?? [], at },
         ];
     }
