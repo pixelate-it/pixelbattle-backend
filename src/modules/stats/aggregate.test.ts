@@ -31,6 +31,8 @@ const px = (
 
 const sized = (width: number, height: number): RecordingEvent => ({
     type: "resize",
+    originX: 0,
+    originY: 0,
     width,
     height,
     pixels: [],
@@ -94,6 +96,8 @@ describe("aggregateSeason", () => {
                  * ids must not survive alongside the new ones. */
                 {
                     type: "resize",
+                    originX: 0,
+                    originY: 0,
                     width: 4,
                     height: 4,
                     pixels: [px(5, ALICE)] as never,
@@ -137,6 +141,8 @@ describe("aggregateSeason", () => {
             stream([
                 {
                     type: "resize",
+                    originX: 0,
+                    originY: 0,
                     width: 2,
                     height: 2,
                     pixels: [px(0, ALICE)] as never,

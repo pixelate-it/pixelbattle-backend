@@ -6,7 +6,6 @@ import {
     EntityNotFoundError,
     InvalidDateError,
     NotAllowedError,
-    RollbackAcrossExpansionError,
     RollbackBanDurationError,
     RollbackTooLargeError,
     RollbackUnavailableError,

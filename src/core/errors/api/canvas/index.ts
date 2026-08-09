@@ -10,17 +10,6 @@ export class RollbackUnavailableError extends ApiError {
     public message = "This season has no recording to roll back from";
 }
 
-export class RollbackAcrossExpansionError extends ApiError {
-    public statusCode = 409;
-    public message =
-        "The canvas was expanded inside this window, which re-addressed every pixel";
-
-    constructor(expandedAt: number) {
-        super();
-        this.data = { expandedAt };
-    }
-}
-
 export class RollbackTooLargeError extends ApiError {
     public statusCode = 400;
     public message = "Rollback would touch more pixels than allowed at once";

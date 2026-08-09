@@ -3,10 +3,7 @@ import { chunk } from "es-toolkit";
 import { config } from "@core/config";
 import { Envelope } from "@proto";
 import { broadcast } from "@utils";
-import {
-    RollbackAcrossExpansionError,
-    RollbackTooLargeError,
-} from "@core/errors/api";
+import { RollbackTooLargeError } from "@core/errors/api";
 import { planRollback } from "./rollback";
 import { readRecordingEvents, recordingPath } from "./reader";
 import { BROADCAST_CHUNK } from "./types";
@@ -43,22 +40,22 @@ export async function revertPixels(
         );
     }
 
+    const canvas = app.canvas;
+
     const plan = targets.size
         ? await planRollback(
               readRecordingEvents(recordingPath(filename)),
               targets,
               since,
+              {
+                  width: canvas.width,
+                  originX: canvas.originX,
+                  originY: canvas.originY,
+              },
           )
-        : { restore: [], expandedAfterCutoff: false };
-
-    /* Ids are `y * width + x`, so a resize re-addresses every pixel: the live
-     * canvas is in the new addressing and the state at the cutoff is in the
-     * old one, and nothing on disk says which anchor was used. */
-    if (plan.expandedAfterCutoff) throw new RollbackAcrossExpansionError(since);
+        : { restore: [] };
 
     if (!apply) return { pixels: plan.restore.length, applied: false };
-
-    const canvas = app.canvas;
 
     /* Under the canvas lock so a concurrent sync() cannot encode half the
      * revert against one delta and half against the next. */

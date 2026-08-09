@@ -34,8 +34,35 @@ async function* stream(events: RecordingEvent[]) {
     for (const event of events) yield event;
 }
 
-const plan = (events: RecordingEvent[], targets: Iterable<number>) =>
-    planRollback(stream(events), new Set(targets), CUTOFF);
+/**
+ * The sizing keyframe every recording opens with.
+ *
+ * Prepended unless a case supplies its own, because a file without one is
+ * refused structurally by every reader - it is the only chunk that says how
+ * wide the canvas is, and without a width an id cannot be turned into a
+ * position at all.
+ */
+const OPENING: RecordingEvent = {
+    type: "resize",
+    originX: 0,
+    originY: 0,
+    at: CUTOFF - 3_600_000,
+    width: 10,
+    height: 10,
+    pixels: [],
+};
+
+const plan = (
+    events: RecordingEvent[],
+    targets: Iterable<number>,
+    current = { width: 10, originX: 0, originY: 0 },
+) =>
+    planRollback(
+        stream(events[0]?.type === "resize" ? events : [OPENING, ...events]),
+        new Set(targets),
+        CUTOFF,
+        current,
+    );
 
 describe("rollbackTargets", () => {
     test("takes only the offender's pixels from inside the window", () => {
@@ -158,34 +185,53 @@ describe("planRollback", () => {
         });
     });
 
-    test("refuses when the canvas was expanded after the cutoff", async () => {
-        /* Ids are y * width + x, so an expansion re-addresses everything. The
-         * live canvas' ids and the pre-expansion state cannot be lined up, and
-         * the recording does not say which anchor was used.
-         *
-         * The opening sizing keyframe is what makes the second one an
-         * expansion - a recording always has the first. */
-        const { expandedAfterCutoff } = await plan(
+    /**
+     * A resize after the cutoff used to refuse the whole rollback: ids are
+     * `y * width + x`, so the live canvas and the pre-resize state were in
+     * different addressings and could not be lined up.
+     *
+     * They can, through the coordinates that do not move. The canonical
+     * position of a piece of art is fixed for the season - that is what the
+     * origin on every sizing keyframe is for - so both sides of a resize
+     * convert into the same key and the question stops being about addressing.
+     */
+    test("restores across a resize that happened after the cutoff", async () => {
+        const { restore } = await plan(
             [
                 {
                     type: "resize",
+                    originX: 0,
+                    originY: 0,
                     at: CUTOFF - 60_000,
                     width: 10,
                     height: 10,
-                    pixels: [],
+                    // Canonical (3, 1) - local id 13 on a 10-wide canvas.
+                    pixels: [px(13, 0x445566, HUMAN)],
                 },
                 {
                     type: "resize",
+                    originX: 5,
+                    originY: 5,
                     at: CUTOFF + 60_000,
                     width: 20,
                     height: 20,
                     pixels: [],
                 },
             ],
-            [0],
+            // The same art, now local (8, 6) on a 20-wide canvas: id 128.
+            [128],
+            { width: 20, originX: 5, originY: 5 },
         );
 
-        expect(expandedAfterCutoff).toBe(true);
+        expect(restore).toEqual([
+            {
+                id: 128,
+                color: 0x445566,
+                author: HUMAN,
+                tag: null,
+                placedAt: -(CUTOFF - 60_000),
+            },
+        ]);
     });
 
     test("takes a window reaching past the start of the recording", async () => {
@@ -193,10 +239,12 @@ describe("planRollback", () => {
          * back the window reaches. Reading it as one refused every rollback in
          * a game's first hours - which is exactly when one is wanted, and it
          * took the preview count down with it. */
-        const { restore, expandedAfterCutoff } = await plan(
+        const { restore } = await plan(
             [
                 {
                     type: "resize",
+                    originX: 0,
+                    originY: 0,
                     at: CUTOFF + 60_000,
                     width: 10,
                     height: 10,
@@ -212,7 +260,6 @@ describe("planRollback", () => {
             [4],
         );
 
-        expect(expandedAfterCutoff).toBe(false);
         expect(restore).toEqual([
             {
                 id: 4,
@@ -228,10 +275,12 @@ describe("planRollback", () => {
         /* A resize keyframe carries the whole canvas at the new addressing, so
          * everything before it is superseded - which is exactly what makes
          * tracking a fixed set of ids correct across one. */
-        const { restore, expandedAfterCutoff } = await plan(
+        const { restore } = await plan(
             [
                 {
                     type: "resize",
+                    originX: 0,
+                    originY: 0,
                     at: CUTOFF - 120_000,
                     width: 4,
                     height: 4,
@@ -244,6 +293,8 @@ describe("planRollback", () => {
                 },
                 {
                     type: "resize",
+                    originX: 0,
+                    originY: 0,
                     at: CUTOFF - 60_000,
                     width: 8,
                     height: 8,
@@ -252,9 +303,9 @@ describe("planRollback", () => {
                 },
             ],
             [3, 9],
+            // The live canvas is the one the last keyframe left behind.
+            { width: 8, originX: 0, originY: 0 },
         );
-
-        expect(expandedAfterCutoff).toBe(false);
 
         /* Id 3 held art before the expansion, but the keyframe reset the world
          * and did not carry anything at 3 - so it reverts to blank rather than
