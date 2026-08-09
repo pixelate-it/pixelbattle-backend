@@ -19,6 +19,29 @@ const PNG_COMPRESSION = 6;
 
 export class CanvasService {
     private changes: Set<number> = new Set();
+
+    /**
+     * Who painted what, for the pixels somebody actually painted.
+     *
+     * **Sparse: a missing entry is a blank pixel, not an id off the canvas.**
+     * Use `contains` for the bounds question - the two used to be the same
+     * test, because this Map held an entry per addressable id whether or not
+     * anyone had ever touched it, and that seeding was the single most
+     * expensive thing the canvas did: 470 ms of the 626 ms `resize`, and the
+     * bulk of the ~190 B/px in BENCHMARKS.md §2, spent describing pixels that
+     * are white and unattributed and always were.
+     *
+     * `colors` stays dense, and has to: it is the raw buffer sharp renders and
+     * a row of it moves as one memcpy, which is 3 ms of a resize rather than
+     * 470. Only authorship is sparse.
+     *
+     * The invariant that makes the sparseness safe is that **colour and
+     * authorship are written together** - `setPixel` and `restore` are the
+     * only ways a colour changes - so "no entry" really does mean white,
+     * unattributed and never placed. Every reader that walks the canvas
+     * (`sparsePixels`, `checksum`, a rollback's targets, the tag census)
+     * skipped exactly those pixels already; they now simply never see them.
+     */
     public pixels: Map<number, PixelMeta>;
     public colors: Uint8ClampedArray;
     public syncInterval?: Timer;
@@ -137,16 +160,9 @@ export class CanvasService {
         this.width = width;
         this.height = height;
         this.colors = new Uint8ClampedArray(size * this.bitPP).fill(255);
+        /* Empty, not seeded. See the note on `pixels`: a blank pixel is one
+         * with no entry, and a fresh canvas is entirely blank. */
         this.pixels = new Map();
-
-        for (let id = 0; id < size; id++) {
-            this.pixels.set(id, {
-                id,
-                author: null,
-                tag: null,
-                placedAt: null,
-            });
-        }
 
         // Replaces the buffer wholesale, so setColor never sees it.
         this.dirty = true;
@@ -271,11 +287,11 @@ export class CanvasService {
         const oldChanges = this.changes;
 
         const colors = new Uint8ClampedArray(width * height * bitPP).fill(255);
+        /* Only what was painted is carried over - the loop below skipped blank
+         * metas even when they were all pre-created, so seeding the new map
+         * was building 1.5M objects to overwrite a few thousand of them and
+         * throw the rest away. */
         const pixels = new Map<number, PixelMeta>();
-
-        for (let id = 0; id < width * height; id++) {
-            pixels.set(id, { id, author: null, tag: null, placedAt: null });
-        }
 
         const remap = (id: number) => {
             const x = id % oldWidth;
@@ -305,16 +321,18 @@ export class CanvasService {
                     continue;
 
                 const id = dstRow + x;
-                /* Carrying placedAt across is what makes an in-process
+
+                /* The old map is dropped whole at the end of this method, so
+                 * its entries are ours to re-address rather than copy: on a
+                 * fully painted canvas at the cap that is a million objects
+                 * not allocated, which is most of what a resize still costs.
+                 *
+                 * Carrying placedAt across is what makes an in-process
                  * expansion lossless - the resize keyframe it writes cannot
                  * express these times, so only a later replay of that file
                  * loses them. */
-                pixels.set(id, {
-                    id,
-                    author: meta.author,
-                    tag: meta.tag,
-                    placedAt: meta.placedAt,
-                });
+                meta.id = id;
+                pixels.set(id, meta);
             }
         }
 
@@ -501,8 +519,40 @@ export class CanvasService {
         }
     }
 
+    /**
+     * What is stored for this pixel, or nothing if it is blank.
+     *
+     * Absent is **not** out of bounds - see `pixels`. Anything asking "is
+     * there such a pixel" wants `contains`; anything asking "who painted it"
+     * wants this and should read absent as nobody.
+     */
     public getPixel(point: number) {
         return this.pixels.get(point);
+    }
+
+    /** Whether an id addresses a pixel on the canvas at its current size. */
+    public contains(id: number) {
+        return Number.isInteger(id) && id >= 0 && id < this.width * this.height;
+    }
+
+    /**
+     * Writes a pixel that is being restored rather than placed.
+     *
+     * Same write as `setPixel` minus the change-tracking: a replay is putting
+     * back what a recording already holds, and marking those ids dirty would
+     * have the next flush write the whole file's history out again as a fresh
+     * delta.
+     *
+     * Callers bounds-check first. This exists because the replay used to reach
+     * straight into the stored `PixelMeta` and mutate it - which worked only
+     * so long as every id had one, and would silently restore nothing at all
+     * the moment they did not.
+     */
+    public restore(pixel: Pixel, at: number | null) {
+        const { color, ...data } = pixel;
+
+        this.setColor(data.id, color);
+        this.pixels.set(pixel.id, { ...data, placedAt: at });
     }
 
     public setColor(point: number, color: number) {

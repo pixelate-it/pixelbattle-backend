@@ -258,7 +258,11 @@ function seedSite(ctx: Ctx): number {
                 if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
 
                 const id = ny * width + nx;
-                if (ctx.canvas.getPixel(id)?.author !== null) art++;
+                /* `!= null` catches the absent entry too: a blank pixel is
+                 * not art, and reading `undefined !== null` as art made every
+                 * empty stretch of canvas look exactly as busy as a finished
+                 * drawing - which is the whole judgement this is making. */
+                if (ctx.canvas.getPixel(id)?.author != null) art++;
             }
         }
 

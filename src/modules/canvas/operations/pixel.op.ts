@@ -169,8 +169,10 @@ export const pixel: WebSocketOperation = {
                 request.server.canvas.width * request.server.canvas.height - 1,
             );
 
-        const px = request.server.canvas.getPixel(id);
-        if (!px) throw new EntityNotFoundError("pixel");
+        /* No second existence check here. The bounds test above is the whole
+         * question - `pixels` holds an entry only for a pixel somebody has
+         * painted, so asking it whether this one "exists" refused every
+         * placement onto blank canvas, which is most of them. */
 
         /* Everything the season's modes have to say about this placement, in
          * one fold: a refusal throws from here, and what comes back is the

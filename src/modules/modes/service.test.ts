@@ -58,6 +58,7 @@ function fakeApp(
 
     const canvas = {
         getPixel: (id: number) => pixels.get(id),
+        contains: (id: number) => id >= 0 && id < 16,
         getColor: () => 0x4b2d5e,
         setPixel: (pixel: { id: number; author: bigint | null }) =>
             pixels.set(pixel.id, {

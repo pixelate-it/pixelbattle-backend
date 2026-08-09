@@ -21,6 +21,9 @@ function fakeCanvas(owners: (bigint | null)[]) {
         writes,
         canvas: {
             getPixel: (id: number) => pixels.get(id),
+            /* Bounds, which used to be answered by whether the map held an
+             * entry - it no longer does, since a blank pixel has none. */
+            contains: (id: number) => id >= 0 && id < 16,
             setPixel: (pixel: {
                 id: number;
                 color: number;
