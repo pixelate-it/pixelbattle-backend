@@ -867,6 +867,38 @@ describe("GameService mode revert", () => {
         expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
     });
 
+    /**
+     * Pressing "revert" and quietly getting "release" is not a smaller version
+     * of what was asked - it is a different, irreversible thing, and it also
+     * forecloses ever reverting, because `release` is what makes the mode's
+     * pixels impossible to find again.
+     */
+    test("changes nothing at all when the undo cannot be done", async () => {
+        const { app, store } = makeApp([running()]);
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        let stopped = false;
+        (app as unknown as { modes: unknown }).modes = {
+            stop: async () => {
+                stopped = true;
+                return 0;
+            },
+            notify: () => {},
+        };
+        (service as unknown as { revertMode(): Promise<number> }).revertMode =
+            async () => {
+                throw new Error("expanded inside the window");
+            };
+
+        await expect(
+            service.disableMode("infection" as never, "revert"),
+        ).rejects.toThrow(/expanded/);
+
+        expect(stopped).toBe(false);
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeNull();
+    });
+
     /* Freezing is a pause, not an undo - it must never reach the recording. */
     test("freeze does not revert", async () => {
         const { app } = makeApp([running()]);
