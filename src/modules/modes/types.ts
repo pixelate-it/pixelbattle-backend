@@ -18,6 +18,11 @@ export type ReadonlyCanvas = Pick<
     CanvasService,
     | "width"
     | "height"
+    /* Sparse - an entry only for a pixel somebody painted - which is what makes
+     * walking it affordable for a mode that needs to survey the whole canvas
+     * rather than ask about one pixel. Read-only by convention: writing to a
+     * meta here bypasses the painter and the recording alike. */
+    | "pixels"
     | "getPixel"
     | "getColor"
     | "startPoint"

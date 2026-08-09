@@ -9,6 +9,7 @@ import {
 import type { GameModeConfig } from "@modules/game/entity";
 import { decay } from "./modes/decay";
 import { infection } from "./modes/infection";
+import { inflation } from "./modes/inflation";
 import { palette } from "./modes/palette";
 import type { GameMode } from "./types";
 
@@ -30,6 +31,7 @@ export const MODES = {
     palette,
     infection,
     decay,
+    inflation,
 } satisfies Record<ModeId, GameMode<never>>;
 
 export const MODE_ORDER = Object.keys(MODES) as ModeId[];
@@ -48,6 +50,46 @@ function schemaFor(id: ModeId): ValidateFunction {
     }
     return validate;
 }
+
+/**
+ * Rules a JSON Schema cannot express - relations *between* a mode's settings.
+ *
+ * Returns the complaint, or nothing if the config is fine. Kept beside the
+ * schema rather than inside the mode, because this runs when a season is
+ * created and a mode's own code does not exist yet at that point.
+ */
+const crossChecks: Partial<
+    Record<ModeId, (config: Record<string, unknown>) => string | null>
+> = {
+    inflation(config) {
+        const start = config.startSide as number;
+        const max = config.maxSide as number;
+        const step = (config.step as number) * 2;
+
+        if (max < start)
+            return `maxSide (${max}) is smaller than startSide (${start})`;
+
+        /* The ladder has to land on the ceiling exactly. Otherwise the last
+         * step clamps, the frame drawn for players stops being the size the
+         * canvas can actually reach, and the mode's whole promise - "this is
+         * how far it goes" - is off by a few pixels. */
+        if ((max - start) % step !== 0)
+            return (
+                `maxSide (${max}) is not startSide (${start}) plus a whole ` +
+                `number of steps of ${step}`
+            );
+
+        const shrinkBelow = config.shrinkBelow as number;
+        const growAt = config.growAt as number;
+
+        /* Above it, the canvas would grow and immediately start counting down
+         * to a cut at the same time. */
+        if (shrinkBelow > growAt)
+            return `shrinkBelow (${shrinkBelow}) is above growAt (${growAt})`;
+
+        return null;
+    },
+};
 
 /**
  * Checks a requested set of modes and returns it normalised: deduplicated
@@ -89,6 +131,9 @@ export function resolveModeConfigs(
                 id,
                 ajv.errorsText(validate.errors),
             );
+
+        const beyondSchema = crossChecks[id]?.(config);
+        if (beyondSchema) throw new InvalidModeConfigError(id, beyondSchema);
 
         return {
             id,
