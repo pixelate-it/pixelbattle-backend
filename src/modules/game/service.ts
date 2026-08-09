@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { maxBy } from "es-toolkit";
 import { config } from "@core/config";
-import { broadcast, snowflake } from "@utils";
+import { broadcast, LagMonitor, snowflake } from "@utils";
 import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
 import type { CanvasAnchor, CanvasService } from "@modules/canvas";
 import { resetHistorySessions } from "@modules/canvas/routes/get-history.route";
@@ -73,6 +73,10 @@ export class GameService {
      * outlast config.game.tickMs - and two ticks racing on the same due game
      * would start it twice. */
     private ticking = false;
+
+    /* A tick that outlasts its interval costs the next one, and with it the
+     * resolution of every start, end and trial expiry - see LagMonitor. */
+    private readonly lag = new LagMonitor(config.game.tickMs);
 
     /* Failed Discord creates per game, so a permanently-rejected one stops
      * being retried. Cleared on success; bounded by the schedule's size. */
@@ -215,8 +219,10 @@ export class GameService {
     // -- scheduling ------------------------------------------------------
 
     private async tick() {
-        if (this.ticking) return;
+        if (this.ticking) return this.lag.skip();
         this.ticking = true;
+
+        const startedAt = Date.now();
 
         try {
             const now = new Date();
@@ -238,6 +244,9 @@ export class GameService {
             this.app.log.error({ err }, "game.tick_failed");
         } finally {
             this.ticking = false;
+
+            const behind = this.lag.done(startedAt, Date.now());
+            if (behind) this.app.log.warn(behind, "game.tick_behind");
         }
     }
 
