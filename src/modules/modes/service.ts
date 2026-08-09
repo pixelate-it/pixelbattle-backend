@@ -4,7 +4,7 @@ import { config } from "@core/config";
 import { Envelope, type ModeState } from "@proto";
 import { broadcast } from "@utils";
 import { GameStatus } from "@modules/game/entity";
-import { BROADCAST_CHUNK } from "@modules/canvas/types";
+import { BROADCAST_CHUNK, type CanvasAnchor } from "@modules/canvas/types";
 import type { ModeId } from "@shared";
 import { systemAuthorFor } from "./authors";
 import { releasePixels } from "./release";
@@ -41,6 +41,16 @@ export class ModeService {
 
     /** Live painter, only while a sweep is in progress. */
     private painter: Painter | null = null;
+
+    /**
+     * A size a `relocates` mode asked for, waiting for the sweep to let go of
+     * the canvas. See `ModeContext.requestResize`.
+     */
+    private pendingResize: {
+        width: number;
+        height: number;
+        anchor: CanvasAnchor;
+    } | null = null;
 
     /** What `states()` last answered when it was broadcast, and when. */
     private published: string | null = null;
@@ -83,6 +93,23 @@ export class ModeService {
         if (this.stale || this.boundTo !== game._id) this.rebind();
 
         return this.slots.map((slot) => slot.bound);
+    }
+
+    /**
+     * Whether a mode owns the season's canvas size right now.
+     *
+     * `GameService.expand` asks before letting an admin resize by hand: two
+     * authors for one number means the mode's next tick quietly undoes the
+     * button, which reads as the button being broken.
+     */
+    public relocating(): boolean {
+        if (!config.modes.enabled) return false;
+
+        this.active();
+
+        return this.slots.some((slot) =>
+            slot.bound.def.traits.includes("relocates"),
+        );
     }
 
     /**
@@ -135,6 +162,11 @@ export class ModeService {
              * through `paint`, which is only handed out with a real author. */
             const author = systemAuthorFor(id) ?? 0n;
 
+            /* Off the implementation rather than the manifest: `registry.ts`
+             * keeps the two in step with `satisfies`, and the definition is
+             * the thing actually being bound here. */
+            const relocates = def.traits.includes("relocates");
+
             const overrides = new Set(
                 (def.overrides ?? [])
                     .map((other) => systemAuthorFor(other))
@@ -172,6 +204,18 @@ export class ModeService {
                         );
 
                     return service.painter.paint(pixels);
+                },
+                requestResize: (width, height, anchor) => {
+                    /* Checked here rather than trusted from the manifest at
+                     * call time: the trait is what says a mode is allowed to
+                     * own the season's size, and it is exclusive, so this is
+                     * also what stops two modes fighting over one number. */
+                    if (!relocates)
+                        throw new Error(
+                            `mode "${id}" may not resize the canvas without the "relocates" trait`,
+                        );
+
+                    service.pendingResize = { width, height, anchor };
                 },
             };
 
@@ -386,6 +430,12 @@ export class ModeService {
 
             await this.paintDue(now);
 
+            /* Outside `paintDue`, and that is the whole point: resizing takes
+             * the same `exclusive()` hold the sweep just released, so asking
+             * for it from inside a tick would have the canvas wait on itself
+             * forever. See `ModeContext.requestResize`. */
+            await this.applyResize();
+
             /* After the painting, so what is published is what the sweep just
              * did rather than what it was about to do - and outside it, since
              * a mode that never paints still has state to announce. */
@@ -395,6 +445,38 @@ export class ModeService {
         } finally {
             this.painter = null;
             this.sweeping = false;
+        }
+    }
+
+    /**
+     * Carries out a size a mode asked for during the sweep.
+     *
+     * Cleared before the work rather than after, so a resize that throws is
+     * not retried on every sweep for the rest of the season - the mode will
+     * ask again on its next tick if it still wants to, and that is the version
+     * that reflects what the canvas looks like now.
+     */
+    private async applyResize() {
+        const wanted = this.pendingResize;
+        this.pendingResize = null;
+
+        if (!wanted) return;
+
+        const canvas = this.app.canvas;
+        if (wanted.width === canvas.width && wanted.height === canvas.height)
+            return;
+
+        try {
+            await this.app.games.resizeCanvas(
+                wanted.width,
+                wanted.height,
+                wanted.anchor,
+            );
+        } catch (err) {
+            this.app.log.error(
+                { err, canvas: `${wanted.width}x${wanted.height}` },
+                "mode.resize_failed",
+            );
         }
     }
 

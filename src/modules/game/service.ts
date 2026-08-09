@@ -8,6 +8,7 @@ import { resetHistorySessions } from "@modules/canvas/routes/get-history.route";
 import { GameStatus, type GameModeConfig, type MongoGame } from "./entity";
 import type { ModeId } from "@shared";
 import { EventStatus, GameEvents } from "./discord";
+import { InvalidGameStateError } from "@core/errors/api";
 
 /** Fields an admin may supply when scheduling a game. */
 export interface GameDraft {
@@ -472,7 +473,38 @@ export class GameService {
      * while they still mean the old width, remap, then record the resize
      * keyframe that molten reads as "new segment, this is the whole canvas".
      */
+    /**
+     * Grows the canvas for an admin. Refused while a mode owns the size.
+     *
+     * A `relocates` mode drives the season's size from its own rules, so an
+     * expansion by hand would be a second author for one number - and the
+     * mode's next tick would simply move it back, which reads as the button
+     * not working.
+     */
     public async expand(width: number, height: number, anchor: CanvasAnchor) {
+        if (this.app.modes?.relocating())
+            throw new InvalidGameStateError(
+                "A game mode is in charge of the canvas size this season",
+            );
+
+        return this.resizeCanvas(width, height, anchor);
+    }
+
+    /**
+     * Changes the canvas size and carries everything that depends on it -
+     * recording keyframe, heat map, modes holding pixel ids, the mirror on the
+     * document, the broadcast.
+     *
+     * Both directions: growing keeps every pixel, cutting destroys whatever
+     * falls outside. Which one happens is decided by the numbers, and the two
+     * canvas methods refuse the direction they are not for, so a mistake here
+     * is an exception rather than lost artwork.
+     */
+    public async resizeCanvas(
+        width: number,
+        height: number,
+        anchor: CanvasAnchor,
+    ) {
         const canvas = this.requireCanvas();
 
         /* Captured before the awaits: a tick starting the next season in the
@@ -485,13 +517,24 @@ export class GameService {
          * stop being able to say. */
         const previous = { width: canvas.width, height: canvas.height };
 
-        const offset = await canvas.exclusive(async () => {
+        /* Grows or cuts, and the caller has already decided which - `resize`
+         * refuses to shrink and `contract` refuses to grow, so passing the
+         * wrong one is an error rather than a silent loss of artwork. */
+        const shrinking = width < canvas.width || height < canvas.height;
+
+        const { offset, destroyed } = await canvas.exclusive(async () => {
             await canvas.flush();
 
-            const offset = canvas.resize(width, height, anchor);
+            const result = shrinking
+                ? canvas.contract(width, height, anchor)
+                : {
+                      offset: canvas.resize(width, height, anchor),
+                      destroyed: 0,
+                  };
+
             await canvas.recording!.writeResize();
 
-            return offset;
+            return result;
         });
 
         await canvas.buildImage();
@@ -521,11 +564,14 @@ export class GameService {
         this.app.log.info(
             {
                 game: updated._id.toString(),
-                canvas: `${width}x${height}`,
+                canvas: `${previous.width}x${previous.height} -> ${width}x${height}`,
                 anchor,
                 offset,
+                /* Only a cut can lose anything, and when it does the number is
+                 * the whole story of what just happened to somebody's art. */
+                destroyed,
             },
-            "game.expanded",
+            shrinking ? "game.canvas_cut" : "game.expanded",
         );
 
         this.broadcastState();
