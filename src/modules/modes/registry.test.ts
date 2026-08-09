@@ -38,6 +38,7 @@ describe("resolveModeConfigs", () => {
                 config: { colors },
                 disabledAt: null,
                 enabledAt: null,
+                trialUntil: null,
             },
         ]);
     });

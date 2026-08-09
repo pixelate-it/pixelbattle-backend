@@ -790,3 +790,118 @@ describe("GameService.attach origin reconcile", () => {
         service.destroy();
     });
 });
+
+describe("GameService mode trials", () => {
+    const attach = async (seed: MongoGame[]) => {
+        const { app, store } = makeApp(seed);
+        const service = track(await GameService.create(app));
+
+        await service.attach(makeCanvas());
+
+        return { service, store };
+    };
+
+    const withTrial = (trialUntil: Date | null) =>
+        makeGame({
+            _id: 1n,
+            status: GameStatus.Running,
+            startsAt: new Date(NOW - MINUTE),
+            startedAt: new Date(NOW - MINUTE),
+            modes: [
+                {
+                    id: "infection" as never,
+                    config: {},
+                    disabledAt: null,
+                    enabledAt: new Date(NOW - MINUTE),
+                    trialUntil,
+                },
+            ],
+        });
+
+    /* The whole point of a trial: a combination gets tried on real players
+     * without scheduling a season to do it, and it cannot be forgotten about,
+     * which is the failure mode of switching one on by hand. */
+    test("switches a mode off once its window runs out", async () => {
+        const { service, store } = await attach([
+            withTrial(new Date(NOW + 30 * MINUTE)),
+        ]);
+
+        await tick(service);
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeNull();
+
+        setSystemTime(new Date(NOW + 31 * MINUTE));
+        await tick(service);
+
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
+        // The entry stays: a season has to remember what it was played under.
+        expect(store.get(1n)!.modes).toHaveLength(1);
+    });
+
+    test("switching a mode on for a window stamps its deadline", async () => {
+        const { service, store } = await attach([withTrial(null)]);
+
+        await service.enableMode(
+            "infection" as never,
+            undefined,
+            (requested) =>
+                requested.map((mode) => ({
+                    id: mode.id as never,
+                    config: mode.config ?? {},
+                    disabledAt: null,
+                    enabledAt: null,
+                    trialUntil: null,
+                })),
+            30 * MINUTE,
+        );
+
+        expect(store.get(1n)!.modes[0]!.trialUntil).toEqual(
+            new Date(NOW + 30 * MINUTE),
+        );
+    });
+
+    /* Switching a mode on plainly is the way to say "and leave it on", so it
+     * has to clear a window the mode was already under rather than leave one
+     * standing that nobody can see. */
+    test("switching it on without a window clears the old one", async () => {
+        const { service, store } = await attach([
+            withTrial(new Date(NOW + 30 * MINUTE)),
+        ]);
+
+        await service.enableMode("infection" as never, undefined, (requested) =>
+            requested.map((mode) => ({
+                id: mode.id as never,
+                config: mode.config ?? {},
+                disabledAt: null,
+                enabledAt: null,
+                trialUntil: null,
+            })),
+        );
+
+        expect(store.get(1n)!.modes[0]!.trialUntil).toBeNull();
+    });
+
+    test("leaves a mode without a window alone", async () => {
+        const { service, store } = await attach([withTrial(null)]);
+
+        setSystemTime(new Date(NOW + 24 * 60 * MINUTE));
+        await tick(service);
+
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeNull();
+    });
+
+    /* An expiry that fired twice would stop a mode somebody had deliberately
+     * switched back on in between. */
+    test("expires a window once", async () => {
+        const { service, store } = await attach([
+            withTrial(new Date(NOW + MINUTE)),
+        ]);
+
+        setSystemTime(new Date(NOW + 2 * MINUTE));
+        await tick(service);
+
+        const stoppedAt = store.get(1n)!.modes[0]!.disabledAt;
+
+        await tick(service);
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBe(stoppedAt!);
+    });
+});
