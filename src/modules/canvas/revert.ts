@@ -15,45 +15,45 @@ export interface RevertOutcome {
 }
 
 /**
- * Puts a set of pixels back to what they were at `since`, and tells everyone.
+ * Rebuilds the canvas without one author's recent work, and tells everyone.
  *
  * The shared half of every revert there is: a moderator undoing one player, and
  * a mode being switched off with its damage undone. Both want the same three
- * steps - work out the prior state from the recording, write it under the
- * canvas lock, announce it - and the parts that differ (who to target, whether
- * to ban, what to log) stay with the caller.
+ * steps - replay the recording without them, write the difference under the
+ * canvas lock, announce it - and the parts that differ (whether to ban, what to
+ * log) stay with the caller.
  *
  * Throws rather than returning a failure: an expansion inside the window makes
  * the whole operation meaningless, not partially possible.
  */
 export async function revertPixels(
     app: FastifyInstance,
-    targets: Set<number>,
+    offender: bigint,
     since: number,
     filename: string,
     apply: boolean,
 ): Promise<RevertOutcome> {
-    if (targets.size > config.moderation.rollback.maxPixels) {
+    const canvas = app.canvas;
+
+    /* The replay reads the file, so everything placed since the last flush has
+     * to be in it - otherwise the last few seconds of ordinary play read as
+     * differences to undo. Taken under the lock the writes will use, so
+     * nothing can slip in between. */
+    await canvas.exclusive(() => canvas.flush());
+
+    const plan = await planRollback(
+        readRecordingEvents(recordingPath(filename)),
+        offender,
+        since,
+        canvas,
+    );
+
+    if (plan.restore.length > config.moderation.rollback.maxPixels) {
         throw new RollbackTooLargeError(
-            targets.size,
+            plan.restore.length,
             config.moderation.rollback.maxPixels,
         );
     }
-
-    const canvas = app.canvas;
-
-    const plan = targets.size
-        ? await planRollback(
-              readRecordingEvents(recordingPath(filename)),
-              targets,
-              since,
-              {
-                  width: canvas.width,
-                  originX: canvas.originX,
-                  originY: canvas.originY,
-              },
-          )
-        : { restore: [] };
 
     if (!apply) return { pixels: plan.restore.length, applied: false };
 
