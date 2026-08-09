@@ -261,10 +261,14 @@ export class CanvasService {
     /**
      * Grows the canvas, keeping existing artwork intact at `anchor`.
      *
-     * Grow-only: shrinking would discard recorded pixels, and the molten
-     * format has no way to express that loss. Fully synchronous so it is
-     * atomic against `setPixel` on Bun's single JS thread - callers must still
-     * wrap it in `exclusive()` together with the surrounding flush/record.
+     * Grow-only, and deliberately still so: shrinking destroys recorded pixels,
+     * and nothing should be able to do that by passing a smaller number to the
+     * routine everything already calls. `contract()` is the way to lose
+     * artwork, and it is named for it.
+     *
+     * Fully synchronous so it is atomic against `setPixel` on Bun's single JS
+     * thread - callers must still wrap it in `exclusive()` together with the
+     * surrounding flush/record.
      *
      * Returns where the old top-left corner ended up.
      */
@@ -358,6 +362,136 @@ export class CanvasService {
         this.dirty = true;
 
         return offset;
+    }
+
+    /**
+     * Shrinks the canvas, keeping the part of it `anchor` points at and
+     * **destroying everything outside**.
+     *
+     * The mirror of `resize`, and separate from it on purpose: losing artwork
+     * has to be something a caller asked for by name. Synchronous for the same
+     * reason, and with the same requirement that the caller holds
+     * `exclusive()` around the flush and the keyframe.
+     *
+     * Returns where the old top-left corner ended up - **negative**, since the
+     * surviving area starts inside the old one - so a caller can treat the two
+     * directions alike, and how many painted pixels were destroyed, which only
+     * this direction has to answer for.
+     */
+    public contract(
+        width: number,
+        height: number,
+        anchor: CanvasAnchor,
+    ): { offset: Point; destroyed: number } {
+        if (width > this.width || height > this.height) {
+            throw new RangeError(
+                `contract only shrinks: ${this.width}x${this.height} -> ${width}x${height}`,
+            );
+        }
+
+        if (width < 1 || height < 1) {
+            throw new RangeError(`canvas cannot vanish: ${width}x${height}`);
+        }
+
+        /* The arguments are swapped against `resize`'s call: growing asks
+         * "where does the old canvas sit inside the new one", shrinking asks
+         * "where does the new canvas sit inside the old one". Same anchor
+         * maths, same tested function, opposite direction. */
+        const cut = anchorOffset(anchor, { width, height }, this);
+
+        const offset = { x: -cut.x, y: -cut.y };
+
+        if (width === this.width && height === this.height)
+            return { offset, destroyed: 0 };
+
+        /**
+         * A canonical coordinate is `local - origin`, and both `Canvas.origin_x`
+         * on the wire and molten's `Keyframe.origin_x` are **uint32**. So a
+         * canvas that cut into the space its season started in has an origin it
+         * cannot express, and every permalink and stencil built against it
+         * would be wrong by the difference.
+         *
+         * Refused here rather than clamped, because clamping would silently
+         * move the canonical space instead. The caller's floor - for a mode,
+         * the season's starting size - is what keeps this unreachable.
+         */
+        if (this.originX - cut.x < 0 || this.originY - cut.y < 0) {
+            throw new RangeError(
+                `contract would put the origin before the season's own: ` +
+                    `${this.originX},${this.originY} - ${cut.x},${cut.y}`,
+            );
+        }
+
+        const { bitPP } = this;
+        const oldWidth = this.width;
+        const oldPixels = this.pixels;
+        const oldChanges = this.changes;
+
+        const colors = new Uint8ClampedArray(width * height * bitPP).fill(255);
+        const pixels = new Map<number, PixelMeta>();
+
+        /* Undefined for anything being cut away, which is what makes the two
+         * loops below able to say "did this survive" without repeating the
+         * bounds arithmetic. */
+        const remap = (id: number): number | undefined => {
+            const x = (id % oldWidth) - cut.x;
+            const y = Math.floor(id / oldWidth) - cut.y;
+
+            if (x < 0 || y < 0 || x >= width || y >= height) return undefined;
+
+            return y * width + x;
+        };
+
+        for (let y = 0; y < height; y++) {
+            const srcRow = (y + cut.y) * oldWidth + cut.x;
+
+            // Whole surviving row of colors moves as one contiguous copy.
+            colors.set(
+                this.colors.subarray(srcRow * bitPP, (srcRow + width) * bitPP),
+                y * width * bitPP,
+            );
+        }
+
+        /* Walks what is painted rather than the surviving area: the map is
+         * sparse, so this is O(painted) either way round, and iterating it is
+         * also the only way to count what is being destroyed. */
+        let destroyed = 0;
+
+        for (const [id, meta] of oldPixels) {
+            const moved = remap(id);
+
+            if (moved === undefined) {
+                destroyed++;
+                continue;
+            }
+
+            // Re-addressed in place; the old map is dropped whole below.
+            meta.id = moved;
+            pixels.set(moved, meta);
+        }
+
+        const changes = new Set<number>();
+        for (const id of oldChanges) {
+            const moved = remap(id);
+            /* A pending id that did not survive is dropped rather than
+             * remapped: there is no pixel for it to describe any more, and
+             * `writeDelta` would encode whatever now lives at that address. */
+            if (moved !== undefined) changes.add(moved);
+        }
+
+        this.width = width;
+        this.height = height;
+        this.colors = colors;
+        this.pixels = pixels;
+        this.changes = changes;
+
+        // Mirror of resize: the surviving art moved towards the origin.
+        this.originX -= cut.x;
+        this.originY -= cut.y;
+
+        this.dirty = true;
+
+        return { offset, destroyed };
     }
 
     /**
