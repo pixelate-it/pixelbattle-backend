@@ -217,6 +217,39 @@ describe("ModeService", () => {
         service.destroy();
     });
 
+    /**
+     * A rebind is triggered by *any* mode being switched on or stopped, and
+     * the modes that were not touched have no idea it happened. Infection kept
+     * its blot in `scratch`: dropping it left the mode looking at a canvas
+     * covered in its own pixels while believing it had none, so it declared
+     * itself extinct, seeded a fresh outbreak, and left the old blot standing
+     * there growing not at all for the rest of the season.
+     */
+    test("keeps scratch when another mode is switched on mid-season", () => {
+        install("infection", {});
+        install("decay", {});
+
+        const { service, app } = fakeApp([{ id: "infection" }]);
+        service.active()[0]!.ctx.scratch.set("blot", [1, 2, 3]);
+
+        // What enableMode does: adds the entry, then forces a rebind.
+        (app.game.modes as unknown[]).push({
+            id: "decay" as never,
+            config: {},
+            disabledAt: null,
+            enabledAt: null,
+            trialUntil: null,
+        });
+        service.reload();
+
+        const infection = service
+            .active()
+            .find((mode) => mode.def.id === ("infection" as never))!;
+
+        expect(infection.ctx.scratch.get("blot")).toEqual([1, 2, 3]);
+        service.destroy();
+    });
+
     test("rebinds - and so resets scratch - when the season changes", () => {
         install("infection", {});
 

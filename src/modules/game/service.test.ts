@@ -880,6 +880,24 @@ describe("GameService mode trials", () => {
         expect(store.get(1n)!.modes[0]!.trialUntil).toBeNull();
     });
 
+    /* Nested dates are the ones nothing checks - no schema describes them and
+     * `resolveModeConfigs` never sees them - so a document written by an older
+     * build, or fixed by hand, keeps whatever shape it was given. Epoch ms
+     * compares correctly and then throws when something formats it, which took
+     * the whole tick down and with it every season start and end. */
+    test("expires a window stored as epoch milliseconds", async () => {
+        const game = withTrial(null);
+        (game.modes[0] as unknown as { trialUntil: number }).trialUntil =
+            NOW + MINUTE;
+
+        const { service, store } = await attach([game]);
+
+        setSystemTime(new Date(NOW + 2 * MINUTE));
+        await tick(service);
+
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
+    });
+
     test("leaves a mode without a window alone", async () => {
         const { service, store } = await attach([withTrial(null)]);
 

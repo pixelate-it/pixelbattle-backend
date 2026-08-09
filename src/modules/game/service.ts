@@ -30,6 +30,25 @@ export type GameEdit = Partial<
     >
 >;
 
+/**
+ * Reads a stored timestamp that may not be a `Date`.
+ *
+ * The dates inside `MongoGame.modes` are the only ones this service reads out
+ * of a *nested* document, and a nested value is the one nothing checks: the
+ * schema does not describe it, `resolveModeConfigs` never sees it, and a
+ * document written by an older build - or by hand, which is how a season gets
+ * fixed at two in the morning - keeps whatever shape it was given. Epoch
+ * milliseconds compare correctly against a `Date` and then throw the moment
+ * anything asks them to format themselves, which is how this was found: a log
+ * line inside `expireTrials` took down the whole tick, and with it every
+ * season start and end, for as long as one such entry existed.
+ */
+function timestamp(value: Date | number | null | undefined): Date | null {
+    if (value === null || value === undefined) return null;
+
+    return value instanceof Date ? value : new Date(value);
+}
+
 const STATUS_TO_PROTO: Record<GameStatus, ProtoGameStatus> = {
     [GameStatus.Scheduled]: ProtoGameStatus.GAME_STATUS_SCHEDULED,
     [GameStatus.Running]: ProtoGameStatus.GAME_STATUS_RUNNING,
@@ -238,12 +257,11 @@ export class GameService {
      */
     private async expireTrials(now: Date) {
         for (;;) {
-            const due = (this.current.modes ?? []).find(
-                (mode) =>
-                    !mode.disabledAt &&
-                    mode.trialUntil &&
-                    mode.trialUntil <= now,
-            );
+            const due = (this.current.modes ?? []).find((mode) => {
+                const until = timestamp(mode.trialUntil);
+
+                return !mode.disabledAt && until !== null && until <= now;
+            });
 
             if (!due) return;
 
@@ -251,7 +269,7 @@ export class GameService {
                 {
                     game: this.current._id.toString(),
                     mode: due.id,
-                    trialUntil: due.trialUntil?.toISOString(),
+                    trialUntil: timestamp(due.trialUntil)?.toISOString(),
                 },
                 "game.mode_trial_expired",
             );
@@ -701,7 +719,7 @@ export class GameService {
                 game: updated._id.toString(),
                 mode: id,
                 added: !existing,
-                trialUntil: entry.trialUntil?.toISOString() ?? null,
+                trialUntil: timestamp(entry.trialUntil)?.toISOString() ?? null,
             },
             "game.mode_enabled",
         );
