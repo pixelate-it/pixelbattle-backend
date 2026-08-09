@@ -75,6 +75,7 @@ export const disableMode: RouteOptions<
 
         return response.send({
             game: serializeGame(result.game),
+            reverted: result.reverted,
             released: result.released,
         });
     },
