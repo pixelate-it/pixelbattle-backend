@@ -1,11 +1,15 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { CanvasTooLargeError, InvalidScheduleError } from "@core/errors/api";
+import {
+    CanvasTooLargeError,
+    InvalidGameStateError,
+    InvalidScheduleError,
+} from "@core/errors/api";
 import { config } from "@core/config";
 // Leaf import - see the note in expand.route.ts.
 import { MAX_CANVAS_AREA } from "@modules/canvas/types";
 import { MAX_TIMESTAMP } from "../entity";
-import { resolveModeConfigs } from "@modules/modes";
+import { checkSeasonSize, resolveModeConfigs } from "@modules/modes";
 import { serializeGame } from "./serialize";
 
 interface Body {
@@ -94,11 +98,22 @@ export const post: RouteOptions<
         if (width * height > MAX_CANVAS_AREA)
             throw new CanvasTooLargeError(MAX_CANVAS_AREA);
 
+        const resolved = modes ? resolveModeConfigs(modes) : [];
+
+        /* A mode can need the season to be a particular size, and this is the
+         * only moment the size is still free to be anything. */
+        const mismatch = checkSeasonSize(
+            resolved,
+            rest.width ?? config.game.width,
+            rest.height ?? config.game.height,
+        );
+        if (mismatch) throw new InvalidGameStateError(mismatch);
+
         const game = await request.server.games.schedule({
             ...rest,
             /* Validated here rather than by the route schema: each mode has
              * its own config schema, and only the registry knows which. */
-            modes: modes ? resolveModeConfigs(modes) : [],
+            modes: resolved,
             startsAt: new Date(startsAt),
             endsAt: endsAt != null ? new Date(endsAt) : null,
         });
