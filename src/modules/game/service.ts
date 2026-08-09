@@ -5,7 +5,6 @@ import { broadcast, LagMonitor, snowflake } from "@utils";
 import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
 import {
     revertPixels,
-    rollbackTargets,
     type CanvasAnchor,
     type CanvasService,
 } from "@modules/canvas";
@@ -780,7 +779,7 @@ export class GameService {
 
         const outcome = await revertPixels(
             this.app,
-            rollbackTargets(canvas.pixels, author, since),
+            author,
             since,
             filename,
             true,

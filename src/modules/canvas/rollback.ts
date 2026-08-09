@@ -1,27 +1,24 @@
 import Long from "long";
 import type { PixelData } from "@proto";
 import { pixelPlacedAt, type RecordingEvent } from "./reader";
-import { placementTime, type PixelMeta } from "./types";
+import type { PixelMeta } from "./types";
 
-/** Color a pixel reverts to when the recording never saw it painted. */
+/** Color a pixel reverts to when nothing was ever painted there. */
 export const BLANK_COLOR = 0xffffff;
 
-/** One pixel restored to the state it held at the cutoff. */
+/** One pixel, as it would look had the offender never painted. */
 export interface RestoredPixel {
     id: number;
     color: number;
     author: bigint | null;
     tag: bigint | null;
     /**
-     * The restored art's own placement time, always as a *bound* (negative,
-     * see `PixelMeta.placedAt`).
+     * The restored art's own placement time, exactly as the recording has it.
      *
-     * Never exact, for two reasons. The honest one: the recording proves the
-     * art existed by that moment, not that it was painted then. The practical
-     * one: `offsetFrom` drops bounds, so the delta this rollback writes carries
-     * no `PixelData.offset` - and an exact hours-old time would otherwise make
-     * molten render the revert at the original paint time, retroactively
-     * un-drawing art in the middle of the replay.
+     * Real rather than a bound, which is the quiet dividend of replaying: the
+     * old plan reconstructed "the state at the cutoff" and could only ever say
+     * "no later than", where this one watches the placement happen and keeps
+     * the time it happened at.
      */
     placedAt: number | null;
 }
@@ -30,21 +27,13 @@ export interface RollbackPlan {
     restore: RestoredPixel[];
 }
 
-/**
- * Packs a canonical coordinate into one number, for keying.
- *
- * Canonical coordinates are signed - anything painted into space a resize
- * added on the left or top sits before the origin - and both axes are bounded
- * by the 4096-per-side canvas limit, so a biased pair fits comfortably in a
- * safe integer. A string key would be correct too and is what this started as;
- * it is called once per recorded pixel, which on a season's recording is
- * millions of allocations for a value that is thrown away immediately.
- */
-const CANON_SPAN = 1 << 16;
-const CANON_BIAS = 1 << 15;
-
-const canonKey = (x: number, y: number) =>
-    (x + CANON_BIAS) * CANON_SPAN + (y + CANON_BIAS);
+/** What the rollback compares its replay against. `CanvasService` satisfies it. */
+export interface LiveCanvas {
+    width: number;
+    height: number;
+    getColor(id: number): number;
+    getPixel(id: number): PixelMeta | undefined;
+}
 
 const toBig = (value: Long | number | null | undefined): bigint | null => {
     if (value == null) return null;
@@ -56,168 +45,215 @@ const toBig = (value: Long | number | null | undefined): bigint | null => {
 };
 
 /**
- * Pixels the live canvas says are currently `user`'s and were placed inside
- * the window.
+ * The canvas as it is being rebuilt, in flat arrays.
  *
- * Read from the canvas rather than the recording because the canvas is
- * authoritative for the last few seconds - the recording only knows what has
- * been flushed. Pixels whose time is unknown or only bounded are skipped: both
- * cases mean the pixel predates an expansion, which is older than any window a
- * rollback can cover anyway.
+ * Flat rather than a `Map` of `PixelMeta` for the same reason the stats job
+ * uses them: this holds one entry per addressable pixel for the length of a
+ * replay, and objects would cost ~190 B each against 28 B here. See
+ * BENCHMARKS.md §6.
  */
-export function rollbackTargets(
-    pixels: ReadonlyMap<number, PixelMeta>,
-    user: bigint,
-    since: number,
-): Set<number> {
-    const ids = new Set<number>();
+interface Frame {
+    width: number;
+    height: number;
+    originX: number;
+    originY: number;
+    colors: Uint32Array;
+    authors: BigUint64Array;
+    tags: BigUint64Array;
+    /** Epoch ms, or 0 for "never painted". */
+    times: Float64Array;
+}
 
-    for (const [id, meta] of pixels) {
-        if (meta.author !== user) continue;
+function blankFrame(
+    width: number,
+    height: number,
+    originX: number,
+    originY: number,
+): Frame {
+    const area = width * height;
 
-        const time = placementTime(meta.placedAt);
-        if (!time || !time.exact || time.at < since) continue;
-
-        ids.add(id);
-    }
-
-    return ids;
+    return {
+        width,
+        height,
+        originX,
+        originY,
+        colors: new Uint32Array(area).fill(BLANK_COLOR),
+        authors: new BigUint64Array(area),
+        tags: new BigUint64Array(area),
+        times: new Float64Array(area),
+    };
 }
 
 /**
- * Works out what each targeted pixel looked like at `since`.
+ * Moves a frame into a new size, keeping every pixel where the artwork is.
  *
- * The recording says what a pixel *became*, never what it was, so there is no
- * way to undo a placement in isolation - the only route to a past state is to
- * replay up to it. This walks the recording once, keeping the last state seen
- * at or before the cutoff for the targeted ids only, which is what keeps the
- * memory proportional to the offender's pixel count rather than the canvas.
+ * A resize keyframe restates the whole canvas, but restating it here would
+ * import the offender's pixels straight back - the keyframe is a snapshot, not
+ * a diff, and there is nothing in it to subtract. So the geometry comes from
+ * the keyframe and the *contents* stay ours: `canonical = local - origin`, so
+ * the shift each pixel takes is exactly the change in origin, which the
+ * keyframe carries.
+ */
+function reframe(
+    from: Frame,
+    width: number,
+    height: number,
+    originX: number,
+    originY: number,
+): Frame {
+    const to = blankFrame(width, height, originX, originY);
+
+    const dx = originX - from.originX;
+    const dy = originY - from.originY;
+
+    for (let y = 0; y < from.height; y++) {
+        const movedY = y + dy;
+        if (movedY < 0 || movedY >= height) continue;
+
+        for (let x = 0; x < from.width; x++) {
+            const movedX = x + dx;
+            if (movedX < 0 || movedX >= width) continue;
+
+            const at = y * from.width + x;
+            if (!from.times[at] && from.colors[at] === BLANK_COLOR) continue;
+
+            const moved = movedY * width + movedX;
+
+            to.colors[moved] = from.colors[at]!;
+            to.authors[moved] = from.authors[at]!;
+            to.tags[moved] = from.tags[at]!;
+            to.times[moved] = from.times[at]!;
+        }
+    }
+
+    return to;
+}
+
+/**
+ * Rebuilds the canvas as it would be had one author never painted, and reports
+ * where that differs from the canvas as it actually is.
  *
- * Targets that never appear were unpainted at the cutoff and revert to blank.
+ * **Nothing is reconstructed pixel by pixel.** The plan this replaced asked,
+ * for each pixel the offender currently owns, what had been underneath it at
+ * the cutoff - and that answer is wrong whenever somebody else painted the
+ * same spot in between. A bot paints over red, a player paints blue on top,
+ * the bot paints again: the state at the cutoff is red, but had the bot never
+ * existed the player's blue would still be there, and restoring red quietly
+ * deletes a legitimate placement.
+ *
+ * So the recording is replayed in full with the offender's placements simply
+ * left out. Everyone else's work lands exactly as it did, in the order it did,
+ * and what comes out is the canvas that would have existed - no arithmetic, no
+ * guessing what was underneath, and correct through any number of resizes,
+ * because the replay is following the same events the canvas itself followed.
+ *
+ * The cost is a full pass over the recording (~2.4 s at a million deltas, see
+ * BENCHMARKS.md §1) and a canvas-sized set of flat arrays. Both are affordable
+ * for something a moderator does once in a while, and neither grows with how
+ * much damage there is to undo.
+ *
+ * The recording has to be flushed first: anything placed since the last delta
+ * is on the live canvas but not in the file, and would read as a difference to
+ * undo.
  */
 export async function planRollback(
     events: AsyncIterable<RecordingEvent>,
-    targets: ReadonlySet<number>,
+    offender: bigint,
     since: number,
-    /** The canvas the target ids are addressed against - the live one. */
-    current: { width: number; originX: number; originY: number },
+    live: LiveCanvas,
 ): Promise<RollbackPlan> {
-    /**
-     * Targets by canonical coordinate, and back to the id to restore them at.
-     *
-     * This is what lets a rollback cross a resize. A pixel id is `y * width +
-     * x`, so it names a different place on either side of one, and a plan that
-     * tracked ids could only ever describe a canvas that had not changed size
-     * since - which is why this used to refuse outright. A canonical
-     * coordinate is fixed to the artwork instead of to the buffer, so both
-     * sides of a resize convert into the same key and the question stops being
-     * about addressing at all.
-     */
-    const wanted = new Map<number, number>();
+    let frame: Frame | null = null;
 
-    for (const id of targets) {
-        const x = (id % current.width) - current.originX;
-        const y = Math.floor(id / current.width) - current.originY;
+    const apply = (pixel: PixelData, at: number | null) => {
+        if (!frame || pixel.id == null) return;
+        if (pixel.id < 0 || pixel.id >= frame.colors.length) return;
 
-        wanted.set(canonKey(x, y), id);
-    }
+        /* The offender's own work, inside the window - left out, which is the
+         * whole mechanism. A pixel with no time at all predates any window a
+         * rollback can cover, since the window is bounded in hours, so it
+         * stays. */
+        if (toBig(pixel.author) === offender && at !== null && at >= since)
+            return;
 
-    const state = new Map<number, RestoredPixel>();
-    let sized = false;
-
-    /* The addressing in force at this point of the replay. Every sized
-     * keyframe replaces it, and everything between two of them - deltas and
-     * plain keyframes alike - is addressed against the earlier one. */
-    let width = 0;
-    let originX = 0;
-    let originY = 0;
-
-    const record = (pixel: PixelData, at: number | null) => {
-        if (pixel.id == null || !width) return;
-
-        const x = (pixel.id % width) - originX;
-        const y = Math.floor(pixel.id / width) - originY;
-
-        const key = canonKey(x, y);
-        const id = wanted.get(key);
-        if (id === undefined) return;
-
-        state.set(key, {
-            id,
-            color: pixel.color ?? BLANK_COLOR,
-            author: toBig(pixel.author),
-            tag: toBig(pixel.tag),
-            // Always a bound - see RestoredPixel.placedAt.
-            placedAt: at === null ? null : -Math.abs(at),
-        });
+        frame.colors[pixel.id] = pixel.color ?? BLANK_COLOR;
+        frame.authors[pixel.id] = toBig(pixel.author) ?? 0n;
+        frame.tags[pixel.id] = toBig(pixel.tag) ?? 0n;
+        frame.times[pixel.id] = at ?? 0;
     };
 
     for await (const event of events) {
         if (event.type === "resize") {
-            /* Past the cutoff: this and everything after it belong to the
-             * future of the moment being restored. Stopping is all that is
-             * needed - what was collected before is keyed canonically and does
-             * not care that the canvas has since changed shape. */
-            if (event.at !== null && event.at > since) break;
+            frame = frame
+                ? reframe(
+                      frame,
+                      event.width,
+                      event.height,
+                      event.originX,
+                      event.originY,
+                  )
+                : blankFrame(
+                      event.width,
+                      event.height,
+                      event.originX,
+                      event.originY,
+                  );
 
-            sized = true;
-            width = event.width;
-            originX = event.originX;
-            originY = event.originY;
-
-            /* A sized keyframe rebuilds the canvas from scratch and carries
-             * everything that survived, so every earlier state is superseded -
-             * including pixels a shrink destroyed, which are simply absent from
-             * it and fall through to blank. */
-            state.clear();
-            for (const pixel of event.pixels) record(pixel, event.at);
+            /* Applied over the reframed contents rather than instead of them.
+             * For everyone but the offender this is a no-op - the keyframe
+             * says what our own replay already says - which is exactly what
+             * makes it a free correction wherever the two disagree. */
+            for (const pixel of event.pixels)
+                apply(pixel, pixelPlacedAt(event.at, pixel));
 
             continue;
         }
 
         if (event.type === "keyframe") {
-            // Belongs to the future of the cutoff; so does everything after it.
-            if (event.at !== null && event.at > since) break;
+            for (const pixel of event.pixels)
+                apply(pixel, pixelPlacedAt(event.at, pixel));
 
-            for (const pixel of event.pixels) record(pixel, event.at);
             continue;
         }
 
         if (event.type !== "delta") continue;
 
-        for (const pixel of event.changes) {
-            /* Per pixel rather than per chunk: a delta's timestamp is its
-             * flush, so the window it covers straddles the cutoff and only
-             * part of it belongs to the moment being restored. A pixel whose
-             * time is unknown is older than any rollback window by
-             * construction - the window is bounded in hours - so take it. */
-            const at = pixelPlacedAt(event.at, pixel);
-            if (at !== null && at > since) continue;
-
-            record(pixel, at);
-        }
+        for (const pixel of event.changes)
+            apply(pixel, pixelPlacedAt(event.at, pixel));
     }
+
+    if (!frame) return { restore: [] };
+
+    /* A recording always ends at the size the canvas is - every resize writes
+     * a keyframe - so a mismatch means a truncated file or one belonging to
+     * another season, and diffing two different canvases would "restore" every
+     * pixel on it to nonsense. */
+    if (frame.width !== live.width || frame.height !== live.height)
+        return { restore: [] };
 
     const restore: RestoredPixel[] = [];
 
-    for (const [key, id] of wanted) {
-        /* A target the replay never reached was unpainted at the cutoff -
-         * either nothing had been placed there yet, or the canvas of that
-         * moment did not extend that far. Both revert to blank, and `sized`
-         * marks the case where the recording never established an addressing
-         * at all, which is the same answer for a different reason. */
-        restore.push(
-            state.get(key) ?? {
-                id,
-                color: BLANK_COLOR,
-                author: null,
-                tag: null,
-                placedAt: null,
-            },
-        );
-    }
+    for (let id = 0; id < frame.colors.length; id++) {
+        const meta = live.getPixel(id);
 
-    void sized;
+        const wantAuthor = frame.authors[id] || null;
+        const wantTag = frame.tags[id] || null;
+        const wantColor = frame.colors[id]!;
+
+        if (
+            live.getColor(id) === wantColor &&
+            (meta?.author ?? null) === wantAuthor &&
+            (meta?.tag ?? null) === wantTag
+        )
+            continue;
+
+        restore.push({
+            id,
+            color: wantColor,
+            author: wantAuthor,
+            tag: wantTag,
+            placedAt: frame.times[id] || null,
+        });
+    }
 
     return { restore };
 }

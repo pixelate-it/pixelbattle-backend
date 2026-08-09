@@ -14,7 +14,6 @@ import {
 import { GameStatus } from "@modules/game/entity";
 import { issueBan } from "@modules/bans/issue";
 import { getIpAddress, webhook } from "@utils";
-import { rollbackTargets } from "../rollback";
 import { revertPixels } from "../revert";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -128,11 +127,9 @@ export const rollback: RouteOptions<
 
         const since = Date.now() - hours * HOUR_MS;
 
-        const targets = rollbackTargets(canvas.pixels, player._id, since);
-
         const outcome = await revertPixels(
             app,
-            targets,
+            player._id,
             since,
             filename,
             apply,
