@@ -108,6 +108,17 @@ export interface ModeContext<C = unknown> {
  */
 export type PublicState = Omit<ModeState, "id">;
 
+/**
+ * What stopping a mode mid-season does with the pixels it painted.
+ *
+ * - `freeze` - leaves them exactly where they are, still the mode's own.
+ * - `release` - hands them back to nobody: the colours stay, the ownership
+ *   goes, and players can act on the result.
+ * - `revert` - puts back what the mode painted *over*, as far as the recording
+ *   reaches, and releases whatever it could not reach.
+ */
+export type ModeStopBehaviour = "freeze" | "release" | "revert";
+
 /** A placement a player is attempting, after bounds have been checked. */
 export interface Placement {
     id: number;

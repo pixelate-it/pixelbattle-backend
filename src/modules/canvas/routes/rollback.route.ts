@@ -1,6 +1,5 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { chunk } from "es-toolkit";
 import { config } from "@core/config";
 import {
     EndedError,
@@ -15,11 +14,9 @@ import {
 // Leaf import - see the note in operations/pixel.op.ts.
 import { GameStatus } from "@modules/game/entity";
 import { issueBan } from "@modules/bans/issue";
-import { Envelope } from "@proto";
-import { broadcast, getIpAddress, webhook } from "@utils";
-import { BROADCAST_CHUNK } from "../types";
-import { readRecordingEvents, recordingPath } from "../reader";
-import { planRollback, rollbackTargets } from "../rollback";
+import { getIpAddress, webhook } from "@utils";
+import { rollbackTargets } from "../rollback";
+import { revertPixels } from "../revert";
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -134,54 +131,22 @@ export const rollback: RouteOptions<
 
         const targets = rollbackTargets(canvas.pixels, player._id, since);
 
-        if (targets.size > config.moderation.rollback.maxPixels) {
-            throw new RollbackTooLargeError(
-                targets.size,
-                config.moderation.rollback.maxPixels,
-            );
-        }
+        const outcome = await revertPixels(
+            app,
+            targets,
+            since,
+            filename,
+            apply,
+        );
 
-        const plan = targets.size
-            ? await planRollback(
-                  readRecordingEvents(recordingPath(filename)),
-                  targets,
-                  since,
-              )
-            : { restore: [], expandedAfterCutoff: false };
-
-        if (plan.expandedAfterCutoff)
-            throw new RollbackAcrossExpansionError(since);
-
-        if (!apply) {
+        if (!outcome.applied) {
             return response.code(200).send({
                 applied: false,
                 since,
-                pixels: plan.restore.length,
+                pixels: outcome.pixels,
                 user: player._id,
             });
         }
-
-        /* Under the canvas lock so a concurrent sync() cannot encode half the
-         * revert against one delta and half against the next. */
-        await canvas.exclusive(async () => {
-            for (const pixel of plan.restore) {
-                canvas.setPixel(
-                    {
-                        id: pixel.id,
-                        color: pixel.color,
-                        author: pixel.author,
-                        tag: pixel.tag,
-                    },
-                    pixel.placedAt,
-                );
-            }
-        });
-
-        /* A revert can hand pixels back to a player, or blank them - either way
-         * a mode tracking the canvas needs to know they moved. */
-        request.server.modes?.notify(
-            new Set(plan.restore.map((pixel) => pixel.id)),
-        );
 
         const issued =
             ban && !player.banned
@@ -193,23 +158,6 @@ export const rollback: RouteOptions<
                   })
                 : null;
 
-        for (const pixels of chunk(plan.restore, BROADCAST_CHUNK)) {
-            broadcast(
-                Envelope.encode({
-                    id: 0,
-                    timestamp: Date.now(),
-                    server: {
-                        batch: {
-                            pixels: pixels.map(({ id, color }) => ({
-                                id,
-                                color,
-                            })),
-                        },
-                    },
-                }).finish(),
-            );
-        }
-
         app.log.warn(
             {
                 moderator: request.user!._id.toString(),
@@ -217,7 +165,7 @@ export const rollback: RouteOptions<
                 player: player._id.toString(),
                 hours,
                 since,
-                pixels: plan.restore.length,
+                pixels: outcome.pixels,
                 banned: issued !== null,
                 ip: getIpAddress(request),
             },
@@ -229,7 +177,7 @@ export const rollback: RouteOptions<
                 moderator: request.user!,
                 player,
                 hours,
-                pixels: plan.restore.length,
+                pixels: outcome.pixels,
                 ban: issued,
             })
             .catch(() => {});
@@ -237,7 +185,7 @@ export const rollback: RouteOptions<
         return response.code(200).send({
             applied: true,
             since,
-            pixels: plan.restore.length,
+            pixels: outcome.pixels,
             user: player._id,
             ban: issued,
         });

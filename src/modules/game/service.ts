@@ -3,7 +3,13 @@ import { maxBy } from "es-toolkit";
 import { config } from "@core/config";
 import { broadcast, LagMonitor, snowflake } from "@utils";
 import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
-import type { CanvasAnchor, CanvasService } from "@modules/canvas";
+import {
+    revertPixels,
+    rollbackTargets,
+    type CanvasAnchor,
+    type CanvasService,
+} from "@modules/canvas";
+import { systemAuthorFor, type ModeStopBehaviour } from "@modules/modes";
 import { resetHistorySessions } from "@modules/canvas/routes/get-history.route";
 import { GameStatus, type GameModeConfig, type MongoGame } from "./entity";
 import type { ModeId } from "@shared";
@@ -690,7 +696,7 @@ export class GameService {
      */
     public async disableMode(
         id: ModeId,
-        behaviour: "freeze" | "release",
+        behaviour: ModeStopBehaviour,
     ): Promise<{ game: MongoGame; released: number } | null> {
         const game = this.current;
         const entry = (game.modes ?? []).find((mode) => mode.id === id);
@@ -704,7 +710,17 @@ export class GameService {
         const updated = await this.save(game._id, { modes });
         if (this.current._id === updated._id) this.current = updated;
 
-        const released = (await this.app.modes?.stop(id, behaviour)) ?? 0;
+        /* Undoing comes first, while the pixels are still the mode's own and
+         * therefore still findable. `stop` then hands whatever the revert could
+         * not reach back to nobody, so nothing is left owned by a mode that is
+         * not running. */
+        const reverted = behaviour === "revert" ? await this.revertMode(id) : 0;
+
+        const released =
+            (await this.app.modes?.stop(
+                id,
+                behaviour === "freeze" ? "freeze" : "release",
+            )) ?? 0;
 
         this.app.log.warn(
             {
@@ -712,11 +728,54 @@ export class GameService {
                 mode: id,
                 behaviour,
                 released,
+                reverted,
             },
             "game.mode_disabled",
         );
 
         return { game: updated, released };
+    }
+
+    /**
+     * Puts back what a mode painted over, as far as the recording reaches.
+     *
+     * The only route to art a mode destroyed: it overwrote the author, and
+     * what was there before is knowable only by replaying the file. Bounded by
+     * `ROLLBACK_MAX_HOURS` like any other rollback - a mode that has been
+     * running for days cannot be undone in full, and pretending otherwise
+     * would mean replaying a season to answer one click.
+     *
+     * Swallows its own failure on purpose. This is the *undo* half of stopping
+     * a mode, and stopping has to happen either way: a season with a
+     * misbehaving mode is worse off if the stop is refused because the undo
+     * could not be worked out - which is exactly what an expansion inside the
+     * window causes, and what a season under `relocates` guarantees.
+     */
+    private async revertMode(id: ModeId): Promise<number> {
+        const canvas = this.canvas;
+        const author = systemAuthorFor(id);
+        const filename = canvas?.recording?.filename ?? this.current.recording;
+
+        if (!canvas || !author || !filename) return 0;
+
+        const since =
+            Date.now() - config.moderation.rollback.maxHours * 60 * 60 * 1000;
+
+        try {
+            const outcome = await revertPixels(
+                this.app,
+                rollbackTargets(canvas.pixels, author, since),
+                since,
+                filename,
+                true,
+            );
+
+            return outcome.pixels;
+        } catch (err) {
+            this.app.log.error({ err, mode: id }, "game.mode_revert_failed");
+
+            return 0;
+        }
     }
 
     /**

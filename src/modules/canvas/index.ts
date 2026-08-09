@@ -4,6 +4,7 @@ export * from "./routes";
 export * from "./reader";
 export * from "./replay";
 export * from "./record";
+export * from "./revert";
 export * from "./rollback";
 export * from "./service";
 export * from "./types";
