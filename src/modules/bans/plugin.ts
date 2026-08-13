@@ -1,5 +1,5 @@
 import fp from "fastify-plugin";
-import { BanService } from "@modules/bans";
+import { BanService } from "./service";
 
 export const bans = fp(
     async function bans(app) {

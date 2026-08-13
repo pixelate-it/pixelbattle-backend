@@ -7,7 +7,7 @@ import {
     googleCallback,
     twitchCallback,
     githubCallback,
-} from "@modules/auth/routes/login";
+} from "./routes/login";
 
 declare module "fastify" {
     interface FastifyInstance {

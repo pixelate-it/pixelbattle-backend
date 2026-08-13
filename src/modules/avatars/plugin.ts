@@ -1,6 +1,6 @@
 import fp from "fastify-plugin";
 import fastifyStatic from "@fastify/static";
-import { AvatarService } from "@modules/avatars";
+import { AvatarService } from "./service";
 import { join } from "path";
 import { config } from "@core/config";
 
