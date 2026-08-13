@@ -1,6 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { EntityNotFoundError, InvalidGameStateError } from "@core/errors/api";
+import { InvalidGameStateError } from "../errors";
+import { EntityNotFoundError } from "@core/errors/api";
 import { GameStatus } from "../entity";
 import { serializeGame } from "./serialize";
 

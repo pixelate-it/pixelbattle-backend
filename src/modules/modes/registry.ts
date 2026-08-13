@@ -5,12 +5,12 @@ import {
     IncompatibleModesError,
     InvalidModeConfigError,
     UnknownModeError,
-} from "@core/errors/api";
+} from "./errors";
 import type { GameModeConfig } from "@modules/game/entity";
-import { decay } from "./modes/decay";
-import { infection } from "./modes/infection";
-import { inflation } from "./modes/inflation";
-import { palette } from "./modes/palette";
+import { decay } from "./effects/decay";
+import { infection } from "./effects/infection";
+import { inflation } from "./effects/inflation";
+import { palette } from "./effects/palette";
 import type { GameMode } from "./types";
 
 /**

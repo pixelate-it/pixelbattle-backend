@@ -8,7 +8,7 @@ import {
     TagRequestPendingError,
     TagRequestResolvedError,
     TagTransferTargetError,
-} from "@core/errors/api";
+} from "./errors";
 import { TagJoinMode, TagRequestStatus, type MongoTag } from "./entity";
 
 /**

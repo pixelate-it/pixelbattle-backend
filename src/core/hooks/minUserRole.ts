@@ -1,5 +1,5 @@
 import fp from "fastify-plugin";
-import { NotEnoughPrivilegesError } from "@core/errors/api";
+import { NotEnoughPrivilegesError } from "@modules/users/errors";
 import type { UserRoleOptions } from "./types";
 
 export const minUserRole = fp<UserRoleOptions>(

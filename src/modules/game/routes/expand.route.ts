@@ -4,7 +4,7 @@ import {
     CanvasShrinkError,
     CanvasTooLargeError,
     InvalidGameStateError,
-} from "@core/errors/api";
+} from "../errors";
 // Leaf import: the canvas barrel reaches back into this module.
 import {
     CANVAS_ANCHORS,

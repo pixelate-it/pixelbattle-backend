@@ -1,4 +1,4 @@
-import { ApiError } from "../base.error";
+import { ApiError } from "@core/errors";
 
 export class NotEnoughPrivilegesError extends ApiError {
     public statusCode = 400;

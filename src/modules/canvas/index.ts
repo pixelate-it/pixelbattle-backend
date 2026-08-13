@@ -8,3 +8,4 @@ export * from "./revert";
 export * from "./rollback";
 export * from "./service";
 export * from "./types";
+export * from "./plugin";

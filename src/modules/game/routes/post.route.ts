@@ -4,7 +4,7 @@ import {
     CanvasTooLargeError,
     InvalidGameStateError,
     InvalidScheduleError,
-} from "@core/errors/api";
+} from "../errors";
 import { config } from "@core/config";
 // Leaf import - see the note in expand.route.ts.
 import { MAX_CANVAS_AREA } from "@modules/canvas/types";

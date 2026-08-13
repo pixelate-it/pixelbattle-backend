@@ -1,5 +1,5 @@
 import { ErrorCode } from "@proto";
-import { WebSocketError } from "../base.error";
+import { WebSocketError } from "@core/errors";
 
 export class PixelOutOfBoundsError extends WebSocketError {
     public statusCode = ErrorCode.ERROR_CODE_PIXEL_OUT_OF_BOUNDS;

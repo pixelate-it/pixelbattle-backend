@@ -44,7 +44,7 @@ The app is a tree of Fastify plugins (via `fastify-plugin`) registered **in this
 plugins → avatars → repository → game → canvas → bans → errorHandler → stats → oauth2 → websocket → hooks → routes
 ```
 
-Each plugin lives in `src/core/app/*.ts` and is re-exported from `src/core/app/index.ts`. Notable ones:
+**A domain's plugin lives in its own module** — `src/modules/{domain}/plugin.ts`, re-exported from that module's barrel, so `avatars`, `game`, `canvas`, `modes`, `bans`, `stats` and `oauth2` (the `auth` module's) are imported from `@modules/*` by `src/core/index.ts`. Only cross-cutting infrastructure stays in `src/core/app/*.ts` (`plugins`, `repository`, `errorHandler`, `hooks`, `websocket`, `routes`), re-exported from `src/core/app/index.ts`. The one exception is `modes`, imported as the leaf `@modules/modes/plugin`: its plugin needs `onlineCount` from `core/app/websocket`, and the websocket plugin reaches the modes barrel through `pixel.op.ts`, so re-exporting it would close an import cycle. Notable plugins:
 
 - **`plugins`** — helmet, CORS, cookies, `@fastify/jwt` (ES256, keys loaded from `config.security.jwt`), global rate limiting.
 - **`repository`** — connects `MongoClient`, decorates `app.repository` with one `BaseRepository` subclass per collection (`games`, `users`, `tags`, `bans`, `sessions`).
@@ -151,10 +151,10 @@ Recordings are not only replayed on boot — they are the source for everything 
 
 Two parallel error hierarchies, both extending abstract base classes with `statusCode`/`message`/`data`:
 
-- `src/core/errors/api/**` (`ApiError`) — thrown from HTTP route handlers, caught by the `errorHandler` plugin's `setErrorHandler`, serialized to `{ statusCode, code, message, details }` (code = class name minus `"Error"` suffix; 500s are masked to generic "Internal Server Error" outside `NODE_ENV=development`).
-- `src/core/errors/websocket/**` (`WebSocketError`) — thrown from WebSocket operation handlers, caught inline in `websocket.ts` and mapped to a protobuf error envelope (`buildError`, which special-cases `cooldown`/`bounds` fields in `err.data`).
+- `ApiError` (base in `src/core/errors/api/base.error.ts`) — thrown from HTTP route handlers, caught by the `errorHandler` plugin's `setErrorHandler`, serialized to `{ statusCode, code, message, details }` (code = class name minus `"Error"` suffix; 500s are masked to generic "Internal Server Error" outside `NODE_ENV=development`).
+- `WebSocketError` (base in `src/core/errors/websocket/base.error.ts`) — thrown from WebSocket operation handlers, caught inline in `websocket.ts` and mapped to a protobuf error envelope (`buildError`, which special-cases `cooldown`/`bounds` fields in `err.data`).
 
-Errors are grouped by domain, one directory per domain with a single `index.ts` holding that domain's classes (`auth/`, `bans/`, `canvas/`, `entities/`, `game/`, `not-found/`, `rate-limit/`, `user/`, `validation/` under `api/`; `game/`, `pixel/`, `user/` under `websocket/`). Follow this pattern for new errors rather than throwing generic `Error`/`ApiError` subclasses inline.
+**A domain's errors live in the domain's module**, not in `core`: `src/modules/{domain}/errors.ts` for its `ApiError`s and `src/modules/{domain}/errors.ws.ts` for its `WebSocketError`s (`canvas`, `game` and `users` have both; `modes`, `bans`, `tags` and `auth` only the former). The two hierarchies are split by transport rather than merged into one `errors.ts` because they collide — `users` defines a `UserCooldownError` in each. Import them by leaf path (`@modules/canvas/errors.ws`), never through the module barrel. What stays in `src/core/errors/` is only what several domains share: the two base classes, `types.ts`, and `api/{entities,not-found,rate-limit,validation}/`, all re-exported from `@core/errors/api`. Follow this pattern for new errors rather than throwing generic `Error`/`ApiError` subclasses inline.
 
 ### Path aliases (`tsconfig.json`)
 

@@ -4,20 +4,23 @@ import fastify from "fastify";
 import pino from "pino";
 import { konsole } from "@utils";
 import {
-    avatars,
-    bans,
-    canvas,
-    modes,
     errorHandler,
-    game,
     hooks,
-    oauth2,
     plugins,
     repository,
     routes,
-    stats,
     websocket,
 } from "@core/app";
+
+/* Each domain now registers itself. `modes` is a leaf import rather than a
+ * barrel one - see the note in that file. */
+import { avatars } from "@modules/avatars";
+import { bans } from "@modules/bans";
+import { canvas } from "@modules/canvas";
+import { game } from "@modules/game";
+import { modes } from "@modules/modes/plugin";
+import { oauth2 } from "@modules/auth";
+import { stats } from "@modules/stats";
 
 import "./hello";
 

@@ -1,5 +1,5 @@
 import fp from "fastify-plugin";
-import { StatsService } from "@modules/stats";
+import { StatsService } from "./service";
 
 declare module "fastify" {
     interface FastifyInstance {

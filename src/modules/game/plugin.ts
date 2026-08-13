@@ -1,6 +1,7 @@
 import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
-import { GameService, type MongoGame } from "@modules/game";
+import { GameService } from "./service";
+import type { MongoGame } from "./entity";
 
 declare module "fastify" {
     interface FastifyInstance {

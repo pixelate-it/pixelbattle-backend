@@ -13,10 +13,8 @@ import { resetHistorySessions } from "@modules/canvas/routes/get-history.route";
 import { GameStatus, type GameModeConfig, type MongoGame } from "./entity";
 import type { ModeId } from "@shared";
 import { EventStatus, GameEvents } from "./discord";
-import {
-    InvalidGameStateError,
-    RollbackUnavailableError,
-} from "@core/errors/api";
+import { InvalidGameStateError } from "./errors";
+import { RollbackUnavailableError } from "@modules/canvas/errors";
 
 /** Fields an admin may supply when scheduling a game. */
 export interface GameDraft {

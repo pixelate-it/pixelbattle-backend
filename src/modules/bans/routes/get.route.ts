@@ -1,10 +1,8 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { UserRole } from "@modules/users";
-import {
-    EntityNotFoundError,
-    NotEnoughPrivilegesError,
-} from "@core/errors/api";
+import { EntityNotFoundError } from "@core/errors/api";
+import { NotEnoughPrivilegesError } from "@modules/users/errors";
 
 export const get: RouteOptions<
     Server,

@@ -1,6 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { EntityNotFoundError, NotAuthorizedError } from "@core/errors/api";
+import { EntityNotFoundError } from "@core/errors/api";
+import { NotAuthorizedError } from "@modules/auth/errors";
 import { serializeLifetime, serializeSeasonRow } from "./serialize";
 
 export const user: RouteOptions<
