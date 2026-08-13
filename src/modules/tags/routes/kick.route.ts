@@ -1,6 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { EntityNotFoundError, NotAllowedError } from "@core/errors/api";
+import { EntityNotFoundError } from "@core/errors/api";
+import { NotAllowedError } from "@modules/bans/errors";
 import { UserRole } from "@modules/users/entity";
 import { requireTag, SNOWFLAKE_PARAM } from "../types";
 import { removeMember } from "../service";

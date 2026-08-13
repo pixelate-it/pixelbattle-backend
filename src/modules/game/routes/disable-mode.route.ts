@@ -1,7 +1,8 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { isModeId } from "@shared";
-import { EntityNotFoundError, UnknownModeError } from "@core/errors/api";
+import { EntityNotFoundError } from "@core/errors/api";
+import { UnknownModeError } from "@modules/modes/errors";
 import type { ModeStopBehaviour } from "@modules/modes";
 import { serializeGame } from "./serialize";
 

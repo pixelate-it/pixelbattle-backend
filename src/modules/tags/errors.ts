@@ -1,4 +1,4 @@
-import { ApiError } from "../base.error";
+import { ApiError } from "@core/errors";
 
 /** Someone else already holds this name, ignoring case. */
 export class TagNameTakenError extends ApiError {

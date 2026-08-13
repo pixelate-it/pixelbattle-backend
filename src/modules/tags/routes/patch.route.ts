@@ -1,6 +1,6 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { TagNameTakenError } from "@core/errors/api";
+import { TagNameTakenError } from "../errors";
 import type { TagJoinMode } from "../entity";
 import { DUPLICATE_KEY } from "../repository";
 import {

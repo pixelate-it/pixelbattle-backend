@@ -1,10 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import {
-    EntityNotFoundError,
-    InvalidGameStateError,
-    InvalidScheduleError,
-} from "@core/errors/api";
+import { InvalidGameStateError, InvalidScheduleError } from "../errors";
+import { EntityNotFoundError } from "@core/errors/api";
 import { config } from "@core/config";
 import { resolveModeConfigs } from "@modules/modes";
 import { GameStatus, MAX_TIMESTAMP } from "../entity";

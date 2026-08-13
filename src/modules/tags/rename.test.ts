@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { TagNameTakenError } from "@core/errors/api";
+import { TagNameTakenError } from "./errors";
 import { patch } from "./routes/patch.route";
 
 const OWNER = 1n;

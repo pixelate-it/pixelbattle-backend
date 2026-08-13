@@ -4,7 +4,7 @@ import {
     DuplicateModeError,
     InvalidModeConfigError,
     UnknownModeError,
-} from "@core/errors/api";
+} from "./errors";
 import {
     checkSeasonSize,
     MODES,

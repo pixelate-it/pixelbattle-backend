@@ -1,7 +1,8 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { clients } from "@core/app";
-import { EntityNotFoundError, NotAllowedError } from "@core/errors/api";
+import { NotAllowedError } from "../errors";
+import { EntityNotFoundError } from "@core/errors/api";
 import { Envelope } from "@proto";
 import { webhook } from "@utils";
 

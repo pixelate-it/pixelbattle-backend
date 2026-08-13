@@ -2,14 +2,13 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { config } from "@core/config";
 import {
-    EndedError,
-    EntityNotFoundError,
-    InvalidDateError,
-    NotAllowedError,
     RollbackBanDurationError,
     RollbackTooLargeError,
     RollbackUnavailableError,
-} from "@core/errors/api";
+} from "../errors";
+import { EntityNotFoundError } from "@core/errors/api";
+import { InvalidDateError, NotAllowedError } from "@modules/bans/errors";
+import { EndedError } from "@modules/game/errors";
 // Leaf import - see the note in operations/pixel.op.ts.
 import { GameStatus } from "@modules/game/entity";
 import { issueBan } from "@modules/bans/issue";
