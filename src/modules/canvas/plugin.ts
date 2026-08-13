@@ -1,5 +1,6 @@
 import fp from "fastify-plugin";
-import { CanvasService, RecordingService } from "@modules/canvas";
+import { CanvasService } from "./service";
+import { RecordingService } from "./record";
 
 declare module "fastify" {
     interface FastifyInstance {

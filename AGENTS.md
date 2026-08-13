@@ -44,7 +44,7 @@ The app is a tree of Fastify plugins (via `fastify-plugin`) registered **in this
 plugins → avatars → repository → game → canvas → bans → errorHandler → stats → oauth2 → websocket → hooks → routes
 ```
 
-Each plugin lives in `src/core/app/*.ts` and is re-exported from `src/core/app/index.ts`. Notable ones:
+**A domain's plugin lives in its own module** — `src/modules/{domain}/plugin.ts`, re-exported from that module's barrel, so `avatars`, `game`, `canvas`, `modes`, `bans`, `stats` and `oauth2` (the `auth` module's) are imported from `@modules/*` by `src/core/index.ts`. Only cross-cutting infrastructure stays in `src/core/app/*.ts` (`plugins`, `repository`, `errorHandler`, `hooks`, `websocket`, `routes`), re-exported from `src/core/app/index.ts`. The one exception is `modes`, imported as the leaf `@modules/modes/plugin`: its plugin needs `onlineCount` from `core/app/websocket`, and the websocket plugin reaches the modes barrel through `pixel.op.ts`, so re-exporting it would close an import cycle. Notable plugins:
 
 - **`plugins`** — helmet, CORS, cookies, `@fastify/jwt` (ES256, keys loaded from `config.security.jwt`), global rate limiting.
 - **`repository`** — connects `MongoClient`, decorates `app.repository` with one `BaseRepository` subclass per collection (`games`, `users`, `tags`, `bans`, `sessions`).

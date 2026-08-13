@@ -1,6 +1,7 @@
 import fp from "fastify-plugin";
-import { ModeService } from "@modules/modes";
-import { onlineCount } from "./websocket";
+import { ModeService } from "./service";
+// Leaf import, not the @core/app barrel - see the note on the cycle below.
+import { onlineCount } from "@core/app/websocket";
 
 declare module "fastify" {
     interface FastifyInstance {
@@ -17,9 +18,13 @@ declare module "fastify" {
  * than the database says. Recovering against the un-regrown one would rebuild
  * a mode's state from a fraction of the season.
  *
- * The online count is handed in rather than imported by the modes module: the
+ * The online count is handed to the service rather than imported by it: the
  * websocket plugin owns it, and the modes module is imported *by* the canvas
- * operation the websocket plugin dispatches to.
+ * operation the websocket plugin dispatches to. That is also why this file is
+ * deliberately **not** re-exported from `./index` the way every other module's
+ * plugin is - the barrel is what pixel.op.ts imports, so re-exporting would
+ * close the loop websocket -> canvas -> pixel.op -> modes -> websocket. Load
+ * it as `@modules/modes/plugin`.
  */
 export const modes = fp(
     async function modes(app) {
