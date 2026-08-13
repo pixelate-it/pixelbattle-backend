@@ -10,12 +10,12 @@ import {
 import { GameStatus } from "@modules/game/entity";
 import { UserRole, type MongoUser } from "@modules/users";
 import { Envelope } from "@proto";
-import { Cooldown } from "@utils/cooldown";
 import { broadcast, getIpAddress, translate, webhook } from "@utils";
 import { config } from "@core/config";
 import type { FastifyRequest } from "fastify";
-
-const cooldown = new Cooldown<bigint>(15000);
+// Leaf import: the barrel pulls in the route tree, and this file is loaded from
+// the websocket plugin.
+import { placementCooldown as cooldown } from "../cooldown";
 
 const TIMING_SWEEP_IDLE_MS = 30 * 60 * 1000;
 const timing = new Map<bigint, { lastAt: number; streak: number }>();
