@@ -7,6 +7,7 @@ import { post } from "./post.route";
 import { patch } from "./patch.route";
 import { remove } from "./delete.route";
 import { expand } from "./expand.route";
+import { modes } from "./modes.route";
 
 export async function gameRoutes(app: FastifyInstance) {
     await app.register(async (app) => {
@@ -26,6 +27,9 @@ export async function gameRoutes(app: FastifyInstance) {
     });
 
     app.route(get);
+    /* Public: the manifests describe how a season plays, which is exactly
+     * what a player needs to read. */
+    app.route(modes);
 }
 
 export * from "./serialize";

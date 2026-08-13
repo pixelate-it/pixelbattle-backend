@@ -86,6 +86,7 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     startedAt: new Date(NOW),
     endedAt: new Date(NOW + 3_600_000),
     tagsEnabled: true,
+    modes: [],
     statsComputedAt: null,
     statsStartedAt: null,
     statsError: null,

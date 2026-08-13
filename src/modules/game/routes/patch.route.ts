@@ -5,6 +5,8 @@ import {
     InvalidGameStateError,
     InvalidScheduleError,
 } from "@core/errors/api";
+import { config } from "@core/config";
+import { resolveModeConfigs } from "@modules/modes";
 import { GameStatus, MAX_TIMESTAMP } from "../entity";
 import type { GameEdit } from "../service";
 import { serializeGame } from "./serialize";
@@ -15,6 +17,7 @@ interface Body {
     tagsEnabled?: boolean;
     startsAt?: number;
     endsAt?: number | null;
+    modes?: { id: string; config?: Record<string, unknown> }[];
 }
 
 export const patch: RouteOptions<
@@ -51,6 +54,20 @@ export const patch: RouteOptions<
                 name: { type: "string", minLength: 1, maxLength: 32 },
                 cooldown: { type: "integer", minimum: 100, maximum: 60000 },
                 tagsEnabled: { type: "boolean" },
+                modes: {
+                    type: "array",
+                    maxItems: config.modes.maxPerGame,
+                    items: {
+                        type: "object",
+                        additionalProperties: false,
+                        required: ["id"],
+                        properties: {
+                            id: { type: "string", minLength: 1, maxLength: 32 },
+                            // See post.route.ts: left open here on purpose.
+                            config: { type: "object" },
+                        },
+                    },
+                },
                 startsAt: {
                     type: "integer",
                     minimum: 0,
@@ -84,7 +101,7 @@ export const patch: RouteOptions<
 
         if (!game) throw new EntityNotFoundError("game");
 
-        const { startsAt, endsAt, ...rest } = request.body;
+        const { startsAt, endsAt, modes, ...rest } = request.body;
 
         if (startsAt !== undefined && game.status !== GameStatus.Scheduled) {
             throw new InvalidGameStateError(
@@ -92,7 +109,19 @@ export const patch: RouteOptions<
             );
         }
 
+        /* Only before it starts. `onStart` has already run for a live season
+         * and any mode holding state derived it from a canvas that is now
+         * halfway through - switching the rules underneath that turns the art
+         * into something nobody chose. Stopping a mode on a live season is a
+         * separate, deliberate operation. */
+        if (modes !== undefined && game.status !== GameStatus.Scheduled) {
+            throw new InvalidGameStateError(
+                "Only a scheduled game can have its modes changed",
+            );
+        }
+
         const changes: GameEdit = { ...rest };
+        if (modes !== undefined) changes.modes = resolveModeConfigs(modes);
         if (startsAt !== undefined) changes.startsAt = new Date(startsAt);
         if (endsAt !== undefined)
             changes.endsAt = endsAt === null ? null : new Date(endsAt);
@@ -110,7 +139,9 @@ export const patch: RouteOptions<
         const updated = await server.games.edit(
             game,
             changes,
-            startsAt !== undefined ? GameStatus.Scheduled : undefined,
+            startsAt !== undefined || modes !== undefined
+                ? GameStatus.Scheduled
+                : undefined,
         );
 
         if (!updated) {

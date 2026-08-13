@@ -5,6 +5,7 @@ import { config } from "@core/config";
 // Leaf import - see the note in expand.route.ts.
 import { MAX_CANVAS_AREA } from "@modules/canvas/types";
 import { MAX_TIMESTAMP } from "../entity";
+import { resolveModeConfigs } from "@modules/modes";
 import { serializeGame } from "./serialize";
 
 interface Body {
@@ -15,6 +16,7 @@ interface Body {
     startsAt: number;
     endsAt?: number | null;
     tagsEnabled?: boolean;
+    modes?: { id: string; config?: Record<string, unknown> }[];
 }
 
 export const post: RouteOptions<
@@ -36,6 +38,24 @@ export const post: RouteOptions<
                 width: { type: "integer", minimum: 8, maximum: 4096 },
                 height: { type: "integer", minimum: 8, maximum: 4096 },
                 tagsEnabled: { type: "boolean" },
+                modes: {
+                    type: "array",
+                    maxItems: config.modes.maxPerGame,
+                    items: {
+                        type: "object",
+                        additionalProperties: false,
+                        required: ["id"],
+                        properties: {
+                            id: { type: "string", minLength: 1, maxLength: 32 },
+                            /* Left open here and validated in the handler
+                             * against the mode's own schema. AJV is configured
+                             * to *strip* unknown properties, so declaring the
+                             * shape at this level would silently discard every
+                             * setting rather than refuse a bad one. */
+                            config: { type: "object" },
+                        },
+                    },
+                },
                 // Epoch ms, matching how every other timestamp crosses the API.
                 startsAt: {
                     type: "integer",
@@ -63,7 +83,7 @@ export const post: RouteOptions<
         },
     },
     async handler(request, response) {
-        const { startsAt, endsAt, ...rest } = request.body;
+        const { startsAt, endsAt, modes, ...rest } = request.body;
 
         if (endsAt != null && endsAt <= startsAt)
             throw new InvalidScheduleError("endsAt must be after startsAt");
@@ -76,6 +96,9 @@ export const post: RouteOptions<
 
         const game = await request.server.games.schedule({
             ...rest,
+            /* Validated here rather than by the route schema: each mode has
+             * its own config schema, and only the registry knows which. */
+            modes: modes ? resolveModeConfigs(modes) : [],
             startsAt: new Date(startsAt),
             endsAt: endsAt != null ? new Date(endsAt) : null,
         });
