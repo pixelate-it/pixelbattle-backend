@@ -1,5 +1,6 @@
 import type { FastifyRequest } from "fastify";
-import { EntityNotFoundError, NotTagOwnerError } from "@core/errors/api";
+import { NotTagOwnerError } from "./errors";
+import { EntityNotFoundError } from "@core/errors/api";
 import { TagJoinMode, type MongoTag } from "./entity";
 
 export type TagFilter = Partial<Pick<MongoTag, "_id" | "name">>;

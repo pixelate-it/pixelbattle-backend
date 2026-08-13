@@ -5,7 +5,7 @@ import {
     IncompatibleModesError,
     InvalidModeConfigError,
     UnknownModeError,
-} from "@core/errors/api";
+} from "./errors";
 import type { GameModeConfig } from "@modules/game/entity";
 import { decay } from "./modes/decay";
 import { infection } from "./modes/infection";

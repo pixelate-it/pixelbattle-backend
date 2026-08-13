@@ -1,7 +1,8 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { isModeId } from "@shared";
-import { InvalidGameStateError, UnknownModeError } from "@core/errors/api";
+import { InvalidGameStateError } from "../errors";
+import { UnknownModeError } from "@modules/modes/errors";
 import { resolveModeConfigs } from "@modules/modes";
 import { MAX_TRIAL_MS, MIN_TRIAL_MS } from "../entity";
 import { serializeGame } from "./serialize";

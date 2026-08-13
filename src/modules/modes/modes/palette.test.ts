@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ColorNotAllowedError } from "@core/errors/websocket";
+import { ColorNotAllowedError } from "@modules/canvas/errors.ws";
 import { composePlacement } from "../compose";
 import type { BoundMode, Placement } from "../types";
 import { palette, type PaletteConfig } from "./palette";

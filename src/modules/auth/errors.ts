@@ -1,4 +1,4 @@
-import { ApiError } from "../base.error";
+import { ApiError } from "@core/errors";
 
 export class AuthLoginError extends ApiError {
     public message = "Please return to the login page and try again";

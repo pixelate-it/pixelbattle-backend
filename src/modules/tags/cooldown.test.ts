@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { config } from "@core/config";
-import { TagDisbandCooldownError, TagNameTakenError } from "@core/errors/api";
+import { TagDisbandCooldownError, TagNameTakenError } from "./errors";
 import { UserRole } from "@modules/users/entity";
 import { post } from "./routes/post.route";
 

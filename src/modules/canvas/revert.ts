@@ -3,7 +3,7 @@ import { chunk } from "es-toolkit";
 import { config } from "@core/config";
 import { Envelope } from "@proto";
 import { broadcast } from "@utils";
-import { RollbackTooLargeError } from "@core/errors/api";
+import { RollbackTooLargeError } from "./errors";
 import { planRollback } from "./rollback";
 import { readRecordingEvents, recordingPath } from "./reader";
 import { BROADCAST_CHUNK } from "./types";

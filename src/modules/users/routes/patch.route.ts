@@ -1,12 +1,11 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
+import { NotEnoughPrivilegesError, UsernameTakenError } from "../errors";
 import {
-    EntityNotFoundError,
-    NotEnoughPrivilegesError,
     AvatarRegionError,
     AvatarShapeError,
     AvatarSizeError,
-    UsernameTakenError,
+    EntityNotFoundError,
 } from "@core/errors/api";
 import { UserRole } from "../entity";
 import {

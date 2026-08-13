@@ -1,4 +1,4 @@
-import { ColorNotAllowedError } from "@core/errors/websocket";
+import { ColorNotAllowedError } from "@modules/canvas/errors.ws";
 import type { GameMode } from "../types";
 
 export interface PaletteConfig {

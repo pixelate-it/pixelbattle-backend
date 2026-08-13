@@ -1,10 +1,8 @@
 import { type WebSocketOperation } from "@core/app";
 import { EntityNotFoundError } from "@core/errors/api";
-import { UserNotFoundError, UserCooldownError } from "@core/errors/websocket";
-import {
-    GameNotRunningError,
-    PixelOutOfBoundsError,
-} from "@core/errors/websocket";
+import { UserCooldownError, UserNotFoundError } from "@modules/users/errors.ws";
+import { PixelOutOfBoundsError } from "../errors.ws";
+import { GameNotRunningError } from "@modules/game/errors.ws";
 // Leaf import, not the barrel: the game module's routes import the canvas
 // module, so going through @modules/game would close an import cycle.
 import { GameStatus } from "@modules/game/entity";

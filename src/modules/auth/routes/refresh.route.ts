@@ -1,4 +1,4 @@
-import { NotAuthorizedError } from "@core/errors/api";
+import { NotAuthorizedError } from "../errors";
 import type { RouteOptions } from "fastify";
 import { accessTokenParameters, refreshTokenParameters } from "../constants";
 
