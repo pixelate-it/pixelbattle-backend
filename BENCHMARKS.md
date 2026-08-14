@@ -528,6 +528,73 @@ transport, and it is what removes the ceiling a season is actually hitting.
 - `setPixel`, the recording and the cooldown are not in the harness. §1–§7 cover
   those; this section is the fanout alone.
 
+---
+
+## 9. How many players it carries, and how it fails
+
+§8 measures the cost of a frame. This measures the thing an operator actually
+asks: how many people can be placing before it stops working, and what "stops
+working" looks like.
+
+**Method:** `bench/stress.ts` — the real `PlacementPublisher` and `broadcast()`,
+the harness' sockets in the real `clients.all`, every client placing once per
+cooldown, so offered placements/s equals the client count. Each placement sends
+a unicast ack to the client that placed it (round-robin) and hands its id to
+the publisher, which is what `announce()` does. 15 s per point, cooldown
+1000 ms, 50 ms tick.
+
+| clients | offered |    served | CPU  | socket queue | publisher queue | dropped |
+| ------- | ------: | --------: | ---- | -----------: | --------------: | ------: |
+| 1,000   | 1,000/s |   1,000/s | 53%  |            0 |               — |       0 |
+| 2,000   | 2,004/s |   1,997/s | 77%  |            0 |               — |       0 |
+| 3,000   | 3,000/s |   2,994/s | 98%  |            0 |               — |       0 |
+| 4,000   | 4,002/s | **857/s** | 100% |            0 |           91 px |       0 |
+| 5,000   | 5,004/s |  **15/s** | 99%  |            0 |            0 px |       0 |
+| 6,000   | 6,000/s |  **12/s** | 100% |            0 |            0 px |       0 |
+
+**The knee is between 3,000 and 4,000**, and past it the fall is steep rather
+than gentle.
+
+### It does not accumulate and it does not crash
+
+Worth being precise about, because the intuition is usually the other way. At
+every point above — including 6,000 clients, where 12 placements a second get
+through out of 6,000 — **no socket holds any queue at all, the publisher holds
+none, nothing is dropped, and every client stays connected.**
+
+That follows from the shape of the loop rather than from luck: writing to the
+sockets _is_ the bottleneck and it is synchronous, so the server cannot queue
+work faster than it drains it. Overload turns into **latency, not memory**. The
+process pins one core and serves less and less, and the player sees pixels that
+do not appear rather than an error.
+
+Which also means the backpressure limit from §8 never fires here, and should
+not be expected to: it is for one client reading slower than the server writes,
+which is a different failure from the server being out of core. **There is no
+protection against the second one**, and its symptom is silence.
+
+### Two caveats, without which the numbers mislead
+
+- **The clients share the machine.** Six Bun processes hold up to 6,000 sockets
+  and take ~100k frames/s on the same 12 threads. At 5,000+ the harness is near
+  saturation itself, so the collapse to 12–15/s is the right direction with an
+  overstated magnitude. The points up to 3,000 are barely affected.
+- An earlier version of the harness bounded its run by a step count rather than
+  by the clock, which past saturation simply never finished — 15 s of offered
+  load ran for over five minutes. That is a property of the harness and not of
+  the server; it is fixed, and it is worth knowing before reading any run that
+  takes suspiciously long. Its sibling mistake was sampling the queue every Nth
+  step, which past saturation samples about nine times and reports "no queue"
+  when it means "never looked".
+
+### What moves it
+
+The tick costs `clients` writes every 50 ms whatever the cooldown, so this
+ceiling is now about **viewers, not placements** — 3,000 people watching cost
+the same at a 500 ms cooldown as at a 5 s one. Which is why the next thing to do
+is `server.publish` (§8): at 0.78 µs against 11.5 µs per client it is aimed
+exactly at the number that runs out here.
+
 ## Recommendations
 
 **Done:** the dirty flag and `compressionLevel: 6` (§3).
