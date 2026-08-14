@@ -1,161 +1,40 @@
 import fp from "fastify-plugin";
-import fastifyWebsocket, { type WebSocket } from "@fastify/websocket";
-import type { FastifyBaseLogger } from "fastify";
+import fastifyWebsocket from "@fastify/websocket";
 import { throttle } from "es-toolkit";
-import { WebSocketError } from "@core/errors";
 import { bindUser } from "@core/hooks";
-import { Envelope, ErrorCode } from "@proto";
+import { Envelope } from "@proto";
 import {
     backpressureDrops,
     broadcast,
     getIpAddress,
     metrics,
     pow,
-    TemporaryId,
-    webhook,
 } from "@utils";
-import { EscalatingLockout } from "@utils/cooldown";
 import { SocketCloseCode } from "@protocol";
-import type { WebSocketOperation, WebSocketOperationsMap } from "./types";
+import { config } from "@core/config";
 
 import { ping } from "@modules/root";
 import { cooldownUntil, pixel } from "@modules/canvas";
-import { config } from "@core/config";
 
-const isValidPacket = (length: number) => length >= 8 && length <= 256;
+import { clients, onlineCount } from "./clients";
+import {
+    admit,
+    createSocketState,
+    disposeSocketState,
+    handleEnvelope,
+    handleHandshake,
+    openSocket,
+    releaseIpSlot,
+    violation,
+} from "./lifecycle";
+import { SOCKET_OPEN } from "./types";
+import type { WebSocketOperation, WebSocketOperationsMap } from "./types";
+import type { WebSocket } from "@fastify/websocket";
+
 const list: WebSocketOperation[] = [ping, pixel];
 const operations: WebSocketOperationsMap = new Map(
     list.map(({ payload, handler }) => [payload, handler]),
 );
-
-const connectionsByIp = new Map<string, number>();
-
-const ipLockout = new EscalatingLockout<string>(
-    config.security.websocket.lockout,
-);
-
-/* Why a strike was recorded. Carried into the log line and the webhook because
- * a lockout is reported by the player it hit ("I just opened the site and got
- * blocked"), and without this the server cannot say which rule fired - the
- * lockout is the only thing that leaves a trace, three strikes after the fact. */
-export type ViolationReason =
-    | "origin_missing"
-    | "pow_nonce"
-    | "pow_malformed"
-    | "non_binary"
-    | "packet_size"
-    | "rate_limit"
-    | "missing_timestamp"
-    | "payload_shape"
-    | "unknown_operation"
-    | "decode_failed";
-
-// Records a violation and, only when it actually arms or escalates a lockout,
-// fires the (optional) security webhook. Fire-and-forget with a swallowed
-// catch so a webhook hiccup never touches the socket path.
-function violation(
-    ip: string,
-    reason: ViolationReason,
-    log: FastifyBaseLogger,
-) {
-    const transition = ipLockout.recordViolation(ip);
-
-    /* Safe to label: ViolationReason is a closed union, so this cannot grow
-     * with traffic the way a label carrying an address would. */
-    metrics.ws.violations.inc(reason);
-
-    log.warn(
-        {
-            ip,
-            reason,
-            strikes: ipLockout.activeViolationCount(ip),
-            lockedOut: transition !== null,
-        },
-        "ws.violation",
-    );
-
-    if (transition)
-        webhook.security
-            .lockout({
-                ip,
-                reason,
-                tier: transition.tier,
-                durationMs: transition.durationMs,
-            })
-            .catch(() => {});
-}
-
-/**
- * Tracks how far one connection's clock sits from ours, and returns the offset
- * to carry into the next envelope.
- *
- * This used to be an enforcement rule: an envelope stamped outside
- * `maxPastDrift`/`maxFutureDrift` of server time closed the socket **and** cost
- * the address a strike. That made the player's wall clock a protocol
- * requirement, which is not something a player has any control over - a Windows
- * desktop resyncs about once a week and is routinely seconds fast, and every
- * frame it sends in that state is a strike. Three of them - a reload, a tab
- * switch, an "online" event - and the whole address is locked out of the game
- * for escalating minutes, having done nothing. A network stall gets there the
- * same way from the other side: frames already queued in the send buffer land
- * with timestamps as old as the stall.
- *
- * Nothing on the server reads this timestamp - it feeds no cooldown, no
- * ordering, no persistence - so the only thing enforcement bought was the
- * replay of a frame inside a live socket, which the per-user cooldown already
- * bounds. It is telemetry now: the skew is logged (once per connection, plus
- * any later jump) so a desynced population stays visible, and the offset is
- * re-based on each jump so a clock that steps mid-session doesn't spam.
- */
-function observeClock({
-    clientTimestamp,
-    previousOffset,
-    ip,
-    log,
-}: {
-    clientTimestamp: number;
-    previousOffset: number | null;
-    ip: string;
-    log: FastifyBaseLogger;
-}): number {
-    const { maxPastDrift, maxFutureDrift } = config.security.websocket;
-    const offset = clientTimestamp - Date.now();
-
-    // First envelope: this is the connection's baseline, whatever it is.
-    if (previousOffset === null) {
-        if (offset > maxFutureDrift || offset < -maxPastDrift)
-            log.info({ ip, offsetMs: offset }, "ws.clock_skew");
-
-        return offset;
-    }
-
-    if (
-        offset > previousOffset + maxFutureDrift ||
-        offset < previousOffset - maxPastDrift
-    )
-        log.info(
-            { ip, offsetMs: offset, previousOffsetMs: previousOffset },
-            "ws.clock_jump",
-        );
-
-    return offset;
-}
-
-function acquireIpSlot(ip: string): boolean {
-    const current = connectionsByIp.get(ip) ?? 0;
-    if (current >= config.security.websocket.maxConnectionsPerIp) return false;
-
-    connectionsByIp.set(ip, current + 1);
-    return true;
-}
-
-function releaseIpSlot(ip: string) {
-    const current = connectionsByIp.get(ip);
-    if (!current) return;
-
-    if (current <= 1) connectionsByIp.delete(ip);
-    else connectionsByIp.set(ip, current - 1);
-}
 
 export const websocket = fp(
     async function websocket(app) {
@@ -184,8 +63,10 @@ export const websocket = fp(
          * that ever stops being true, move it into the publisher's tick. */
         metrics.ws.bufferedMax.bind(() => {
             let most = 0;
-            for (const client of clients.all)
-                if (client.bufferedAmount > most) most = client.bufferedAmount;
+            for (const client of clients.all) {
+                const buffered = (client as WebSocket).bufferedAmount;
+                if (buffered > most) most = buffered;
+            }
             return most;
         });
 
@@ -228,57 +109,26 @@ export const websocket = fp(
                 (socket, request) => {
                     const ip = getIpAddress(request);
 
-                    if (ipLockout.isLockedOut(ip)) {
-                        /* The remaining time rides along in the close reason so
-                         * the client can say how long it is out for and come
-                         * back on its own when it expires, instead of leaving
-                         * the tab dead until someone thinks to reload. */
-                        socket.close(
-                            SocketCloseCode.LOCKED_OUT,
-                            String(ipLockout.remainingLockoutMs(ip)),
-                        );
-                        return;
-                    }
-
-                    if (!acquireIpSlot(ip)) {
-                        socket.close(1008, "too many connections");
+                    const admitted = admit(ip);
+                    if (!admitted.ok) {
+                        socket.close(admitted.code, admitted.reason);
                         return;
                     }
 
                     socket.binaryType = "arraybuffer";
-                    const tid = new TemporaryId();
-                    const challenge = pow.generate();
-                    const difficulty = pow.getDifficulty({
-                        onlineCount: clients.all.size,
-                        ipConnectionCount: connectionsByIp.get(ip) ?? 0,
-                        recentLockouts: ipLockout.lockoutTier(ip),
+
+                    const state = createSocketState({
+                        app: request.server,
+                        user: request.user,
+                        auth: request.auth,
+                        ip,
+                        log: request.log,
                     });
 
-                    socket.send(
-                        JSON.stringify({
-                            challenge,
-                            difficulty,
-                        }),
-                    );
-
-                    let solved = false;
-                    let rotationTimer: ReturnType<typeof setTimeout>;
-                    let messagesSinceConnect = 0;
-
-                    // Not a violation: a handshake that never completes is a
-                    // slow device, not an attack - and the difficulty this
-                    // connection was issued is a server-side decision the
-                    // client had no say in. Punishing it means every phone
-                    // that misses the window feeds the very signal that
-                    // raises the difficulty further. The unsolved socket
-                    // costs one connection slot, which `maxConnectionsPerIp`
-                    // already bounds.
-                    const timeout = setTimeout(() => {
-                        if (!solved) socket.close(1008, "pow timeout");
-                    }, pow.TIMEOUT);
+                    openSocket(socket, state);
 
                     socket.once("close", () => {
-                        /* Reported here rather than from broadcast(), which has
+                        /* Reported here rather than from the fanout, which has
                          * neither a logger nor the address. Not a violation:
                          * being on a slow link is not something the player
                          * chose, and the drop already costs them a reconnect. */
@@ -308,205 +158,23 @@ export const websocket = fp(
 
                         broadcastOnline();
 
-                        clearTimeout(timeout);
-                        clearTimeout(rotationTimer);
+                        disposeSocketState(state);
                     });
 
                     socket.once("message", (data: ArrayBuffer) => {
-                        try {
-                            const text = new TextDecoder().decode(data);
-                            const { nonce } = JSON.parse(text);
+                        if (!handleHandshake(socket, state, data)) return;
 
-                            if (
-                                !nonce ||
-                                !pow.check(challenge, nonce, difficulty)
-                            ) {
-                                violation(ip, "pow_nonce", request.log);
-                                return socket.close(1008);
-                            }
+                        socket.on("message", (data: Uint8Array, isBinary) =>
+                            handleEnvelope(
+                                socket,
+                                state,
+                                operations,
+                                data,
+                                isBinary,
+                            ),
+                        );
 
-                            solved = true;
-                            clearTimeout(timeout);
-                        } catch {
-                            violation(ip, "pow_malformed", request.log);
-                            return socket.close(1007);
-                        }
-
-                        rotationTimer = setTimeout(() => {
-                            socket.close(
-                                SocketCloseCode.SERVICE_RESTART,
-                                "session rotation",
-                            );
-                        }, config.security.websocket.rotation.intervalMs);
-
-                        let messageWindowStart = Date.now();
-                        let messageCount = 0;
-                        /* This connection's clock as observed, not as assumed:
-                         * see `observeClock` below. */
-                        let clockOffset: number | null = null;
-
-                        socket.on("message", (data: Uint8Array, isBinary) => {
-                            try {
-                                if (!isBinary) {
-                                    violation(ip, "non_binary", request.log);
-                                    return socket.close(1003);
-                                }
-                                if (!isValidPacket(data.byteLength)) {
-                                    violation(ip, "packet_size", request.log);
-                                    return socket.close(1007);
-                                }
-
-                                const now = Date.now();
-                                if (now - messageWindowStart >= 1000) {
-                                    messageWindowStart = now;
-                                    messageCount = 0;
-                                }
-
-                                if (
-                                    ++messageCount >
-                                    config.security.websocket
-                                        .maxMessagesPerSecond
-                                ) {
-                                    violation(ip, "rate_limit", request.log);
-                                    return socket.close(1008, "rate limit");
-                                }
-
-                                const message = Envelope.decode(data);
-
-                                if (!message.timestamp) {
-                                    violation(
-                                        ip,
-                                        "missing_timestamp",
-                                        request.log,
-                                    );
-                                    return socket.close(1003);
-                                }
-
-                                clockOffset = observeClock({
-                                    clientTimestamp: Number(message.timestamp),
-                                    previousOffset: clockOffset,
-                                    ip,
-                                    log: request.log,
-                                });
-
-                                if (message.payload !== "client") {
-                                    violation(ip, "payload_shape", request.log);
-                                    return socket.close(1003);
-                                }
-
-                                const { op } = message.client;
-                                if (op === undefined || !operations.has(op)) {
-                                    violation(
-                                        ip,
-                                        "unknown_operation",
-                                        request.log,
-                                    );
-                                    return socket.close(1003);
-                                }
-
-                                const shouldRotate =
-                                    ++messagesSinceConnect >=
-                                    config.security.websocket.rotation
-                                        .maxMessages;
-                                if (shouldRotate) clearTimeout(rotationTimer);
-
-                                const dispatched = operations.get(op)!({
-                                    socket,
-                                    request,
-                                    message,
-                                    tid,
-                                }).catch((err) => {
-                                    /* Anything that is not a WebSocketError is
-                                     * a bug in the handler, and it used to be
-                                     * logged and dropped. The client is
-                                     * waiting on a correlated ack, though, so
-                                     * dropping it is not "the request failed"
-                                     * but "the connection went quiet": five
-                                     * seconds later the frontend gives up on
-                                     * the socket, reconnects into the same
-                                     * bug, and after ten of those tells the
-                                     * player they have no connection. One bad
-                                     * handler should cost one refused
-                                     * placement, not the session. */
-                                    if (!(err instanceof WebSocketError))
-                                        request.log.error(
-                                            { err, op },
-                                            "ws.operation_failed",
-                                        );
-
-                                    if (socket.readyState !== socket.OPEN)
-                                        return;
-
-                                    const errorMessage = Envelope.encode({
-                                        id: tid.nextId,
-                                        timestamp: Date.now(),
-                                        correlationId: message.id,
-                                        error:
-                                            err instanceof WebSocketError
-                                                ? buildError(err)
-                                                : // Nothing more specific to
-                                                  // say: the client's own
-                                                  // fallback copy covers it.
-                                                  {
-                                                      code: ErrorCode.ERROR_CODE_UNSPECIFIED,
-                                                  },
-                                    }).finish();
-
-                                    socket.send(errorMessage);
-                                });
-
-                                if (shouldRotate)
-                                    dispatched.finally(() =>
-                                        socket.close(
-                                            SocketCloseCode.SERVICE_RESTART,
-                                            "session rotation",
-                                        ),
-                                    );
-                            } catch {
-                                violation(ip, "decode_failed", request.log);
-                                socket.close(1007);
-                            }
-                        });
-
-                        clients.all.add(socket);
-                        if (request.user) {
-                            const existing = clients.auth.get(request.user._id);
-                            if (
-                                existing &&
-                                existing.readyState === existing.OPEN
-                            ) {
-                                existing.close(
-                                    SocketCloseCode.DUPLICATE_SESSION,
-                                );
-                            }
-                            clients.auth.set(request.user._id, socket);
-
-                            /* A reload empties the client's countdown - it is
-                             * held in memory - so without this the only way it
-                             * learns it still owes a wait is by placing a pixel
-                             * and being refused. One wasted click after every
-                             * refresh. Sent only when something is actually
-                             * owed: absent means "nothing", not "unknown".
-                             *
-                             * `timestamp` rides along for the same reason the
-                             * ack's does: the deadline is in our clock, and the
-                             * client re-anchors it against ours rather than
-                             * trusting the two to agree. */
-                            const until = cooldownUntil(request.user._id);
-                            if (until !== undefined) {
-                                socket.send(
-                                    Envelope.encode({
-                                        id: tid.nextId,
-                                        timestamp: Date.now(),
-                                        server: {
-                                            user: { cooldownUntil: until },
-                                        },
-                                    }).finish(),
-                                );
-                            }
-                        }
-
-                        broadcastOnline();
+                        register(socket, state.connection.user, state);
                     });
                 },
             );
@@ -515,32 +183,45 @@ export const websocket = fp(
     { name: "websocket", dependencies: [] },
 );
 
-export const clients = {
-    all: new Set<WebSocket>(),
-    auth: new Map<bigint, WebSocket>(),
-};
-
 /**
- * The number shown to players as "online".
- *
- * Signed-in players, not open sockets. `clients.all` counts connections, and a
- * connection is free: a browser with sixty tabs of the canvas open is sixty
- * entries in it, and one person. That is not a hypothetical - it is how the
- * counter was first found to be wrong - and nothing bounds it except
- * `maxConnectionsPerIp`, which is sized for a household rather than for the
- * honesty of a number on the header.
- *
- * `clients.auth` is keyed by user id and holds at most one socket per account
- * (the duplicate-session kick sees to that), so it is a count of people by
- * construction. Signed-out spectators are not counted at all - there is no
- * identity to count them by, and an anonymous socket is exactly the one that
- * costs nothing to open.
- *
- * Deliberately *not* what feeds `pow.getDifficulty`: that one is a load
- * signal, and load is made of sockets.
+ * Puts a solved connection on the books, kicking whatever the same player had
+ * open before it.
  */
-export function onlineCount() {
-    return clients.auth.size;
+function register(
+    socket: WebSocket,
+    user: { _id: bigint } | null,
+    state: ReturnType<typeof createSocketState>,
+) {
+    clients.all.add(socket);
+
+    if (user) {
+        const existing = clients.auth.get(user._id);
+        if (existing && existing.readyState === SOCKET_OPEN)
+            existing.close(SocketCloseCode.DUPLICATE_SESSION);
+
+        clients.auth.set(user._id, socket);
+
+        /* A reload empties the client's countdown - it is held in memory - so
+         * without this the only way it learns it still owes a wait is by
+         * placing a pixel and being refused. One wasted click after every
+         * refresh. Sent only when something is actually owed: absent means
+         * "nothing", not "unknown".
+         *
+         * `timestamp` rides along for the same reason the ack's does: the
+         * deadline is in our clock, and the client re-anchors it against ours
+         * rather than trusting the two to agree. */
+        const until = cooldownUntil(user._id);
+        if (until !== undefined)
+            socket.send(
+                Envelope.encode({
+                    id: state.tid.nextId,
+                    timestamp: Date.now(),
+                    server: { user: { cooldownUntil: until } },
+                }).finish(),
+            );
+    }
+
+    broadcastOnline();
 }
 
 /**
@@ -595,15 +276,3 @@ const broadcastOnline = throttle(() => {
         }).finish(),
     );
 }, ONLINE_BROADCAST_MS);
-
-function buildError(err: WebSocketError) {
-    const payload: any = { code: err.statusCode };
-    if (err.data?.until) payload.cooldown = { until: err.data.until };
-    if (err.data?.max) payload.bounds = { max: err.data.max };
-    /* Length-checked rather than truthiness-checked: `details` is a oneof, so
-     * setting an empty palette would still claim that branch and tell the
-     * client its season allows no colors at all. */
-    const colors = err.data?.colors;
-    if (Array.isArray(colors) && colors.length) payload.palette = { colors };
-    return payload;
-}

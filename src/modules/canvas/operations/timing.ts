@@ -1,7 +1,7 @@
 import { config } from "@core/config";
+import type { SocketConnection } from "@core/app";
 import type { MongoUser } from "@modules/users";
 import { webhook } from "@utils";
-import type { FastifyRequest } from "fastify";
 
 const SWEEP_IDLE_MS = 30 * 60 * 1000;
 
@@ -84,7 +84,7 @@ export function assessTiming(state: TimingState, now: number): TimingVerdict {
  */
 export function timingPenalty(
     user: MongoUser,
-    request: FastifyRequest,
+    connection: SocketConnection,
 ): number {
     const now = Date.now();
     const state = timing.get(user._id);
@@ -93,7 +93,7 @@ export function timingPenalty(
         timing.set(user._id, {
             lastAt: now,
             streak: 0,
-            expected: request.server.game.cooldown,
+            expected: connection.app.game.cooldown,
         });
         return 0;
     }
@@ -109,7 +109,7 @@ export function timingPenalty(
      * wants the log. */
     if (verdict.streak < config.security.timing.streakThreshold) return 0;
 
-    request.server.log.info(
+    connection.log.info(
         {
             id: user._id.toString(),
             streak: verdict.streak,

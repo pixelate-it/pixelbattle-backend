@@ -2,6 +2,7 @@ import { clients } from "@core/app";
 import { config } from "@core/config";
 import { SocketCloseCode } from "@protocol";
 import { metrics } from "./metrics";
+import { SOCKET_OPEN, type AppSocket } from "@core/app/types";
 import type { WebSocket } from "@fastify/websocket";
 
 /**
@@ -12,7 +13,7 @@ import type { WebSocket } from "@fastify/websocket";
  * one to the other. A `WeakMap` because the key is the socket itself and the
  * entry should die with it.
  */
-export const backpressureDrops = new WeakMap<WebSocket, number>();
+export const backpressureDrops = new WeakMap<AppSocket, number>();
 
 /**
  * Where a broadcast frame actually goes.
@@ -41,8 +42,14 @@ export const socketFanout: Fanout = {
     publish(frame) {
         const startedAt = performance.now();
 
-        for (const client of clients.all) {
-            if (client.readyState !== client.OPEN) continue;
+        for (const socket of clients.all) {
+            /* The one place that needs more of a socket than `AppSocket` says:
+             * `bufferedAmount` is how ws spells its outbound queue, and this
+             * fanout is the ws one. Bun's server answers the same question
+             * through its own config - see the transport plan. */
+            const client = socket as WebSocket;
+
+            if (client.readyState !== SOCKET_OPEN) continue;
 
             /* Deleting the current entry of a Set mid-iteration is safe, and
              * the close handler's delete lands later anyway - this does not

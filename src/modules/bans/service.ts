@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { clients } from "@core/app";
 import { Envelope } from "@proto";
+import { SOCKET_OPEN } from "@core/app/types";
 
 export class BanService {
     private interval?: Timer;
@@ -31,7 +32,7 @@ export class BanService {
             );
 
             const ws = clients.auth.get(ban.player);
-            if (ws && ws.readyState === ws.OPEN) {
+            if (ws && ws.readyState === SOCKET_OPEN) {
                 const message = Envelope.encode({
                     id: 0,
                     timestamp: Date.now(),
