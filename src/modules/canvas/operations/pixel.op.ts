@@ -51,7 +51,16 @@ async function authorize(connection: SocketConnection): Promise<MongoUser> {
     const session = await connection.app.repository.sessions.findById(
         BigInt(auth.sid),
     );
-    if (!session) throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
+
+    /* Both halves, not just existence. A token names a user *and* a session,
+     * and until this checked the pair, "your session was revoked" only meant
+     * "some session, belonging to anybody, is gone" - so a token pairing one
+     * account's `sub` with another's live `sid` was accepted as that account.
+     * Forging one needs the signing key, so this was never reachable from
+     * outside; it is checked because "this session is yours" is the invariant
+     * the revocation path is built on, not because an attacker had a way in. */
+    if (!session || session.userId !== connection.user._id)
+        throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
 
     const user = await connection.app.repository.users.findById(
         connection.user._id,

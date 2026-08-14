@@ -328,13 +328,22 @@ export function handleEnvelope(
 
         const message = Envelope.decode(data);
 
-        if (!message.timestamp) {
+        /* Compared as a number, not for truthiness. `timestamp` is an int64,
+         * which protobufjs decodes into a `Long` object - and an object is
+         * truthy even when it holds zero, so `!message.timestamp` was false
+         * for an envelope that carried no timestamp at all. The rule read as
+         * enforced and was dead: `missing_timestamp` could not be reached, and
+         * a frame with no timestamp went through to `observeClock`, where it
+         * looked like a client whose clock is off by the entire Unix epoch. */
+        const timestamp = Number(message.timestamp);
+
+        if (!timestamp) {
             violation(ip, "missing_timestamp", log);
             return socket.close(1003);
         }
 
         state.clockOffset = observeClock({
-            clientTimestamp: Number(message.timestamp),
+            clientTimestamp: timestamp,
             previousOffset: state.clockOffset,
             ip,
             log,
