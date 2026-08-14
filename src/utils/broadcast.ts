@@ -7,7 +7,7 @@ import type { WebSocket } from "@fastify/websocket";
 /**
  * How far behind a socket was when it was dropped for backpressure.
  *
- * `broadcast()` has no logger and no address to log against, and the close
+ * The fanout has no logger and no address to log against, and the close
  * handler in `core/app/websocket.ts` has both - so the number rides here from
  * one to the other. A `WeakMap` because the key is the socket itself and the
  * entry should die with it.
@@ -15,45 +15,74 @@ import type { WebSocket } from "@fastify/websocket";
 export const backpressureDrops = new WeakMap<WebSocket, number>();
 
 /**
- * Sends a message to every connected client.
+ * Where a broadcast frame actually goes.
  *
- * A socket that has fallen `maxBufferedBytes` behind is closed instead of
- * written to. Skipping the write alone would leave it desynced in silence -
- * missing pixels forever with nothing to tell it so - whereas a close is a
- * reconnect, and a reconnect refetches the canvas. `SERVICE_RESTART` because
- * that is already the code the frontend reconnects on without surfacing an
- * error, which is exactly the behaviour a client this far behind wants; the
- * server's log is where the two cases are told apart, not the client.
+ * One method, taking one frame for everybody, because that is the whole of
+ * what a transport has to be able to do - and deliberately no per-client
+ * variant: a frame built per socket is the one thing a native topic publish
+ * cannot express, and nothing needs it since placements started going out in
+ * batches (`PlacementPublisher`). The ack that used to want it is a unicast
+ * `socket.send` now.
  */
-export function broadcast(
-    message:
-        | Uint8Array<ArrayBufferLike>
-        | ((client?: WebSocket) => Uint8Array<ArrayBufferLike>),
-) {
-    const startedAt = performance.now();
+export interface Fanout {
+    /** Sends one frame to every connected client. */
+    publish(frame: Uint8Array<ArrayBufferLike>): void;
+}
 
-    for (const client of clients.all) {
-        if (client.readyState !== client.OPEN) continue;
+/**
+ * The fanout every socket library can do: walk the connections and write to
+ * each one.
+ *
+ * This is what runs out first at scale - ~11.5 µs per client per frame, see
+ * BENCHMARKS.md §8 and §9 - and it is the reason `Fanout` is an interface at
+ * all.
+ */
+export const socketFanout: Fanout = {
+    publish(frame) {
+        const startedAt = performance.now();
 
-        /* Deleting the current entry of a Set mid-iteration is safe, and the
-         * close handler's delete lands later anyway - this does not need a
-         * copy of the set. */
-        if (
-            client.bufferedAmount > config.security.websocket.maxBufferedBytes
-        ) {
-            backpressureDrops.set(client, client.bufferedAmount);
-            metrics.ws.backpressureDrops.inc();
-            client.close(SocketCloseCode.SERVICE_RESTART);
-            continue;
+        for (const client of clients.all) {
+            if (client.readyState !== client.OPEN) continue;
+
+            /* Deleting the current entry of a Set mid-iteration is safe, and
+             * the close handler's delete lands later anyway - this does not
+             * need a copy of the set. */
+            if (
+                client.bufferedAmount >
+                config.security.websocket.maxBufferedBytes
+            ) {
+                backpressureDrops.set(client, client.bufferedAmount);
+                metrics.ws.backpressureDrops.inc();
+                client.close(SocketCloseCode.SERVICE_RESTART);
+                continue;
+            }
+
+            client.send(frame);
+
+            metrics.ws.framesSent.inc();
+            metrics.ws.bytesSent.inc(frame.length);
         }
 
-        const frame = typeof message === "function" ? message(client) : message;
+        metrics.ws.fanoutSeconds.observe(
+            (performance.now() - startedAt) / 1000,
+        );
+    },
+};
 
-        client.send(frame);
+let current: Fanout = socketFanout;
 
-        metrics.ws.framesSent.inc();
-        metrics.ws.bytesSent.inc(frame.length);
-    }
+/**
+ * Points every future broadcast at a different transport.
+ *
+ * The seam exists so that swapping the socket library is a registration rather
+ * than a rewrite of every caller, and so that a test can watch what was sent
+ * without standing up sockets at all.
+ */
+export function setFanout(next: Fanout) {
+    current = next;
+}
 
-    metrics.ws.fanoutSeconds.observe((performance.now() - startedAt) / 1000);
+/** Sends a message to every connected client. */
+export function broadcast(message: Uint8Array<ArrayBufferLike>) {
+    current.publish(message);
 }

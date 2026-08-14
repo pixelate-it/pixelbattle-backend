@@ -1,8 +1,13 @@
-import { describe, it, expect, beforeEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { clients } from "@core/app";
 import { config } from "@core/config";
 import { SocketCloseCode } from "@protocol";
-import { backpressureDrops, broadcast } from "./broadcast";
+import {
+    backpressureDrops,
+    broadcast,
+    setFanout,
+    socketFanout,
+} from "./broadcast";
 
 const OPEN = 1;
 const CLOSING = 2;
@@ -38,6 +43,8 @@ const frame = new Uint8Array([1, 2, 3]);
 const limit = config.security.websocket.maxBufferedBytes;
 
 beforeEach(() => clients.all.clear());
+// Module state: a test that swaps it must not leave it swapped.
+afterEach(() => setFanout(socketFanout));
 
 describe("broadcast", () => {
     it("sends one frame to every open socket", () => {
@@ -49,14 +56,22 @@ describe("broadcast", () => {
         expect(b.sent).toEqual([frame]);
     });
 
-    it("builds a per-client frame when given a function", () => {
-        const [a, b] = connect(socket(), socket());
-        const mine = new Uint8Array([9]);
+    /* The seam the transport swap rides on: callers keep calling broadcast(),
+     * and what a frame is written to is a registration. */
+    it("goes wherever the installed fanout says", () => {
+        const [client] = connect(socket());
+        const elsewhere: Uint8Array[] = [];
 
-        broadcast((client) => (client === (a as never) ? mine : frame));
+        setFanout({ publish: (sent) => void elsewhere.push(sent) });
+        broadcast(frame);
 
-        expect(a.sent).toEqual([mine]);
-        expect(b.sent).toEqual([frame]);
+        expect(elsewhere).toEqual([frame]);
+        expect(client.sent).toEqual([]);
+
+        setFanout(socketFanout);
+        broadcast(frame);
+
+        expect(client.sent).toEqual([frame]);
     });
 
     it("skips a socket that is not open", () => {
