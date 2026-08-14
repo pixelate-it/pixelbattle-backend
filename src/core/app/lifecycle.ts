@@ -169,6 +169,8 @@ export function ipConnectionCount(ip: string) {
  */
 export interface SocketState {
     connection: SocketConnection;
+    /** Whether this socket holds a per-IP connection slot to give back. */
+    slotHeld: boolean;
     tid: TemporaryId;
     challenge: string;
     difficulty: number;
@@ -185,6 +187,7 @@ export interface SocketState {
 export function createSocketState(connection: SocketConnection): SocketState {
     return {
         connection,
+        slotHeld: false,
         tid: new TemporaryId(),
         challenge: pow.generate(),
         difficulty: pow.getDifficulty({
