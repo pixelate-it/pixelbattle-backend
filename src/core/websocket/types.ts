@@ -12,7 +12,7 @@ export const SOCKET_OPEN = 1;
  * Deliberately three members: every socket library has them, so an operation
  * written against this survives the library underneath it changing. Anything
  * richer - topics, per-socket data, buffered byte counts - belongs to the
- * transport and stays in `core/app/websocket.ts`.
+ * transport and stays in `plugin.ts`.
  */
 export interface AppSocket {
     readonly readyState: number;

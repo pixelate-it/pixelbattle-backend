@@ -3,14 +3,8 @@ import "./extends";
 import fastify from "fastify";
 import pino from "pino";
 import { konsole } from "@utils";
-import {
-    errorHandler,
-    hooks,
-    plugins,
-    repository,
-    routes,
-    websocket,
-} from "@core/app";
+import { errorHandler, hooks, plugins, repository, routes } from "@core/app";
+import { websocket } from "@core/websocket/plugin";
 
 /* Each domain now registers itself. `modes` is a leaf import rather than a
  * barrel one - see the note in that file. */

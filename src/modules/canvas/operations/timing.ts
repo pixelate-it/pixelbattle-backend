@@ -1,5 +1,5 @@
 import { config } from "@core/config";
-import type { SocketConnection } from "@core/app";
+import type { SocketConnection } from "@core/websocket";
 import type { MongoUser } from "@modules/users";
 import { webhook } from "@utils";
 

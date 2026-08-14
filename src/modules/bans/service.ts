@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
-import { clients } from "@core/app";
+import { clients } from "@core/websocket";
 import { Envelope } from "@proto";
-import { SOCKET_OPEN } from "@core/app/types";
+import { SOCKET_OPEN } from "@core/websocket/types";
 
 export class BanService {
     private interval?: Timer;

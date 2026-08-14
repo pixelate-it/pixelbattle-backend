@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { clients } from "@core/app";
+import { clients } from "@core/websocket";
 import { broadcast, setFanout, socketFanout } from "./broadcast";
 
 const OPEN = 1;

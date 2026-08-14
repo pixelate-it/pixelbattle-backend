@@ -2,9 +2,9 @@ import type {
     AppSocket,
     SocketConnection,
     WebSocketOperation,
-} from "@core/app";
+} from "@core/websocket";
 // Leaf import: the barrel re-exports `./types` as types only, and this is a value.
-import { SOCKET_OPEN } from "@core/app/types";
+import { SOCKET_OPEN } from "@core/websocket/types";
 import { EntityNotFoundError } from "@core/errors/api";
 import { UserCooldownError, UserNotFoundError } from "@modules/users/errors.ws";
 import { PixelOutOfBoundsError } from "../errors.ws";
