@@ -38,34 +38,69 @@ const app = fastify({
     pluginTimeout: 120000,
 });
 
+/* Registered by hand and in order, because a later plugin reads decorators an
+ * earlier one attached. The `dependencies` each declares is what enforces it;
+ * this list is what performs it, so the two have to stay in step. */
+const BOOT_ORDER = [
+    plugins,
+    avatars,
+    repository,
+    game,
+    canvas,
+    modes,
+    bans,
+    errorHandler,
+    stats,
+    oauth2,
+    websocket,
+    hooks,
+    routes,
+];
+
 (async () => {
-    for (const decorator of [
-        plugins,
-        avatars,
-        repository,
-        game,
-        canvas,
-        modes,
-        bans,
-        errorHandler,
-        stats,
-        oauth2,
-        websocket,
-        hooks,
-        routes,
-    ]) {
-        konsole.write(`Loading "${decorator.name}" plugin...`);
+    const startedAt = Date.now();
+    const timings: { plugin: string; ms: number }[] = [];
+
+    for (const [index, decorator] of BOOT_ORDER.entries()) {
+        konsole.progress(
+            `loading ${decorator.name} (${index + 1}/${BOOT_ORDER.length})`,
+        );
+
+        const at = Date.now();
         await app.register(decorator);
-        konsole.clearLine();
-        konsole.returnCursor();
+        timings.push({ plugin: decorator.name, ms: Date.now() - at });
     }
 
-    console.log("All plugins successfully loaded!");
+    // Leaves the line clean before anything worth reading is printed on it.
+    konsole.endProgress();
 
-    app.listen({
+    /* Through the logger rather than console.log, so boot lines carry the same
+     * timestamps and level as everything after them - and so a production
+     * deployment gets them as JSON like the rest, instead of one bare string
+     * in the middle of a structured stream.
+     *
+     * The slowest plugin is named because it is nearly always `canvas`
+     * replaying the season's recording, and when it is not, that is the
+     * interesting part of a slow boot. */
+    const slowest = timings.reduce((worst, one) =>
+        one.ms > worst.ms ? one : worst,
+    );
+
+    app.log.info(
+        {
+            plugins: timings.length,
+            ms: Date.now() - startedAt,
+            slowest: `${slowest.plugin} (${slowest.ms}ms)`,
+        },
+        "boot.plugins_loaded",
+    );
+
+    /* Not logged here: Fastify announces every address it bound, at info, on
+     * its own. Repeating it would be the third line saying the same thing. */
+    await app.listen({
         host: "0.0.0.0",
         port: process.env.LISTEN_PORT
             ? parseInt(process.env.LISTEN_PORT)
             : 8080,
-    }).then(console.log);
+    });
 })();
