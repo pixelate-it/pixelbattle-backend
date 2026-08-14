@@ -467,6 +467,28 @@ clients a tick blocks for 40 ms whatever it carries. And at 5,000 clients the
 ticks alone are 20 × 5,000 = 100k sends/s, past the ceiling alone — the tick
 would have to grow, trading latency for reach.
 
+### Measured again, on the code that shipped
+
+The table above models the change; this one is the change. `PlacementPublisher`
+(`src/modules/canvas/publisher.ts`) and the real `broadcast()`, driven exactly
+as `announce()` drives them — a unicast ack per placement, the id handed to the
+publisher for everybody else — with the harness' sockets registered in the real
+`clients.all`:
+
+| clients | before      | after     | CPU before | CPU after |
+| ------- | ----------- | --------- | ---------: | --------: |
+| 1,000   | 87/s of 200 | **200/s** |        99% |   **52%** |
+| 2,000   | 43/s of 200 | **200/s** |        99% |   **64%** |
+
+Higher than the 38% the model predicted at 1,000 clients, and the difference is
+real work the model left out: the ack is encoded and written per placement, and
+the publisher keeps a `Set` and its metrics. The shape is what matters — the
+full rate with half a core spare, where before it was 43% of the rate with none.
+
+The worst stall is unchanged by any of this (24 ms at 1,000, 41 ms at 2,000):
+one fanout still walks every socket, which is the next section's problem and
+not one batching can reach.
+
 ### The per-socket write itself, on the other hand, is not fixed
 
 The same fanout on Bun's native WebSocket server (`Bun.serve`), 1,000 clients:
@@ -510,14 +532,15 @@ transport, and it is what removes the ceiling a season is actually hitting.
 
 **Done:** the dirty flag and `compressionLevel: 6` (§3).
 
-**Not done, and the highest-leverage thing here — coalesce the pixel broadcast
-(§8).** Every other section describes work that happens a few times a season or
-once per flush; the fanout happens per pixel and per connected client, and it is
-what actually runs out first: at 1,000 viewers the server delivers 87 of 200
-placements per second and stops yielding to the event loop while it does. One
-`Batch` per tick to the crowd, with the correlated ack still unicast to the
-author, carries the full rate at 38% of a core. It is a change inside
-`announce()` and it is measured, not projected.
+**Done — coalescing the pixel broadcast, and a backpressure limit (§8).**
+`announce()` now hands the pixel id to `PlacementPublisher` and keeps only the
+correlated ack as a unicast, which takes 1,000 viewers from 87 of 200
+placements a second at a full core to the full 200 at half of one. A socket
+holding more than `WEBSOCKET_MAX_BUFFERED_BYTES` of unsent data is closed
+rather than written to; before that the queue was server memory with no bound
+on it at all. What is left of the problem is the stall — one fanout still walks
+every socket, 41 ms at 2,000 clients — and that one needs the transport, not
+the protocol.
 
 **Not done, and deliberately so — typed arrays for `pixels`.** Replacing the
 Map with parallel `BigUint64Array`s would make resize row memcpys (~6 ms instead
