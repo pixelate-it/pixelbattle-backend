@@ -367,7 +367,7 @@ above, but a real season is the only way to know.
 ## 8. What a broadcast costs
 
 Everything above measures one canvas. This section measures the other side of a
-placement: `broadcast()` (`src/utils/broadcast.ts`) walking `clients.all` and
+placement: `broadcast()` (then `src/utils/broadcast.ts`, now `src/core/websocket/broadcast.ts`) walking `clients.all` and
 calling `send()` once per socket, which is what `pixel.op.ts` does on **every**
 pixel.
 

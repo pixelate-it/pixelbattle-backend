@@ -1,6 +1,7 @@
 import { chunk, throttle, type ThrottledFunction } from "es-toolkit";
 import { Envelope } from "@proto";
-import { broadcast, LagMonitor, metrics } from "@utils";
+import { LagMonitor, metrics } from "@utils";
+import { broadcast } from "@core/websocket";
 import { BROADCAST_CHUNK } from "./types";
 import type { CanvasService } from "./service";
 import type { FastifyBaseLogger } from "fastify";

@@ -1,6 +1,6 @@
-import { clients } from "@core/websocket/clients";
-import { metrics } from "./metrics";
-import { SOCKET_OPEN, type AppSocket } from "@core/websocket/types";
+import { clients } from "./clients";
+import { metrics } from "@utils";
+import { SOCKET_OPEN, type AppSocket } from "./types";
 
 /**
  * Where a broadcast frame actually goes.
