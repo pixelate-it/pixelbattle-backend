@@ -5,7 +5,14 @@ import { throttle } from "es-toolkit";
 import { WebSocketError } from "@core/errors";
 import { bindUser } from "@core/hooks";
 import { Envelope, ErrorCode } from "@proto";
-import { broadcast, getIpAddress, pow, TemporaryId, webhook } from "@utils";
+import {
+    backpressureDrops,
+    broadcast,
+    getIpAddress,
+    pow,
+    TemporaryId,
+    webhook,
+} from "@utils";
 import { EscalatingLockout } from "@utils/cooldown";
 import { SocketCloseCode } from "@protocol";
 import type { WebSocketOperation, WebSocketOperationsMap } from "./types";
@@ -254,6 +261,21 @@ export const websocket = fp(
                     }, pow.TIMEOUT);
 
                     socket.once("close", () => {
+                        /* Reported here rather than from broadcast(), which has
+                         * neither a logger nor the address. Not a violation:
+                         * being on a slow link is not something the player
+                         * chose, and the drop already costs them a reconnect. */
+                        const behind = backpressureDrops.get(socket);
+                        if (behind !== undefined)
+                            request.log.warn(
+                                {
+                                    ip,
+                                    bufferedAmount: behind,
+                                    clients: clients.all.size,
+                                },
+                                "ws.backpressure_drop",
+                            );
+
                         clients.all.delete(socket);
                         // Only if the map still points at *this* socket: a
                         // duplicate-session kick closes the old socket after

@@ -146,6 +146,13 @@ export const config = {
                 .WEBSOCKET_MAX_CONNECTIONS_PER_IP
                 ? parseInt(import.meta.env.WEBSOCKET_MAX_CONNECTIONS_PER_IP)
                 : 200,
+            /* Outbound queue a socket may hold before it is dropped. At ~20 B
+             * per pixel frame this is some 50k frames behind: a connection
+             * that far back is not catching up, and until it is closed the
+             * queue is server memory growing without a bound. */
+            maxBufferedBytes: import.meta.env.WEBSOCKET_MAX_BUFFERED_BYTES
+                ? parseInt(import.meta.env.WEBSOCKET_MAX_BUFFERED_BYTES)
+                : 1_048_576,
             lockout: {
                 strikesBeforeLockout: import.meta.env.WEBSOCKET_LOCKOUT_STRIKES
                     ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_STRIKES)
