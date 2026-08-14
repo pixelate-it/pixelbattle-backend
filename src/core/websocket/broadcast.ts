@@ -62,5 +62,3 @@ export function setFanout(next: Fanout) {
 export function broadcast(message: Uint8Array<ArrayBufferLike>) {
     current.publish(message);
 }
-
-export type { AppSocket };
