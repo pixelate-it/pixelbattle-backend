@@ -1,6 +1,6 @@
 import { chunk, throttle, type ThrottledFunction } from "es-toolkit";
 import { Envelope } from "@proto";
-import { broadcast, LagMonitor } from "@utils";
+import { broadcast, LagMonitor, metrics } from "@utils";
 import { BROADCAST_CHUNK } from "./types";
 import type { CanvasService } from "./service";
 import type { FastifyBaseLogger } from "fastify";
@@ -80,7 +80,10 @@ export class PlacementPublisher {
             );
         }
 
-        const behind = this.lag.done(startedAt, Date.now());
+        const endedAt = Date.now();
+        metrics.canvas.flushSeconds.observe((endedAt - startedAt) / 1000);
+
+        const behind = this.lag.done(startedAt, endedAt);
         if (behind) this.logger?.warn(behind, "canvas.fanout_behind");
     }
 

@@ -1,5 +1,8 @@
 import fp from "fastify-plugin";
 import { config } from "@core/config";
+import { metrics } from "@utils";
+// Leaf import, not the barrel: the game module's routes import this one.
+import { GameStatus } from "@modules/game/entity";
 import { CanvasService } from "./service";
 import { RecordingService } from "./record";
 import { PlacementPublisher } from "./publisher";
@@ -59,6 +62,14 @@ export const canvas = fp(
                 ),
             ]).catch((err) => app.log.error(err, "onClose failed"));
         });
+        metrics.canvas.pending.bind(() => publisher.size);
+        metrics.canvas.painted.bind(() => service.pixels.size);
+        metrics.canvas.width.bind(() => service.width);
+        metrics.canvas.height.bind(() => service.height);
+        metrics.game.running.bind(() =>
+            app.game.status === GameStatus.Running ? 1 : 0,
+        );
+
         app.decorate("canvas", service);
         app.decorate("publisher", publisher);
     },

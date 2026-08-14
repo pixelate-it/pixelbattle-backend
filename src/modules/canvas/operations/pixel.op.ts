@@ -8,7 +8,7 @@ import { GameNotRunningError } from "@modules/game/errors.ws";
 import { GameStatus } from "@modules/game/entity";
 import { UserRole, type MongoUser } from "@modules/users";
 import { Envelope } from "@proto";
-import { getIpAddress, translate } from "@utils";
+import { getIpAddress, metrics, translate } from "@utils";
 import type { PlacementPublisher } from "../publisher";
 import type { FastifyRequest } from "fastify";
 import type { WebSocket } from "@fastify/websocket";
@@ -141,6 +141,8 @@ function announce({
 
     publisher.add(pixel.id);
     for (const one of extra) publisher.add(one.id);
+
+    metrics.canvas.pixelsPlaced.inc(1 + extra.length);
 }
 
 export const pixel: WebSocketOperation = {

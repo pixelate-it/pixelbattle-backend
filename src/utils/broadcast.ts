@@ -1,6 +1,7 @@
 import { clients } from "@core/app";
 import { config } from "@core/config";
 import { SocketCloseCode } from "@protocol";
+import { metrics } from "./metrics";
 import type { WebSocket } from "@fastify/websocket";
 
 /**
@@ -29,6 +30,8 @@ export function broadcast(
         | Uint8Array<ArrayBufferLike>
         | ((client?: WebSocket) => Uint8Array<ArrayBufferLike>),
 ) {
+    const startedAt = performance.now();
+
     for (const client of clients.all) {
         if (client.readyState !== client.OPEN) continue;
 
@@ -39,10 +42,18 @@ export function broadcast(
             client.bufferedAmount > config.security.websocket.maxBufferedBytes
         ) {
             backpressureDrops.set(client, client.bufferedAmount);
+            metrics.ws.backpressureDrops.inc();
             client.close(SocketCloseCode.SERVICE_RESTART);
             continue;
         }
 
-        client.send(typeof message === "function" ? message(client) : message);
+        const frame = typeof message === "function" ? message(client) : message;
+
+        client.send(frame);
+
+        metrics.ws.framesSent.inc();
+        metrics.ws.bytesSent.inc(frame.length);
     }
+
+    metrics.ws.fanoutSeconds.observe((performance.now() - startedAt) / 1000);
 }

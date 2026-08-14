@@ -9,6 +9,7 @@ import {
     backpressureDrops,
     broadcast,
     getIpAddress,
+    metrics,
     pow,
     TemporaryId,
     webhook,
@@ -58,6 +59,10 @@ function violation(
     log: FastifyBaseLogger,
 ) {
     const transition = ipLockout.recordViolation(ip);
+
+    /* Safe to label: ViolationReason is a closed union, so this cannot grow
+     * with traffic the way a label carrying an address would. */
+    metrics.ws.violations.inc(reason);
 
     log.warn(
         {
@@ -170,6 +175,18 @@ export const websocket = fp(
                 clientTracking: true,
                 maxPayload: 512,
             },
+        });
+
+        metrics.ws.clients.bind(() => clients.all.size);
+        metrics.ws.authenticated.bind(() => clients.auth.size);
+        /* The one gauge that walks every socket. It is a property read each,
+         * no writes, and it happens once per scrape rather than per frame - if
+         * that ever stops being true, move it into the publisher's tick. */
+        metrics.ws.bufferedMax.bind(() => {
+            let most = 0;
+            for (const client of clients.all)
+                if (client.bufferedAmount > most) most = client.bufferedAmount;
+            return most;
         });
 
         await app.register(async (app) => {

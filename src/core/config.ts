@@ -287,6 +287,15 @@ export const config = {
         ? parseInt(import.meta.env.WORKER_ID)
         : process.pid,
 
+    /* Bearer token for GET /metrics. Unset means the route is never
+     * registered at all: the numbers it serves - who is online, how the
+     * anti-bot is doing - are not public, and ingress is a tunnel, so an
+     * endpoint left open is open to everyone. Fail closed rather than ship a
+     * default token nobody changes. */
+    metrics: {
+        token: import.meta.env.METRICS_TOKEN || null,
+    },
+
     frontend: new URL(import.meta.env.FRONTEND_URL!),
     backend: new URL(import.meta.env.BACKEND_URL!),
 };
