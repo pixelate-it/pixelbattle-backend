@@ -1,0 +1,201 @@
+import { describe, it, expect, beforeEach } from "bun:test";
+import { clients } from "@core/app";
+import { Envelope } from "@proto";
+import { BROADCAST_CHUNK } from "./types";
+import { PlacementPublisher } from "./publisher";
+import type { CanvasService } from "./service";
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** One connected client, recording what the publisher sent it. */
+function listener() {
+    const sent: Uint8Array[] = [];
+
+    const socket = {
+        OPEN: 1,
+        readyState: 1,
+        bufferedAmount: 0,
+        send: (message: Uint8Array) => sent.push(message),
+        close: () => {},
+    };
+
+    clients.all.add(socket as never);
+
+    return {
+        /** Every batch received, as arrays of `[id, color]`. */
+        batches: () =>
+            sent.map((message) =>
+                (Envelope.decode(message).server?.batch?.pixels ?? []).map(
+                    (pixel) => [pixel.id, pixel.color],
+                ),
+            ),
+        frames: () => sent.length,
+    };
+}
+
+/** Stands in for CanvasService: the publisher only ever asks it for colours. */
+function canvas(colors = new Map<number, number>()) {
+    return {
+        set: (id: number, color: number) => colors.set(id, color),
+        service: {
+            getColor: (id: number) => colors.get(id) ?? 0xffffff,
+        } as unknown as CanvasService,
+    };
+}
+
+beforeEach(() => clients.all.clear());
+
+describe("PlacementPublisher", () => {
+    it("sends one pixel once, however many times it was placed on", () => {
+        const client = listener();
+        const board = canvas();
+        board.set(7, 0xff0000);
+
+        const publisher = new PlacementPublisher(board.service, 1000);
+        publisher.add(7);
+        publisher.add(7);
+        publisher.flush();
+
+        expect(client.batches().at(-1)).toEqual([[7, 0xff0000]]);
+    });
+
+    /* The reason `pending` holds ids rather than colours: two placements onto
+     * one pixel inside a tick have to collapse to what is on the canvas, not
+     * to whichever of them was queued first. */
+    it("takes the colour from the canvas at flush time", () => {
+        const client = listener();
+        const board = canvas();
+
+        const publisher = new PlacementPublisher(board.service, 1000);
+
+        board.set(7, 0xff0000);
+        publisher.add(7);
+        board.set(7, 0x0000ff); // someone painted over it inside the same tick
+        publisher.add(7);
+
+        publisher.flush();
+
+        expect(client.batches().at(-1)).toEqual([[7, 0x0000ff]]);
+    });
+
+    it("sends nothing at all when nothing was placed", () => {
+        const client = listener();
+        const publisher = new PlacementPublisher(canvas().service, 1000);
+
+        publisher.flush();
+        publisher.flush();
+
+        expect(client.frames()).toBe(0);
+    });
+
+    it("empties the queue, so a second flush repeats nothing", () => {
+        const client = listener();
+        const publisher = new PlacementPublisher(canvas().service, 1000);
+
+        publisher.add(1);
+        publisher.flush();
+        publisher.flush();
+
+        expect(client.frames()).toBe(1);
+    });
+
+    it("splits a queue larger than BROADCAST_CHUNK across frames", () => {
+        const client = listener();
+        const publisher = new PlacementPublisher(canvas().service, 1000);
+
+        for (let id = 0; id < BROADCAST_CHUNK + 2; id++) publisher.add(id);
+        publisher.flush();
+
+        const batches = client.batches();
+        expect(batches).toHaveLength(3);
+        // The very first add went out on its own, on the leading edge.
+        expect(batches[0]).toEqual([[0, 0xffffff]]);
+        expect(batches[1]).toHaveLength(BROADCAST_CHUNK);
+        expect(batches[2]).toHaveLength(1);
+    });
+
+    /* What a resize needs: ids numbered against the old width must not reach
+     * anybody once the width has changed. */
+    it("clear() drops the queue without sending it", () => {
+        const client = listener();
+        const publisher = new PlacementPublisher(canvas().service, 1000);
+
+        publisher.add(1); // leading edge, already gone
+        publisher.add(2);
+        publisher.clear();
+        publisher.flush();
+
+        expect(client.batches()).toEqual([[[1, 0xffffff]]]);
+    });
+
+    it("reports through the logger when a flush outruns its own window", () => {
+        listener();
+        const warned: string[] = [];
+
+        const publisher = new PlacementPublisher(
+            {
+                getColor: () => {
+                    const until = Date.now() + 3;
+                    while (Date.now() < until);
+                    return 0xffffff;
+                },
+            } as unknown as CanvasService,
+            1,
+        );
+        publisher.logger = {
+            warn: (_: unknown, message: string) => warned.push(message),
+        } as never;
+
+        publisher.add(1);
+        publisher.flush();
+
+        expect(warned).toContain("canvas.fanout_behind");
+    });
+});
+
+describe("PlacementPublisher throttling", () => {
+    /* The whole reason this is a throttle and not an interval: a canvas nobody
+     * is racing on pays no latency at all, so there is no need for a
+     * "batch only past N players" threshold. */
+    it("sends the first pixel of a quiet canvas straight away", () => {
+        const client = listener();
+        const publisher = new PlacementPublisher(canvas().service, 50);
+
+        publisher.add(1);
+
+        expect(client.batches()).toEqual([[[1, 0xffffff]]]);
+    });
+
+    it("collects what arrives inside the window into one later frame", async () => {
+        const client = listener();
+        const publisher = new PlacementPublisher(canvas().service, 30);
+
+        publisher.add(1); // leading edge, goes out at once
+        publisher.add(2);
+        publisher.add(3);
+
+        expect(client.frames()).toBe(1);
+
+        await sleep(60);
+
+        const batches = client.batches();
+        expect(batches).toHaveLength(2);
+        expect(batches[1]).toEqual([
+            [2, 0xffffff],
+            [3, 0xffffff],
+        ]);
+    });
+
+    it("clear() also cancels a flush the window still owes", async () => {
+        const client = listener();
+        const publisher = new PlacementPublisher(canvas().service, 30);
+
+        publisher.add(1);
+        publisher.add(2);
+        publisher.clear();
+
+        await sleep(60);
+
+        expect(client.frames()).toBe(1); // the leading one, and nothing after
+    });
+});

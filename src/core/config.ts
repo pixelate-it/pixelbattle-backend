@@ -276,6 +276,13 @@ export const config = {
     expiresIn: 30000,
     syncTime: 15000,
 
+    /* Window placements are coalesced into one `Batch` over. Leading-edge, so
+     * a quiet canvas still sends the first pixel at once and this only bites
+     * once placements arrive faster than it - see PlacementPublisher. */
+    broadcastTickMs: import.meta.env.CANVAS_BROADCAST_TICK_MS
+        ? parseInt(import.meta.env.CANVAS_BROADCAST_TICK_MS)
+        : 50,
+
     workerId: import.meta.env.WORKER_ID
         ? parseInt(import.meta.env.WORKER_ID)
         : process.pid,

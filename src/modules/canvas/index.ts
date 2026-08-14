@@ -3,6 +3,7 @@ export * from "./operations";
 export * from "./routes";
 export * from "./reader";
 export * from "./replay";
+export * from "./publisher";
 export * from "./record";
 export * from "./revert";
 export * from "./rollback";

@@ -8,7 +8,8 @@ import { GameNotRunningError } from "@modules/game/errors.ws";
 import { GameStatus } from "@modules/game/entity";
 import { UserRole, type MongoUser } from "@modules/users";
 import { Envelope } from "@proto";
-import { broadcast, getIpAddress, translate } from "@utils";
+import { getIpAddress, translate } from "@utils";
+import type { PlacementPublisher } from "../publisher";
 import type { FastifyRequest } from "fastify";
 import type { WebSocket } from "@fastify/websocket";
 import type { TemporaryId } from "@utils";
@@ -82,11 +83,23 @@ function charge(
 }
 
 /**
- * Sends the placing socket its correlated ack and everyone else the plain
- * broadcast copy.
+ * Sends the placing socket its correlated ack, and queues the pixel for
+ * everybody else.
  *
  * The cooldown deadline rides only on the ack: it is authoritative per-user
- * state, and nobody else's client has any use for it.
+ * state, and nobody else's client has any use for it. The ack is also the one
+ * frame that cannot wait - the client settles its pending placement against it
+ * and gives up on the connection after `CLIENT_ACK_TIMEOUT` - so it stays a
+ * unicast send per placement, which costs one write however many people are
+ * watching.
+ *
+ * The crowd's copy goes through `PlacementPublisher` instead of a broadcast of
+ * its own. **The author is in that batch too**, and so sees its own pixel
+ * twice: the closure this used to run (`client === socket ? ack : copy`)
+ * existed precisely to avoid that, but a batch carries many authors and none
+ * of them can be cheaply excluded from it. Harmless - the frontend's
+ * `setPixelPending` is idempotent, and `fill` and rollback have always gone
+ * out to the moderator who triggered them.
  */
 function announce({
     pixel,
@@ -95,6 +108,7 @@ function announce({
     correlationId,
     socket,
     tid,
+    publisher,
 }: {
     pixel: { id: number; color: number };
     /** Pixels a mode added to this placement. Usually empty. */
@@ -104,43 +118,29 @@ function announce({
     correlationId: number | null | undefined;
     socket: WebSocket;
     tid: TemporaryId;
+    publisher: PlacementPublisher;
 }) {
-    const authorMessage = Envelope.encode({
-        id: tid.nextId,
-        timestamp: Date.now(),
-        correlationId,
-        server: {
-            pixel,
-            ...(cooldownUntil !== undefined && {
-                cooldown: { until: cooldownUntil },
-            }),
-        },
-    }).finish();
+    /* Guarded the way `broadcast()` guards its own sends: this handler awaits
+     * the database twice before getting here, which is time enough for the
+     * player to have closed the tab, and there is no `error` listener on these
+     * sockets to catch a write to a socket that has gone. */
+    if (socket.readyState === socket.OPEN)
+        socket.send(
+            Envelope.encode({
+                id: tid.nextId,
+                timestamp: Date.now(),
+                correlationId,
+                server: {
+                    pixel,
+                    ...(cooldownUntil !== undefined && {
+                        cooldown: { until: cooldownUntil },
+                    }),
+                },
+            }).finish(),
+        );
 
-    const broadcastMessage = Envelope.encode({
-        id: 0,
-        timestamp: Date.now(),
-        server: { pixel },
-    }).finish();
-
-    broadcast((client) =>
-        client === socket ? authorMessage : broadcastMessage,
-    );
-
-    if (!extra.length) return;
-
-    /* A second frame, to everyone including the author. It cannot ride on the
-     * ack: that one is correlated, and the client settles its pending
-     * placement against it - one pixel, the one it asked for. The extras are
-     * scattered and belong to nobody's request, which is what `Batch` is for
-     * (see common/v1/pixel.proto). */
-    broadcast(
-        Envelope.encode({
-            id: 0,
-            timestamp: Date.now(),
-            server: { batch: { pixels: [...extra] } },
-        }).finish(),
-    );
+    publisher.add(pixel.id);
+    for (const one of extra) publisher.add(one.id);
 }
 
 export const pixel: WebSocketOperation = {
@@ -251,6 +251,7 @@ export const pixel: WebSocketOperation = {
             correlationId: message.id,
             socket,
             tid,
+            publisher: request.server.publisher,
         });
     },
 };

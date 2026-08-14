@@ -375,6 +375,11 @@ export class GameService {
 
         try {
             filename = await canvas.exclusive(async () => {
+                /* Ids queued against the season that just ended, on a canvas
+                 * that is about to be blanked and possibly resized. Sending
+                 * them would paint last season's pixels onto the new one. */
+                this.app.publisher?.clear();
+
                 canvas.reset(started.width, started.height);
 
                 return canvas.recording!.roll({
@@ -531,6 +536,14 @@ export class GameService {
 
         const { offset, destroyed } = await canvas.exclusive(async () => {
             await canvas.flush();
+
+            /* Same re-addressing as the heat map and the modes below, but this
+             * one has to happen *inside* the lock: the publisher is holding
+             * pixel ids numbered against the old width, and a flush landing
+             * after the resize would send them as though they meant the new
+             * one. They are dropped rather than sent early because the resize
+             * broadcasts the canvas anew anyway. */
+            this.app.publisher?.clear();
 
             /* One axis can grow while the other is cut - a season that was
              * rectangular before a mode took charge of the size does exactly

@@ -1,10 +1,13 @@
 import fp from "fastify-plugin";
+import { config } from "@core/config";
 import { CanvasService } from "./service";
 import { RecordingService } from "./record";
+import { PlacementPublisher } from "./publisher";
 
 declare module "fastify" {
     interface FastifyInstance {
         canvas: CanvasService;
+        publisher: PlacementPublisher;
     }
 }
 
@@ -30,7 +33,19 @@ export const canvas = fp(
          * so attach() reconciles the two before ticking. */
         await app.games.attach(service);
 
+        const publisher = new PlacementPublisher(
+            service,
+            config.broadcastTickMs,
+        );
+        publisher.logger = app.log;
+
         app.addHook("onClose", async () => {
+            /* Nothing to send to: the sockets are going away with us, and the
+             * pixels themselves are already on the canvas for sync() to
+             * record. This is only here so a queued flush cannot fire into a
+             * shutdown that is already underway. */
+            publisher.clear();
+
             await Promise.race([
                 (async () => {
                     await service.sync();
@@ -45,6 +60,7 @@ export const canvas = fp(
             ]).catch((err) => app.log.error(err, "onClose failed"));
         });
         app.decorate("canvas", service);
+        app.decorate("publisher", publisher);
     },
     {
         name: "canvas",
