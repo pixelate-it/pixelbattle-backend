@@ -1,11 +1,11 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import {
-    EntityNotFoundError,
+    AlreadyBannedError,
     InvalidDateError,
     NotAllowedError,
-    AlreadyBannedError,
-} from "@core/errors/api";
+} from "../errors";
+import { EntityNotFoundError } from "@core/errors/api";
 import { issueBan } from "../issue";
 
 export const post: RouteOptions<

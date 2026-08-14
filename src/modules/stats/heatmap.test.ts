@@ -21,6 +21,36 @@ async function pixelAt(png: Buffer, id: number) {
 const BACKGROUND = 0x14;
 
 describe("Heatmap", () => {
+    /**
+     * A cut moves the surviving area towards the origin, so the offset is
+     * negative - and an x past the new width still lands inside the array, one
+     * row down in the first columns. Unchecked that does not drop the count of
+     * a destroyed pixel, it smears it along the left edge of the map.
+     */
+    test("drops the counts of pixels a cut destroyed", () => {
+        const heat = new Heatmap();
+        heat.reset(8, 8);
+
+        // Middle survives a centred cut to 4x4.
+        heat.record(4 * 8 + 4);
+
+        /* Just past the right edge of what survives, and on a row that does.
+         * Unchecked, `movedX` of 4 against a width of 4 folds into the first
+         * column of the row below - an index that is still inside the array,
+         * so nothing errors and the count simply appears somewhere it never
+         * happened. The far corner is the harmless case: it lands past the end
+         * of the array and is dropped either way. */
+        heat.record(4 * 8 + 6);
+        heat.record(7 * 8 + 7);
+
+        heat.resize(4, 4, { x: -2, y: -2 });
+
+        expect(heat.width).toBe(4);
+        expect(heat.counts[2 * 4 + 2]).toBe(1);
+        // The only count left is the one whose pixel is still there.
+        expect([...heat.counts].filter(Boolean)).toEqual([1]);
+    });
+
     test("counts placements per pixel and tracks the peak", () => {
         const heat = new Heatmap();
         heat.reset(2, 2);

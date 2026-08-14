@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { type UserAuthKey } from "@modules/users";
-import { AuthLoginError, NotVerifiedEmailError } from "@core/errors/api";
+import { AuthLoginError, NotVerifiedEmailError } from "../../errors";
 import { generator, getIpAddress, snowflake } from "@utils";
 import { accessTokenParameters, refreshTokenParameters } from "../../constants";
 import { config } from "@core/config";

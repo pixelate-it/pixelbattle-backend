@@ -102,19 +102,29 @@ describe("CanvasService.resize", () => {
         });
     });
 
+    /* Blank is now the *absence* of an entry rather than an entry saying
+     * nothing - the seeding that used to create one per addressable id was
+     * 99% of a resize. On the canvas that means the same thing: white, nobody's,
+     * never placed. */
     test("leaves the new area blank and unowned", () => {
         const canvas = seeded();
         canvas.resize(8, 6, "top-left");
 
         const id = canvas.startPoint({ x: 7, y: 5 });
 
+        expect(canvas.contains(id)).toBe(true);
         expect(canvas.getColor(id)).toBe(0xffffff);
-        expect(canvas.getPixel(id)).toEqual({
-            id,
-            author: null,
-            tag: null,
-            placedAt: null,
-        });
+        expect(canvas.getPixel(id)).toBeUndefined();
+    });
+
+    test("carries only the pixels somebody painted", () => {
+        const canvas = seeded();
+        const painted = canvas.pixels.size;
+
+        canvas.resize(80, 60, "center");
+
+        // Not 4,800 entries for a canvas of that many addressable ids.
+        expect(canvas.pixels.size).toBe(painted);
     });
 
     test("keeps every pre-existing pixel addressable after the remap", () => {
@@ -247,6 +257,133 @@ describe("CanvasService.flush", () => {
     });
 });
 
+describe("CanvasService.contract", () => {
+    /* Grown from 4x4 to 8x8 first, so there is origin to give back - a canvas
+     * that never grew cannot legally shrink (see the uint32 note below). Then
+     * one red pixel dead centre at (4, 4) and one out at (1, 1): the first
+     * survives a centred cut, the second does not. */
+    const seeded = () => {
+        const canvas = makeCanvas(4, 4);
+        canvas.resize(8, 8, "center");
+
+        for (const point of [
+            { x: 4, y: 4 },
+            { x: 1, y: 1 },
+        ])
+            canvas.setPixel(
+                {
+                    id: canvas.startPoint(point),
+                    color: 0xff0000,
+                    author: 7n,
+                    tag: 9n,
+                },
+                PLACED_AT,
+            );
+
+        return canvas;
+    };
+
+    test("keeps the anchored area and re-addresses what survived", () => {
+        const canvas = seeded();
+
+        const { offset, destroyed } = canvas.contract(4, 4, "center");
+
+        expect(canvas.width).toBe(4);
+        // Two cut from each side, so the old top-left is now outside.
+        expect(offset).toEqual({ x: -2, y: -2 });
+        expect(destroyed).toBe(1);
+
+        const moved = canvas.startPoint({ x: 2, y: 2 });
+        expect(canvas.getColor(moved)).toBe(0xff0000);
+        expect(canvas.getPixel(moved)).toMatchObject({
+            id: moved,
+            author: 7n,
+            tag: 9n,
+            // Carried across, exactly as growing does.
+            placedAt: PLACED_AT,
+        });
+    });
+
+    test("destroys everything outside the surviving area", () => {
+        const canvas = seeded();
+
+        canvas.contract(4, 4, "center");
+
+        expect(canvas.pixels.size).toBe(1);
+        for (const [id] of canvas.pixels) expect(id).toBeLessThan(16);
+    });
+
+    /* The mirror of growing: art moved towards the origin, so the origin moves
+     * back by the same amount and a canonical coordinate keeps meaning what it
+     * meant. */
+    test("winds the origin back exactly as far as growing wound it on", () => {
+        const canvas = makeCanvas(8, 8);
+
+        canvas.resize(16, 16, "center");
+        expect([canvas.originX, canvas.originY]).toEqual([4, 4]);
+
+        canvas.contract(8, 8, "center");
+        expect([canvas.originX, canvas.originY]).toEqual([0, 0]);
+    });
+
+    /**
+     * `Canvas.origin_x` on the wire and molten's `Keyframe.origin_x` are both
+     * uint32, so a canvas cut into the space its season started in has an
+     * origin it cannot express - and every permalink built against it would be
+     * wrong by the difference.
+     */
+    test("refuses to cut into the season's own canonical space", () => {
+        const canvas = makeCanvas(8, 8);
+
+        expect(() => canvas.contract(4, 4, "center")).toThrow(
+            /origin before the season/,
+        );
+        // Nothing moved: it throws before touching anything.
+        expect(canvas.width).toBe(8);
+    });
+
+    test("refuses to grow, and refuses to vanish", () => {
+        const canvas = makeCanvas(8, 8);
+
+        expect(() => canvas.contract(12, 12, "center")).toThrow(/only shrinks/);
+        expect(() => canvas.contract(0, 0, "center")).toThrow(/vanish/);
+    });
+
+    /* A pending id that did not survive has no pixel left to describe, and
+     * writing it would encode whatever now lives at that address. */
+    test("drops pending changes that were cut away", async () => {
+        const canvas = makeCanvas(8, 8);
+        canvas.resize(16, 16, "center");
+
+        canvas.setPixel({
+            id: canvas.startPoint({ x: 0, y: 0 }),
+            color: 0x00ff00,
+            author: 7n,
+            tag: null,
+        });
+        canvas.setPixel({
+            id: canvas.startPoint({ x: 8, y: 8 }),
+            color: 0x0000ff,
+            author: 7n,
+            tag: null,
+        });
+
+        canvas.contract(8, 8, "center");
+
+        const written: number[][] = [];
+        canvas.recording = {
+            writeDelta: async (ids: Set<number>) => {
+                written.push([...ids]);
+            },
+        } as never;
+
+        await canvas.sync();
+
+        // Only the pixel that was inside the surviving window.
+        expect(written).toEqual([[canvas.startPoint({ x: 4, y: 4 })]]);
+    });
+});
+
 describe("CanvasService.reset", () => {
     test("blanks the canvas at a new size and drops pending changes", async () => {
         const canvas = makeCanvas(4, 4);
@@ -268,12 +405,9 @@ describe("CanvasService.reset", () => {
 
         expect(canvas.width).toBe(6);
         expect(canvas.getColor(5)).toBe(0xffffff);
-        expect(canvas.getPixel(5)).toEqual({
-            id: 5,
-            author: null,
-            tag: null,
-            placedAt: null,
-        });
+        // Blank is an absent entry - see resize above.
+        expect(canvas.getPixel(5)).toBeUndefined();
+        expect(canvas.pixels.size).toBe(0);
 
         await canvas.sync();
         expect(wrote).toBe(false);

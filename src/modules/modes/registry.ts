@@ -1,16 +1,17 @@
 import Ajv, { type ValidateFunction } from "ajv";
-import { config } from "@core/config";
 import { MODE_MANIFESTS, isModeId, type ModeId, type ModeTrait } from "@shared";
 import {
     DuplicateModeError,
     IncompatibleModesError,
     InvalidModeConfigError,
     UnknownModeError,
-} from "@core/errors/api";
-import type { MongoGame, GameModeConfig } from "@modules/game/entity";
-import type { CanvasService } from "@modules/canvas/service";
-import { palette } from "./modes/palette";
-import type { BoundMode, GameMode } from "./types";
+} from "./errors";
+import type { GameModeConfig } from "@modules/game/entity";
+import { decay } from "./effects/decay";
+import { infection } from "./effects/infection";
+import { inflation } from "./effects/inflation";
+import { palette } from "./effects/palette";
+import type { GameMode } from "./types";
 
 /**
  * Every mode this build knows how to run.
@@ -25,7 +26,12 @@ import type { BoundMode, GameMode } from "./types";
  * manifest without an implementation does not compile.
  */
 export const MODES = {
+    /* Declaration order is application order (§1.6 of the plan): what a player
+     * may place is decided before anything acts on the canvas. */
     palette,
+    infection,
+    decay,
+    inflation,
 } satisfies Record<ModeId, GameMode<never>>;
 
 export const MODE_ORDER = Object.keys(MODES) as ModeId[];
@@ -43,6 +49,80 @@ function schemaFor(id: ModeId): ValidateFunction {
         schemas.set(id, validate);
     }
     return validate;
+}
+
+/**
+ * Rules a JSON Schema cannot express - relations *between* a mode's settings.
+ *
+ * Returns the complaint, or nothing if the config is fine. Kept beside the
+ * schema rather than inside the mode, because this runs when a season is
+ * created and a mode's own code does not exist yet at that point.
+ */
+const crossChecks: Partial<
+    Record<ModeId, (config: Record<string, unknown>) => string | null>
+> = {
+    inflation(config) {
+        const start = config.startSide as number;
+        const max = config.maxSide as number;
+        const step = (config.step as number) * 2;
+
+        if (max < start)
+            return `maxSide (${max}) is smaller than startSide (${start})`;
+
+        /* The ladder has to land on the ceiling exactly. Otherwise the last
+         * step clamps, the frame drawn for players stops being the size the
+         * canvas can actually reach, and the mode's whole promise - "this is
+         * how far it goes" - is off by a few pixels. */
+        if ((max - start) % step !== 0)
+            return (
+                `maxSide (${max}) is not startSide (${start}) plus a whole ` +
+                `number of steps of ${step}`
+            );
+
+        const shrinkBelow = config.shrinkBelow as number;
+        const growAt = config.growAt as number;
+
+        /* Above it, the canvas would grow and immediately start counting down
+         * to a cut at the same time. */
+        if (shrinkBelow > growAt)
+            return `shrinkBelow (${shrinkBelow}) is above growAt (${growAt})`;
+
+        return null;
+    },
+};
+
+/**
+ * Refuses a season whose canvas is not the size its modes need it to be.
+ *
+ * Only Inflation cares, and it cares absolutely. It runs the canvas between a
+ * floor and a ceiling by resizing it centred, which moves the origin - and the
+ * origin is a `uint32` on the wire, both here (`Canvas.origin_x`) and in
+ * molten's `Keyframe`. So the canvas can never be cut *inside* the coordinate
+ * space the season started in, which makes the season's starting size a hard
+ * floor underneath the configured one.
+ *
+ * Schedule a 100x100 season with `startSide: 8` and nothing errors: the mode
+ * simply never gets below 100, and an admin is left watching a mode that
+ * ignores three quarters of its own configuration. Caught here instead, at the
+ * one moment the size is still free to be anything.
+ */
+export function checkSeasonSize(
+    modes: readonly GameModeConfig[],
+    width: number,
+    height: number,
+): string | null {
+    const entry = modes.find((mode) => mode.id === "inflation");
+    if (!entry) return null;
+
+    const side = entry.config.startSide as number;
+
+    if (width !== side || height !== side)
+        return (
+            `the "inflation" mode runs the canvas from ${side}x${side}, so the ` +
+            `season has to start at that size, not ${width}x${height}`
+        );
+
+    return null;
 }
 
 /**
@@ -86,63 +166,15 @@ export function resolveModeConfigs(
                 ajv.errorsText(validate.errors),
             );
 
-        return { id, config };
+        const beyondSchema = crossChecks[id]?.(config);
+        if (beyondSchema) throw new InvalidModeConfigError(id, beyondSchema);
+
+        return {
+            id,
+            config,
+            disabledAt: null,
+            enabledAt: null,
+            trialUntil: null,
+        };
     });
-}
-
-/**
- * The modes a game is running, paired with the context they act through.
- *
- * Rebuilt whenever the game document or the canvas changes identity rather
- * than cached forever: `game` is read straight off the document, and a stale
- * one would have a mode acting on the previous season's settings.
- */
-export function bindModes(game: MongoGame, canvas: CanvasService): BoundMode[] {
-    return (game.modes ?? [])
-        .filter((entry): entry is GameModeConfig => isModeId(entry.id))
-        .map((entry) => ({
-            def: MODES[entry.id] as GameMode<unknown>,
-            ctx: { config: entry.config, game, canvas },
-        }));
-}
-
-/**
- * The bound modes for whatever season is live, rebuilt only when it changes.
- *
- * Placement is hot enough that rebuilding contexts per pixel would be waste,
- * and stale enough to be wrong if they were never rebuilt: `ctx.game` is the
- * document itself, so a cached binding from the previous season would have a
- * mode reading last season's settings. Keyed on the document identity, which
- * `GameService` replaces wholesale on every save.
- */
-let bound: {
-    game: MongoGame;
-    canvas: CanvasService;
-    modes: BoundMode[];
-} | null = null;
-
-export function activeModes(app: {
-    game: MongoGame;
-    canvas: CanvasService;
-}): BoundMode[] {
-    /* The master switch reports "no modes" rather than unbinding them: a
-     * season keeps its modes on the document, so flipping this back on
-     * resumes rather than resets. */
-    if (!config.modes.enabled) return [];
-
-    if (bound && bound.game === app.game && bound.canvas === app.canvas)
-        return bound.modes;
-
-    bound = {
-        game: app.game,
-        canvas: app.canvas,
-        modes: bindModes(app.game, app.canvas),
-    };
-
-    return bound.modes;
-}
-
-/** Drops the memo. Tests only - nothing in the app outlives its own process. */
-export function resetActiveModes() {
-    bound = null;
 }

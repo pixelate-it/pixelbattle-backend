@@ -7,10 +7,13 @@ import sharp from "sharp";
  * at the MAX_CANVAS_AREA cap this is 6 MB, and a contested pixel in a long
  * season can be repainted far past what 16 bits would hold.
  *
- * Grow-only, matching the canvas itself. A resize re-addresses every pixel
- * (ids are `y * width + x`), so the counts are remapped rather than reset -
- * losing the history of the busiest area at the exact moment a season gets
- * interesting would defeat the point.
+ * A resize re-addresses every pixel (ids are `y * width + x`), so the counts
+ * are remapped rather than reset - losing the history of the busiest area at
+ * the exact moment a season gets interesting would defeat the point.
+ *
+ * Both directions, since a `relocates` mode cuts the canvas as part of how its
+ * season is played. Counts for pixels that were cut away are dropped, which is
+ * the truth: there is no such pixel any more.
  */
 export class Heatmap {
     public counts: Uint32Array = new Uint32Array(0);
@@ -53,12 +56,22 @@ export class Heatmap {
         const counts = new Uint32Array(width * height);
 
         for (let y = 0; y < this.height; y++) {
+            const movedY = y + offset.y;
+            if (movedY < 0 || movedY >= height) continue;
+
             for (let x = 0; x < this.width; x++) {
+                const movedX = x + offset.x;
+                /* Bounds-checked per axis, and it has to be per *axis*: on a
+                 * cut the offset is negative, and an x past the new width
+                 * still lands inside the array - one row down, in the first
+                 * columns. Left unchecked that does not drop the count, it
+                 * smears it along the left edge of the map. */
+                if (movedX < 0 || movedX >= width) continue;
+
                 const from = y * this.width + x;
                 if (!this.counts[from]) continue;
 
-                counts[(y + offset.y) * width + (x + offset.x)] =
-                    this.counts[from]!;
+                counts[movedY * width + movedX] = this.counts[from]!;
             }
         }
 

@@ -35,7 +35,54 @@ export enum GameStatus {
 export interface GameModeConfig {
     id: ModeId;
     config: Record<string, unknown>;
+
+    /**
+     * When this mode was stopped mid-season, or null while it is running.
+     *
+     * The entry stays on the document rather than being removed: a season has
+     * to remember what it was played under, or its recording and its stats
+     * describe something nobody can account for afterwards.
+     */
+    disabledAt: Date | null;
+
+    /**
+     * When this mode was switched on mid-season, or null if it has been
+     * running since the season started.
+     *
+     * Same reason as `disabledAt`: a canvas that started sprouting infection
+     * on the second day did not do so on its own, and this is the only record
+     * of that anywhere.
+     */
+    enabledAt: Date | null;
+
+    /**
+     * When this mode switches itself back off, or null if it runs until it is
+     * stopped by hand.
+     *
+     * A trial. Two modes together are either fun or they are not, and no test
+     * can answer that - only players can, on a real canvas, for a couple of
+     * hours. What stood in the way was that trying a combination meant
+     * scheduling a season, which ends the running one and blanks its artwork;
+     * a mode with an expiry costs the season nothing and cannot be forgotten
+     * about, which is the failure mode of doing it by hand.
+     *
+     * Expiry always releases the mode's pixels rather than freezing them: the
+     * point of a trial ending is that the canvas goes back to being one
+     * players can act on, and pixels owned by a mode that is no longer running
+     * are exactly what nobody can do anything about.
+     */
+    trialUntil: Date | null;
 }
+
+/**
+ * Bounds on a trial's length, in ms.
+ *
+ * The floor keeps a trial from expiring before anybody has seen it; the
+ * ceiling is what makes it a trial rather than a way of scheduling a mode
+ * change a week out and forgetting which season is meant to be running what.
+ */
+export const MIN_TRIAL_MS = 60_000;
+export const MAX_TRIAL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface MongoGame {
     _id: bigint;

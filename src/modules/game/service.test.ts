@@ -169,6 +169,24 @@ function makeCanvas(width = 100, height = 100) {
 
             return offset;
         },
+        contract(w: number, h: number, anchor: string) {
+            calls.push(`contract:${w}x${h}:${anchor}`);
+
+            const cut = {
+                x: anchor === "center" ? Math.floor((canvas.width - w) / 2) : 0,
+                y:
+                    anchor === "center"
+                        ? Math.floor((canvas.height - h) / 2)
+                        : 0,
+            };
+
+            canvas.width = w;
+            canvas.height = h;
+            canvas.originX -= cut.x;
+            canvas.originY -= cut.y;
+
+            return { offset: { x: -cut.x, y: -cut.y }, destroyed: 0 };
+        },
         recording: {
             filename: "1753531200000.mltn" as string | null,
             roll: async () => {
@@ -621,25 +639,31 @@ describe("GameService scheduling", () => {
         service.destroy();
     });
 
-    test("regrows a canvas recovered smaller instead of shrinking the game", async () => {
+    /**
+     * The document follows the canvas in both directions now. It used to be
+     * reconciled "only upwards" - a canvas is grow-only, so the larger of the
+     * two had to be the one that saw the expansion - but a `relocates` mode
+     * cuts the canvas down as part of how its season is played, and that rule
+     * would have inflated it back to its historical maximum on every restart.
+     *
+     * The cost is that a truncated recording now writes its smaller size back
+     * instead of being repaired. Bounded to one `syncTime`, logged, and not
+     * guessable apart from a deliberate cut - see `attach`.
+     */
+    test("follows a canvas that came back smaller instead of regrowing it", async () => {
         const { app, store } = makeApp([
             makeGame({ _id: 1n, status: GameStatus.Running }),
         ]);
 
         const service = track(await GameService.create(app));
-        // A lost or truncated recording never replayed the expansion.
         const canvas = makeCanvas(50, 50);
         await service.attach(canvas);
 
-        // The stored size is the real one; a canvas only ever grows.
-        expect(store.get(1n)!.width).toBe(100);
-        expect(store.get(1n)!.height).toBe(100);
-        expect(canvas.width).toBe(100);
-        expect(canvas.calls).toEqual([
-            "resize:100x100:top-left",
-            "writeResize",
-            "buildImage",
-        ]);
+        expect(store.get(1n)!.width).toBe(50);
+        expect(store.get(1n)!.height).toBe(50);
+        expect(canvas.width).toBe(50);
+        // Nothing is rewritten on the canvas: the recording is the authority.
+        expect(canvas.calls).toEqual([]);
     });
 });
 
@@ -759,13 +783,11 @@ describe("GameService.attach origin reconcile", () => {
         service.destroy();
     });
 
-    test("follows the canvas down, unlike the size", async () => {
-        /* The mirror image: the document claims an expansion the recording
-         * lost. The size is regrown (never written down over), but the origin
-         * has to describe the buffer that actually exists - the regrow anchors
-         * top-left, which is not where the original anchor put the art, and a
-         * stale origin would put every canonical coordinate out by the
-         * difference. */
+    test("follows the canvas down, size and origin together", async () => {
+        /* The document claims an expansion the recording does not have. Both
+         * numbers describe the buffer that actually exists, so both follow it:
+         * a stale origin would put every canonical coordinate - every shared
+         * link, every stencil - out by the difference. */
         const { app, store } = makeApp([
             makeGame({
                 _id: 1n,
@@ -782,11 +804,308 @@ describe("GameService.attach origin reconcile", () => {
 
         await service.attach(canvas);
 
-        expect(canvas.calls).toContain("resize:200x200:top-left");
-        // Size kept, origin corrected to what the canvas can actually offer.
-        expect(store.get(1n)!.width).toBe(200);
+        // The canvas is left alone; the document is corrected to match it.
+        expect(canvas.calls).toEqual([]);
+        expect(store.get(1n)!.width).toBe(100);
         expect(store.get(1n)!.originX).toBe(0);
 
         service.destroy();
+    });
+});
+
+describe("GameService mode revert", () => {
+    const running = () =>
+        makeGame({
+            _id: 1n,
+            status: GameStatus.Running,
+            startsAt: new Date(NOW - MINUTE),
+            startedAt: new Date(NOW - MINUTE),
+            recording: "1.mltn",
+            modes: [
+                {
+                    id: "infection" as never,
+                    config: {},
+                    disabledAt: null,
+                    enabledAt: new Date(NOW - MINUTE),
+                    trialUntil: null,
+                },
+            ],
+        });
+
+    /**
+     * Undoing has to come first, while the pixels are still the mode's own and
+     * therefore still findable: `release` rewrites their author to nobody, and
+     * after that there is nothing to look for.
+     */
+    test("undoes before it releases", async () => {
+        const { app, store } = makeApp([running()]);
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        const order: string[] = [];
+        (app as unknown as { modes: unknown }).modes = {
+            stop: async (_id: string, behaviour: string) => {
+                order.push(`stop:${behaviour}`);
+                return 0;
+            },
+            notify: () => {},
+        };
+        (service as unknown as { revertMode(): Promise<number> }).revertMode =
+            async () => {
+                order.push("revert");
+                return 7;
+            };
+
+        const result = await service.disableMode(
+            "infection" as never,
+            "revert",
+        );
+
+        expect(result).not.toBeNull();
+        // Released after the undo, so nothing is left owned by a dead mode.
+        expect(order).toEqual(["revert", "stop:release"]);
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
+    });
+
+    /**
+     * Pressing "revert" and quietly getting "release" is not a smaller version
+     * of what was asked - it is a different, irreversible thing, and it also
+     * forecloses ever reverting, because `release` is what makes the mode's
+     * pixels impossible to find again.
+     */
+    test("changes nothing at all when the undo cannot be done", async () => {
+        const { app, store } = makeApp([running()]);
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        let stopped = false;
+        (app as unknown as { modes: unknown }).modes = {
+            stop: async () => {
+                stopped = true;
+                return 0;
+            },
+            notify: () => {},
+        };
+        (service as unknown as { revertMode(): Promise<number> }).revertMode =
+            async () => {
+                throw new Error("expanded inside the window");
+            };
+
+        await expect(
+            service.disableMode("infection" as never, "revert"),
+        ).rejects.toThrow(/expanded/);
+
+        expect(stopped).toBe(false);
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeNull();
+    });
+
+    /* Freezing is a pause, not an undo - it must never reach the recording. */
+    test("freeze does not revert", async () => {
+        const { app } = makeApp([running()]);
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        let reverted = false;
+        (service as unknown as { revertMode(): Promise<number> }).revertMode =
+            async () => {
+                reverted = true;
+                return 0;
+            };
+
+        await service.disableMode("infection" as never, "freeze");
+
+        expect(reverted).toBe(false);
+    });
+});
+
+describe("GameService canvas resize", () => {
+    const attach = async (seed: MongoGame[], canvas = makeCanvas(300, 120)) => {
+        const { app, store } = makeApp(seed);
+        const service = track(await GameService.create(app));
+
+        await service.attach(canvas);
+        canvas.calls.length = 0;
+
+        return { service, store, canvas };
+    };
+
+    const running = () =>
+        makeGame({
+            _id: 1n,
+            status: GameStatus.Running,
+            width: 300,
+            height: 120,
+            startsAt: new Date(NOW - MINUTE),
+            startedAt: new Date(NOW - MINUTE),
+        });
+
+    /**
+     * One axis grows while the other is cut - which is exactly what a season
+     * that was rectangular before a mode took charge of its size does on the
+     * mode's first move. Neither canvas method handles that on its own, and
+     * neither should, so it is carried out as the two operations it is.
+     */
+    test("grows one axis and cuts the other in one go", async () => {
+        const { service, store, canvas } = await attach([running()]);
+
+        await service.resizeCanvas(296, 296, "center");
+
+        expect(canvas.calls).toEqual([
+            "flush",
+            // Grown to cover both axes first...
+            "resize:300x296:center",
+            // ...then cut down to the target, and keyframed once.
+            "contract:296x296:center",
+            "writeResize",
+            "buildImage",
+        ]);
+        expect(store.get(1n)!.width).toBe(296);
+        expect(store.get(1n)!.height).toBe(296);
+    });
+
+    test("a pure grow never reaches the cut", async () => {
+        const { service, canvas } = await attach([running()]);
+
+        await service.resizeCanvas(400, 400, "center");
+
+        expect(canvas.calls).toEqual([
+            "flush",
+            "resize:400x400:center",
+            "writeResize",
+            "buildImage",
+        ]);
+    });
+});
+
+describe("GameService mode trials", () => {
+    const attach = async (seed: MongoGame[]) => {
+        const { app, store } = makeApp(seed);
+        const service = track(await GameService.create(app));
+
+        await service.attach(makeCanvas());
+
+        return { service, store };
+    };
+
+    const withTrial = (trialUntil: Date | null) =>
+        makeGame({
+            _id: 1n,
+            status: GameStatus.Running,
+            startsAt: new Date(NOW - MINUTE),
+            startedAt: new Date(NOW - MINUTE),
+            modes: [
+                {
+                    id: "infection" as never,
+                    config: {},
+                    disabledAt: null,
+                    enabledAt: new Date(NOW - MINUTE),
+                    trialUntil,
+                },
+            ],
+        });
+
+    /* The whole point of a trial: a combination gets tried on real players
+     * without scheduling a season to do it, and it cannot be forgotten about,
+     * which is the failure mode of switching one on by hand. */
+    test("switches a mode off once its window runs out", async () => {
+        const { service, store } = await attach([
+            withTrial(new Date(NOW + 30 * MINUTE)),
+        ]);
+
+        await tick(service);
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeNull();
+
+        setSystemTime(new Date(NOW + 31 * MINUTE));
+        await tick(service);
+
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
+        // The entry stays: a season has to remember what it was played under.
+        expect(store.get(1n)!.modes).toHaveLength(1);
+    });
+
+    test("switching a mode on for a window stamps its deadline", async () => {
+        const { service, store } = await attach([withTrial(null)]);
+
+        await service.enableMode(
+            "infection" as never,
+            undefined,
+            (requested) =>
+                requested.map((mode) => ({
+                    id: mode.id as never,
+                    config: mode.config ?? {},
+                    disabledAt: null,
+                    enabledAt: null,
+                    trialUntil: null,
+                })),
+            30 * MINUTE,
+        );
+
+        expect(store.get(1n)!.modes[0]!.trialUntil).toEqual(
+            new Date(NOW + 30 * MINUTE),
+        );
+    });
+
+    /* Switching a mode on plainly is the way to say "and leave it on", so it
+     * has to clear a window the mode was already under rather than leave one
+     * standing that nobody can see. */
+    test("switching it on without a window clears the old one", async () => {
+        const { service, store } = await attach([
+            withTrial(new Date(NOW + 30 * MINUTE)),
+        ]);
+
+        await service.enableMode("infection" as never, undefined, (requested) =>
+            requested.map((mode) => ({
+                id: mode.id as never,
+                config: mode.config ?? {},
+                disabledAt: null,
+                enabledAt: null,
+                trialUntil: null,
+            })),
+        );
+
+        expect(store.get(1n)!.modes[0]!.trialUntil).toBeNull();
+    });
+
+    /* Nested dates are the ones nothing checks - no schema describes them and
+     * `resolveModeConfigs` never sees them - so a document written by an older
+     * build, or fixed by hand, keeps whatever shape it was given. Epoch ms
+     * compares correctly and then throws when something formats it, which took
+     * the whole tick down and with it every season start and end. */
+    test("expires a window stored as epoch milliseconds", async () => {
+        const game = withTrial(null);
+        (game.modes[0] as unknown as { trialUntil: number }).trialUntil =
+            NOW + MINUTE;
+
+        const { service, store } = await attach([game]);
+
+        setSystemTime(new Date(NOW + 2 * MINUTE));
+        await tick(service);
+
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
+    });
+
+    test("leaves a mode without a window alone", async () => {
+        const { service, store } = await attach([withTrial(null)]);
+
+        setSystemTime(new Date(NOW + 24 * 60 * MINUTE));
+        await tick(service);
+
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeNull();
+    });
+
+    /* An expiry that fired twice would stop a mode somebody had deliberately
+     * switched back on in between. */
+    test("expires a window once", async () => {
+        const { service, store } = await attach([
+            withTrial(new Date(NOW + MINUTE)),
+        ]);
+
+        setSystemTime(new Date(NOW + 2 * MINUTE));
+        await tick(service);
+
+        const stoppedAt = store.get(1n)!.modes[0]!.disabledAt;
+
+        await tick(service);
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBe(stoppedAt!);
     });
 });

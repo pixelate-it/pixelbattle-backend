@@ -146,6 +146,13 @@ export const config = {
                 .WEBSOCKET_MAX_CONNECTIONS_PER_IP
                 ? parseInt(import.meta.env.WEBSOCKET_MAX_CONNECTIONS_PER_IP)
                 : 200,
+            /* Outbound queue a socket may hold before it is dropped. At ~20 B
+             * per pixel frame this is some 50k frames behind: a connection
+             * that far back is not catching up, and until it is closed the
+             * queue is server memory growing without a bound. */
+            maxBufferedBytes: import.meta.env.WEBSOCKET_MAX_BUFFERED_BYTES
+                ? parseInt(import.meta.env.WEBSOCKET_MAX_BUFFERED_BYTES)
+                : 1_048_576,
             lockout: {
                 strikesBeforeLockout: import.meta.env.WEBSOCKET_LOCKOUT_STRIKES
                     ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_STRIKES)
@@ -234,13 +241,60 @@ export const config = {
         maxPerGame: import.meta.env.MODES_MAX_PER_GAME
             ? parseInt(import.meta.env.MODES_MAX_PER_GAME)
             : 4,
+        /* Resolution of the shared timer. A mode declaring a shorter tick is
+         * rounded up to this rather than firing every sweep. */
+        sweepMs: import.meta.env.MODES_SWEEP_MS
+            ? parseInt(import.meta.env.MODES_SWEEP_MS)
+            : 1000,
+        /**
+         * Pixels every mode together may paint in one sweep.
+         *
+         * Shared rather than per-mode: three painting modes would otherwise
+         * triple what a season costs its recording and every connected client,
+         * with nobody having chosen that. Spent in registry order.
+         */
+        maxPixelsPerSweep: import.meta.env.MODES_MAX_PIXELS_PER_SWEEP
+            ? parseInt(import.meta.env.MODES_MAX_PIXELS_PER_SWEEP)
+            : 2048,
+        /**
+         * Shortest gap between two broadcasts of what the modes are doing.
+         *
+         * This goes to every connected client, so it is throttled for the same
+         * reason the online count is - and it is throttled harder, because
+         * what it carries is a counter rather than a countdown. A blot's
+         * respawn deadline is a moment the client counts down to on its own;
+         * only the size of the blot goes stale, and it goes stale by a pixel
+         * or two.
+         *
+         * Nothing is sent at all unless something actually changed, so a
+         * season without modes - or one whose modes are idle - costs nothing.
+         */
+        statePushMs: import.meta.env.MODES_STATE_PUSH_MS
+            ? parseInt(import.meta.env.MODES_STATE_PUSH_MS)
+            : 15000,
     },
     expiresIn: 30000,
     syncTime: 15000,
 
+    /* Window placements are coalesced into one `Batch` over. Leading-edge, so
+     * a quiet canvas still sends the first pixel at once and this only bites
+     * once placements arrive faster than it - see PlacementPublisher. */
+    broadcastTickMs: import.meta.env.CANVAS_BROADCAST_TICK_MS
+        ? parseInt(import.meta.env.CANVAS_BROADCAST_TICK_MS)
+        : 50,
+
     workerId: import.meta.env.WORKER_ID
         ? parseInt(import.meta.env.WORKER_ID)
         : process.pid,
+
+    /* Bearer token for GET /metrics. Unset means the route is never
+     * registered at all: the numbers it serves - who is online, how the
+     * anti-bot is doing - are not public, and ingress is a tunnel, so an
+     * endpoint left open is open to everyone. Fail closed rather than ship a
+     * default token nobody changes. */
+    metrics: {
+        token: import.meta.env.METRICS_TOKEN || null,
+    },
 
     frontend: new URL(import.meta.env.FRONTEND_URL!),
     backend: new URL(import.meta.env.BACKEND_URL!),

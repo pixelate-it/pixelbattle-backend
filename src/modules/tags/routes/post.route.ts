@@ -5,7 +5,7 @@ import {
     TagAlreadyOwnedError,
     TagDisbandCooldownError,
     TagNameTakenError,
-} from "@core/errors/api";
+} from "../errors";
 import { config } from "@core/config";
 import { UserRole } from "@modules/users/entity";
 import { TagJoinMode } from "../entity";

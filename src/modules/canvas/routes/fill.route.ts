@@ -1,10 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import {
-    EndedError,
-    FillOutOfBoundsError,
-    FillTooLargeError,
-} from "@core/errors/api";
+import { FillOutOfBoundsError, FillTooLargeError } from "../errors";
+import { EndedError } from "@modules/game/errors";
 // Leaf import - see the note in operations/pixel.op.ts.
 import { GameStatus } from "@modules/game/entity";
 import { Envelope } from "@proto";
@@ -78,6 +75,16 @@ export const fill: RouteOptions<
              * team in one request would hand it the tag war. */
             null,
         );
+
+        /* A fill writes `author: null`, so as far as a mode is concerned these
+         * pixels have just been released - which is right, and which it has to
+         * be told about. */
+        const filled = new Set<number>();
+        for (let y = startY; y < endY; y++)
+            for (let x = startX; x < endX; x++)
+                filled.add(canvas.startPoint({ x, y }));
+
+        request.server.modes?.notify(filled);
 
         request.server.log.info(
             {

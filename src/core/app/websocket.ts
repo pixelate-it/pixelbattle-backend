@@ -5,7 +5,15 @@ import { throttle } from "es-toolkit";
 import { WebSocketError } from "@core/errors";
 import { bindUser } from "@core/hooks";
 import { Envelope, ErrorCode } from "@proto";
-import { broadcast, getIpAddress, pow, TemporaryId, webhook } from "@utils";
+import {
+    backpressureDrops,
+    broadcast,
+    getIpAddress,
+    metrics,
+    pow,
+    TemporaryId,
+    webhook,
+} from "@utils";
 import { EscalatingLockout } from "@utils/cooldown";
 import { SocketCloseCode } from "@protocol";
 import type { WebSocketOperation, WebSocketOperationsMap } from "./types";
@@ -51,6 +59,10 @@ function violation(
     log: FastifyBaseLogger,
 ) {
     const transition = ipLockout.recordViolation(ip);
+
+    /* Safe to label: ViolationReason is a closed union, so this cannot grow
+     * with traffic the way a label carrying an address would. */
+    metrics.ws.violations.inc(reason);
 
     log.warn(
         {
@@ -165,6 +177,18 @@ export const websocket = fp(
             },
         });
 
+        metrics.ws.clients.bind(() => clients.all.size);
+        metrics.ws.authenticated.bind(() => clients.auth.size);
+        /* The one gauge that walks every socket. It is a property read each,
+         * no writes, and it happens once per scrape rather than per frame - if
+         * that ever stops being true, move it into the publisher's tick. */
+        metrics.ws.bufferedMax.bind(() => {
+            let most = 0;
+            for (const client of clients.all)
+                if (client.bufferedAmount > most) most = client.bufferedAmount;
+            return most;
+        });
+
         await app.register(async (app) => {
             await app.register(bindUser);
 
@@ -254,6 +278,21 @@ export const websocket = fp(
                     }, pow.TIMEOUT);
 
                     socket.once("close", () => {
+                        /* Reported here rather than from broadcast(), which has
+                         * neither a logger nor the address. Not a violation:
+                         * being on a slow link is not something the player
+                         * chose, and the drop already costs them a reconnect. */
+                        const behind = backpressureDrops.get(socket);
+                        if (behind !== undefined)
+                            request.log.warn(
+                                {
+                                    ip,
+                                    bufferedAmount: behind,
+                                    clients: clients.all.size,
+                                },
+                                "ws.backpressure_drop",
+                            );
+
                         clients.all.delete(socket);
                         // Only if the map still points at *this* socket: a
                         // duplicate-session kick closes the old socket after

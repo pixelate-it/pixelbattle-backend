@@ -231,6 +231,14 @@ const makeService = (app: FastifyInstance) =>
 
 /* author/tag are uint64 on the wire, so they have to go in as Longs - a raw
  * bigint encodes as nothing and the pixel comes back unauthored. */
+/* Player ids are snowflakes, never small integers: the 1..255 band belongs to
+ * game modes, and `aggregateSeason` now skips it (see modes/authors.ts). The
+ * fixtures are shifted into snowflake territory so they take the same path a
+ * real season does. Tags and game ids are untouched - only authorship is
+ * reserved. */
+const PLAYER = 900_000_000_000_000_000n;
+const who = (n: bigint) => PLAYER + n;
+
 const px = (id: number, author: bigint, tag: bigint | null = null) => ({
     id,
     color: 0x112233,
@@ -241,8 +249,8 @@ const px = (id: number, author: bigint, tag: bigint | null = null) => ({
 describe("StatsService.runPending", () => {
     test("aggregates a finished season into rows and lifetime totals", async () => {
         const recording = await writeRecording("1.mltn", [
-            { at: NOW + 1000, changes: [px(0, 7n), px(1, 8n)] },
-            { at: NOW + 2000, changes: [px(0, 8n)] },
+            { at: NOW + 1000, changes: [px(0, who(7n)), px(1, who(8n))] },
+            { at: NOW + 2000, changes: [px(0, who(8n))] },
         ]);
 
         const { app, games, seasonRows, userRows } = makeApp([
@@ -253,14 +261,14 @@ describe("StatsService.runPending", () => {
 
         expect(seasonRows).toHaveLength(2);
 
-        const eight = seasonRows.find((row) => row.user === 8n)!;
-        const seven = seasonRows.find((row) => row.user === 7n)!;
+        const eight = seasonRows.find((row) => row.user === who(8n))!;
+        const seven = seasonRows.find((row) => row.user === who(7n))!;
 
         // 8n placed twice and holds both pixels; 7n's single pixel was taken.
         expect(eight).toMatchObject({ placed: 2, survived: 2, rank: 1 });
         expect(seven).toMatchObject({ placed: 1, survived: 0, rank: 2 });
 
-        expect(userRows.get(8n)).toMatchObject({ placed: 2, seasons: 1 });
+        expect(userRows.get(who(8n))).toMatchObject({ placed: 2, seasons: 1 });
 
         // Stamped last, and only after every write landed.
         expect(games.get(1n)!.statsComputedAt).toBeInstanceOf(Date);
@@ -270,7 +278,7 @@ describe("StatsService.runPending", () => {
     test("stamps achievements on both the season and the lifetime row", async () => {
         const recording = await writeRecording("1.mltn", [
             // Placed a minute in, which is inside the early-bird window.
-            { at: NOW + 60_000, changes: [px(0, 7n, 3n)] },
+            { at: NOW + 60_000, changes: [px(0, who(7n), 3n)] },
         ]);
 
         const { app, seasonRows, userRows } = makeApp([
@@ -279,7 +287,7 @@ describe("StatsService.runPending", () => {
 
         await makeService(app).runPending();
 
-        const season = seasonRows.find((row) => row.user === 7n)!;
+        const season = seasonRows.find((row) => row.user === who(7n))!;
 
         expect(achievements.decode(season.achievements)).toEqual([
             "early-bird",
@@ -288,16 +296,14 @@ describe("StatsService.runPending", () => {
 
         /* A one-player season ranks nobody, so rank 1 earns nothing - and the
          * lifetime row still picks up the milestone plus the season's own. */
-        expect(achievements.decode(userRows.get(7n)!.achievements)).toEqual([
-            "first-pixel",
-            "early-bird",
-            "team-player",
-        ]);
+        expect(
+            achievements.decode(userRows.get(who(7n))!.achievements),
+        ).toEqual(["first-pixel", "early-bird", "team-player"]);
     });
 
     test("a second run produces identical rows", async () => {
         const recording = await writeRecording("1.mltn", [
-            { at: NOW + 1000, changes: [px(0, 7n), px(1, 8n)] },
+            { at: NOW + 1000, changes: [px(0, who(7n)), px(1, who(8n))] },
         ]);
 
         const { app, games, seasonRows, userRows } = makeApp([
@@ -310,7 +316,7 @@ describe("StatsService.runPending", () => {
         const first = JSON.stringify(seasonRows, (_, v) =>
             typeof v === "bigint" ? v.toString() : v,
         );
-        const lifetime = userRows.get(7n)!.placed;
+        const lifetime = userRows.get(who(7n))!.placed;
 
         // Force a re-run the way a crashed claim would be reclaimed.
         games.set(1n, {
@@ -329,12 +335,12 @@ describe("StatsService.runPending", () => {
 
         /* The crux: lifetime totals are re-derived from the season rows, so a
          * retry cannot double-count the way $inc would. */
-        expect(userRows.get(7n)!.placed).toBe(lifetime);
+        expect(userRows.get(who(7n))!.placed).toBe(lifetime);
     });
 
     test("only one of two concurrent runs claims the season", async () => {
         const recording = await writeRecording("1.mltn", [
-            { at: NOW + 1000, changes: [px(0, 7n)] },
+            { at: NOW + 1000, changes: [px(0, who(7n))] },
         ]);
 
         const { app, seasonRows } = makeApp([makeGame({ recording })]);
@@ -359,7 +365,7 @@ describe("StatsService.runPending", () => {
             };
 
         await writeRecording("missing-but-claimed.mltn", [
-            { at: NOW + 1000, changes: [px(0, 7n)] },
+            { at: NOW + 1000, changes: [px(0, who(7n))] },
         ]);
 
         expect(makeService(app).runPending()).rejects.toThrow("mongo is down");
@@ -406,7 +412,7 @@ describe("StatsService.runPending", () => {
 
     test("reclaims a run whose claim has gone stale", async () => {
         const recording = await writeRecording("1.mltn", [
-            { at: NOW + 1000, changes: [px(0, 7n)] },
+            { at: NOW + 1000, changes: [px(0, who(7n))] },
         ]);
 
         const { app, seasonRows } = makeApp([
@@ -427,15 +433,15 @@ describe("StatsService.runPending", () => {
     test("ranks deterministically, breaking ties by first placement", async () => {
         const recording = await writeRecording("1.mltn", [
             // Same count each; 9n got there first.
-            { at: NOW + 1000, changes: [px(0, 9n)] },
-            { at: NOW + 2000, changes: [px(1, 5n)] },
+            { at: NOW + 1000, changes: [px(0, who(9n))] },
+            { at: NOW + 2000, changes: [px(1, who(5n))] },
         ]);
 
         const { app, seasonRows } = makeApp([makeGame({ recording })]);
 
         await makeService(app).runPending();
 
-        expect(seasonRows.find((row) => row.user === 9n)!.rank).toBe(1);
-        expect(seasonRows.find((row) => row.user === 5n)!.rank).toBe(2);
+        expect(seasonRows.find((row) => row.user === who(9n))!.rank).toBe(1);
+        expect(seasonRows.find((row) => row.user === who(5n))!.rank).toBe(2);
     });
 });

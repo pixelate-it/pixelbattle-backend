@@ -1,23 +1,22 @@
 import { type WebSocketOperation } from "@core/app";
 import { EntityNotFoundError } from "@core/errors/api";
-import { UserNotFoundError, UserCooldownError } from "@core/errors/websocket";
-import {
-    GameNotRunningError,
-    PixelOutOfBoundsError,
-} from "@core/errors/websocket";
+import { UserCooldownError, UserNotFoundError } from "@modules/users/errors.ws";
+import { PixelOutOfBoundsError } from "../errors.ws";
+import { GameNotRunningError } from "@modules/game/errors.ws";
 // Leaf import, not the barrel: the game module's routes import the canvas
 // module, so going through @modules/game would close an import cycle.
 import { GameStatus } from "@modules/game/entity";
 import { UserRole, type MongoUser } from "@modules/users";
 import { Envelope } from "@proto";
-import { broadcast, getIpAddress, translate } from "@utils";
+import { getIpAddress, metrics, translate } from "@utils";
+import type { PlacementPublisher } from "../publisher";
 import type { FastifyRequest } from "fastify";
 import type { WebSocket } from "@fastify/websocket";
 import type { TemporaryId } from "@utils";
 // Leaf import: the barrel pulls in the route tree, and this file is loaded from
 // the websocket plugin.
 import { placementCooldown as cooldown } from "../cooldown";
-import { activeModes, composePlacement } from "@modules/modes";
+import { composePlacement } from "@modules/modes";
 import { expectCooldown, timingPenalty } from "./timing";
 
 /**
@@ -84,11 +83,23 @@ function charge(
 }
 
 /**
- * Sends the placing socket its correlated ack and everyone else the plain
- * broadcast copy.
+ * Sends the placing socket its correlated ack, and queues the pixel for
+ * everybody else.
  *
  * The cooldown deadline rides only on the ack: it is authoritative per-user
- * state, and nobody else's client has any use for it.
+ * state, and nobody else's client has any use for it. The ack is also the one
+ * frame that cannot wait - the client settles its pending placement against it
+ * and gives up on the connection after `CLIENT_ACK_TIMEOUT` - so it stays a
+ * unicast send per placement, which costs one write however many people are
+ * watching.
+ *
+ * The crowd's copy goes through `PlacementPublisher` instead of a broadcast of
+ * its own. **The author is in that batch too**, and so sees its own pixel
+ * twice: the closure this used to run (`client === socket ? ack : copy`)
+ * existed precisely to avoid that, but a batch carries many authors and none
+ * of them can be cheaply excluded from it. Harmless - the frontend's
+ * `setPixelPending` is idempotent, and `fill` and rollback have always gone
+ * out to the moderator who triggered them.
  */
 function announce({
     pixel,
@@ -97,6 +108,7 @@ function announce({
     correlationId,
     socket,
     tid,
+    publisher,
 }: {
     pixel: { id: number; color: number };
     /** Pixels a mode added to this placement. Usually empty. */
@@ -106,43 +118,31 @@ function announce({
     correlationId: number | null | undefined;
     socket: WebSocket;
     tid: TemporaryId;
+    publisher: PlacementPublisher;
 }) {
-    const authorMessage = Envelope.encode({
-        id: tid.nextId,
-        timestamp: Date.now(),
-        correlationId,
-        server: {
-            pixel,
-            ...(cooldownUntil !== undefined && {
-                cooldown: { until: cooldownUntil },
-            }),
-        },
-    }).finish();
+    /* Guarded the way `broadcast()` guards its own sends: this handler awaits
+     * the database twice before getting here, which is time enough for the
+     * player to have closed the tab, and there is no `error` listener on these
+     * sockets to catch a write to a socket that has gone. */
+    if (socket.readyState === socket.OPEN)
+        socket.send(
+            Envelope.encode({
+                id: tid.nextId,
+                timestamp: Date.now(),
+                correlationId,
+                server: {
+                    pixel,
+                    ...(cooldownUntil !== undefined && {
+                        cooldown: { until: cooldownUntil },
+                    }),
+                },
+            }).finish(),
+        );
 
-    const broadcastMessage = Envelope.encode({
-        id: 0,
-        timestamp: Date.now(),
-        server: { pixel },
-    }).finish();
+    publisher.add(pixel.id);
+    for (const one of extra) publisher.add(one.id);
 
-    broadcast((client) =>
-        client === socket ? authorMessage : broadcastMessage,
-    );
-
-    if (!extra.length) return;
-
-    /* A second frame, to everyone including the author. It cannot ride on the
-     * ack: that one is correlated, and the client settles its pending
-     * placement against it - one pixel, the one it asked for. The extras are
-     * scattered and belong to nobody's request, which is what `Batch` is for
-     * (see common/v1/pixel.proto). */
-    broadcast(
-        Envelope.encode({
-            id: 0,
-            timestamp: Date.now(),
-            server: { batch: { pixels: [...extra] } },
-        }).finish(),
-    );
+    metrics.canvas.pixelsPlaced.inc(1 + extra.length);
 }
 
 export const pixel: WebSocketOperation = {
@@ -169,15 +169,17 @@ export const pixel: WebSocketOperation = {
                 request.server.canvas.width * request.server.canvas.height - 1,
             );
 
-        const px = request.server.canvas.getPixel(id);
-        if (!px) throw new EntityNotFoundError("pixel");
+        /* No second existence check here. The bounds test above is the whole
+         * question - `pixels` holds an entry only for a pixel somebody has
+         * painted, so asking it whether this one "exists" refused every
+         * placement onto blank canvas, which is most of them. */
 
         /* Everything the season's modes have to say about this placement, in
          * one fold: a refusal throws from here, and what comes back is the
          * color to write, any pixels to write with it, and what to charge. A
          * season without modes returns the placement untouched. */
         const composed = composePlacement(
-            activeModes(request.server),
+            request.server.modes?.active() ?? [],
             request.server.game.cooldown,
             { id, color, user },
         );
@@ -215,6 +217,13 @@ export const pixel: WebSocketOperation = {
             });
         }
 
+        /* Modes that track what is on the canvas hear about it here. Optional
+         * chaining for the same reason stats is: the operation has to keep
+         * working without the plugin. */
+        request.server.modes?.notify(
+            new Set([id, ...composed.extra.map((extra) => extra.id)]),
+        );
+
         /* Live season totals. Counted here because an overwritten pixel leaves
          * no trace on the canvas, so "placed" has no other live source. The
          * heat map is deliberately *not* counted here - it follows flushes, so
@@ -244,6 +253,7 @@ export const pixel: WebSocketOperation = {
             correlationId: message.id,
             socket,
             tid,
+            publisher: request.server.publisher,
         });
     },
 };

@@ -207,7 +207,43 @@ HTTP, WebSocket frames, pings, PoW handshakes. Given the frontend has a
 `buildImage` is the only part that does not block — sharp is off-thread, which
 is why wall (1,962 ms) exceeds blocked (1,776 ms).
 
-### It is one line
+### It was one line — and it is gone
+
+`pixels` is sparse as of the change below: an entry exists only for a pixel
+somebody painted, and `contains()` answers the bounds question the missing
+entry used to. `colors` is untouched and still dense — it is what sharp
+renders, and a row of it moves as one memcpy.
+
+Re-measured 1000² → 1224², center anchor, **on a different machine** (Ryzen
+laptop, Bun 1.3.14) — so read the two columns against each other and not
+against the table above:
+
+| painted | seeded (before) | sparse (after) |
+| ------- | --------------: | -------------: |
+| blank   |          441 ms |     **9.1 ms** |
+| 10%     |          592 ms |    **88.9 ms** |
+| 50%     |          895 ms |   **357.5 ms** |
+| 100%    |        1,073 ms |   **787.2 ms** |
+
+Faster at every fill level, and the gap widens as the canvas gets emptier —
+which is the direction every real canvas points. Growing a `Map` from empty
+beats seeding it and overwriting even when every pixel is painted, isolated:
+
+```
+grow from empty     : 582ms
+array -> new Map    : 641ms   (V8 does not pre-size from it)
+seed then overwrite : 1070ms
+```
+
+The remaining cost at 100% is `Map` growth, which is inherent; the copy loop
+itself no longer allocates, since the old map is dropped whole and its entries
+are re-addressed in place.
+
+Memory follows the same shape by construction: ~190 B per **painted** pixel
+rather than per addressable one. A 1224² canvas 5% painted holds 75K entries
+instead of 1.5M.
+
+### What the cost used to be
 
 Breaking `resize()` apart at 1224²:
 
@@ -256,9 +292,322 @@ at them; the stats arrays exist for the duration of one aggregation.
 absolute epoch-ms `uint64` would have been ~7 B (+23%) for the same information,
 since the top 40 bits are identical for every pixel in the file.
 
+## 6.5. What a mode that resizes the canvas costs the recording
+
+A `relocates` mode changes the canvas size as part of how its season is played,
+and **every size change writes a keyframe carrying the whole painted canvas**.
+Measured by writing one resize keyframe into a real `.mltn` and diffing the file
+size (Ryzen laptop, Bun 1.3.14):
+
+| canvas  | painted | pixels | keyframe |  per pixel |
+| ------- | ------: | -----: | -------: | ---------: |
+| 100×100 |    100% |    10K |  215 KiB | **22.0 B** |
+| 100×100 |     25% |   2.5K |   54 KiB |     22.0 B |
+| 200×200 |    100% |    40K |  882 KiB |     22.6 B |
+| 320×320 |    100% |   102K |  2.3 MiB |     23.8 B |
+
+It tracks the **painted** count, not the area - a quarter-painted canvas costs a
+quarter as much - which is the same sparseness `sparsePixels` always had and
+which §5's change made cheap to walk.
+
+22 B/px against the 12.3 B/px a mode's _delta_ pixel costs (§7), because a
+keyframe carries an absolute id per pixel where a delta packs a run of them.
+
+What that means for Inflation at its default 100×100 ceiling, breathing between
+96 and 100 as it does at equilibrium:
+
+| cut every | keyframes/day | per day (full canvas) |
+| --------- | ------------: | --------------------: |
+| 1 minute  |         1,440 |            **300 MB** |
+| 2 minutes |           720 |                150 MB |
+| 5 minutes |           288 |                 60 MB |
+
+A three-day season at two minutes is ~450 MB, against ~40 MB for the deltas of
+the same season. **The keyframes are the recording.** Two consequences worth
+stating before such a season is announced: the shrink delay is a storage knob as
+much as a gameplay one, and molten's per-resize video segment has to be dealt
+with (a single canvas scaled to a fixed frame) or a season produces thousands of
+segments.
+
+---
+
+## 7. What a painting game mode costs the recording
+
+A mode that paints writes ordinary deltas, so its pixels cost what any pixel
+costs. Measured by writing 100 deltas of 60 pixels each — one flush's worth of
+the Infection mode at its default 4 px/s over the 15 s `syncTime` — into a real
+`.mltn` and diffing the file size:
+
+| what                           | measured |
+| ------------------------------ | -------: |
+| bytes per mode-painted pixel   | **12.3** |
+| Infection at 4 px/s, per day   |   4.3 MB |
+| Infection at `maxPerTick` (64) |    68 MB |
+
+12.3 B/px rather than the ~9 B a player's pixel costs, because every one
+carries an author (`SYSTEM_AUTHORS`) and an `offset`, and none carries a tag.
+
+The 4 px/s figure is the one that matters: a three-day season adds ~13 MB,
+which is noise next to what the players themselves write. `maxPerTick` is the
+ceiling a misconfigured season could reach, not a rate anything sustains — the
+growth curve falls off with the blot's own area, so 64 px/s is only reachable
+while the blot is tiny.
+
+`MODES_MAX_PIXELS_PER_SWEEP` (2048) bounds every mode together, which at one
+sweep per second is 25 MB/s of recording in the worst case. That is the number
+to revisit before adding a third painting mode — not because the disk cares,
+but because the same pixels go out to every connected client as `Batch` frames.
+
+**Not measured yet:** how a season-long blot affects `recover()` (§1). The
+replay cost is per delta chunk, so it should scale exactly with the figures
+above, but a real season is the only way to know.
+
+---
+
+## 8. What a broadcast costs
+
+Everything above measures one canvas. This section measures the other side of a
+placement: `broadcast()` (`src/utils/broadcast.ts`) walking `clients.all` and
+calling `send()` once per socket, which is what `pixel.op.ts` does on **every**
+pixel.
+
+**Method:** a Fastify instance with `@fastify/websocket` registered exactly as
+`core/app/websocket.ts` registers it (`clientTracking`, `maxPayload: 512`, no
+permessage-deflate), a verbatim copy of `broadcast()`, and real
+`Envelope.encode(...)` frames. Clients are Bun's native `WebSocket` in four
+separate processes, so their decoding never competes with the server's loop.
+Nothing else from the app is in the harness — no PoW, no auth, no canvas — since
+none of it is per-frame work. Same machine as §1–§5.
+
+Frame sizes, and what building them costs (flat across every run):
+
+| frame                   | bytes | encode |
+| ----------------------- | ----: | -----: |
+| `pixel` broadcast copy  |  20 B | 2.3 µs |
+| `pixel` ack (+cooldown) |  33 B | 2.7 µs |
+| `batch` of 64 pixels    | 717 B |  21 µs |
+
+Encoding is not the story. A placement encodes both frames in **~5 µs**, which
+is under half a percent of what sending them costs at 1000 clients.
+
+### The cost is the per-socket write, and it is linear
+
+Unpaced, one pre-encoded 20 B frame to everybody:
+
+| clients | µs per broadcast | ns per send | broadcasts/s |
+| ------- | ---------------: | ----------: | -----------: |
+| 100     |            1,073 |      10,731 |          932 |
+| 500     |            5,847 |      11,694 |          171 |
+| 1,000   |           11,470 |      11,470 |           87 |
+| 2,000   |           26,116 |      13,058 |           38 |
+| 5,000   |           73,303 |      14,661 |           14 |
+
+**~11.5 µs per socket, near enough flat**, and CPU time equals wall time to
+within 1% — this is one core doing synchronous work, not waiting on anything.
+
+The closure form `pixel.op.ts` actually uses — `broadcast((client) => client ===
+socket ? ack : copy)`, a call and a comparison per client — measures the same
+(11.2, 11.4, 11.5, 11.4, 12.6 µs per send across the same five sizes). Giving
+the author a different frame is free. So is the frame's content: it is the
+`send()` that costs, not what is in it.
+
+That gives one number to plan against:
+
+> **~87,000 frames per second.** A broadcast to `N` clients costs `N` of them,
+> so the budget is `online × placements/s ≲ 87,000`.
+
+At `GAME_DEFAULT_COOLDOWN=500`, a player placing flat out is 2 frames/s per
+viewer, so a season where everyone is placing saturates at **~200 players**.
+Nobody plays flat out — but the product `online × rate` is what to watch, and
+it is quadratic in a busy season.
+
+### What that does to a running season
+
+200 placements/s for 10 s, one envelope per placement, exactly as today:
+
+| clients | achieved rate | CPU | ran behind by |
+| ------- | ------------: | --- | ------------: |
+| 100     |         200/s | 39% |             — |
+| 500     |         179/s | 97% |         1.2 s |
+| 1,000   |          87/s | 99% |        12.9 s |
+| 2,000   |          43/s | 99% |        36.2 s |
+| 5,000   |          17/s | 99% |       104.8 s |
+
+Multiply the achieved rate by the client count and it is 87–90k every time.
+
+**A saturated tick does not yield at all.** The heartbeat §5 used records
+nothing in these rows, and that is the finding rather than an absence of one:
+the send loop has no `await` in it, so once the work per tick exceeds the tick,
+the process stops returning to the event loop entirely. Pings, PoW handshakes,
+HTTP and the sync timer are not "delayed" — they do not run. At 5,000 clients a
+**single placement is 73 ms** of uninterrupted synchronous work, which is §5's
+expansion freeze except that it happens per pixel rather than a handful of times
+a season.
+
+### Coalescing into `Batch` fixes the rate
+
+Same seasons, but the crowd hears one `Batch` envelope per 50 ms tick while the
+author still gets its own correlated ack (unicast, so O(1) per placement):
+
+| clients | achieved rate | CPU | worst stall |
+| ------- | ------------: | --- | ----------: |
+| 100     |         200/s | 18% |      9.7 ms |
+| 500     |         200/s | 27% |     12.2 ms |
+| 1,000   |         200/s | 38% |     30.3 ms |
+| 2,000   |         200/s | 60% |     40.0 ms |
+| 5,000   |         167/s | 98% |           — |
+
+Where one envelope per pixel managed 87/s at 1,000 clients, one `Batch` per tick
+carries the full 200/s at **38% of a core** — and fewer bytes with it, since a
+batched pixel is ~11 B against a 20 B envelope of its own.
+
+Two limits it does not remove. The stall column is real work this time (the loop
+does yield between ticks): **one fanout still walks every socket**, so at 2,000
+clients a tick blocks for 40 ms whatever it carries. And at 5,000 clients the
+ticks alone are 20 × 5,000 = 100k sends/s, past the ceiling alone — the tick
+would have to grow, trading latency for reach.
+
+### Measured again, on the code that shipped
+
+The table above models the change; this one is the change. `PlacementPublisher`
+(`src/modules/canvas/publisher.ts`) and the real `broadcast()`, driven exactly
+as `announce()` drives them — a unicast ack per placement, the id handed to the
+publisher for everybody else — with the harness' sockets registered in the real
+`clients.all`:
+
+| clients | before      | after     | CPU before | CPU after |
+| ------- | ----------- | --------- | ---------: | --------: |
+| 1,000   | 87/s of 200 | **200/s** |        99% |   **52%** |
+| 2,000   | 43/s of 200 | **200/s** |        99% |   **64%** |
+
+Higher than the 38% the model predicted at 1,000 clients, and the difference is
+real work the model left out: the ack is encoded and written per placement, and
+the publisher keeps a `Set` and its metrics. The shape is what matters — the
+full rate with half a core spare, where before it was 43% of the rate with none.
+
+The worst stall is unchanged by any of this (24 ms at 1,000, 41 ms at 2,000):
+one fanout still walks every socket, which is the next section's problem and
+not one batching can reach.
+
+### The per-socket write itself, on the other hand, is not fixed
+
+The same fanout on Bun's native WebSocket server (`Bun.serve`), 1,000 clients:
+
+| transport                               | ns per send | broadcasts/s |
+| --------------------------------------- | ----------: | -----------: |
+| `ws` per-socket `send()` — today        |      11,470 |           87 |
+| Bun native, per-socket `send()`         |      12,707 |           79 |
+| **Bun native, `server.publish(topic)`** |     **779** |    **1,284** |
+
+The per-socket loop costs the same on both, so **`ws` is not the overhead** —
+walking sockets is. `publish()` frames the message once for the whole topic and
+fans it out in native code, which is **16× cheaper per client**. Paced at 200
+placements/s it holds the full rate at 39% CPU where the `ws` build managed 87/s
+at 99%.
+
+It also happens to have the semantics `announce()` wants: `ws.publish()` from
+the placing socket goes to every subscriber **except** the sender — checked
+directly, three subscribers, and the publisher receives nothing — which is the
+ack/copy split the closure exists to express.
+
+The cost is that it is not a drop-in. The upgrade path, the origin hook,
+`bindUser`, the PoW handshake and the close-code contract all live in a Fastify
+route today; moving to `Bun.serve` moves all of it. `publish()` is the larger
+factor of the two, but the two are independent and compose, so coalescing is
+still what to do first: it is a change inside `announce()`, it needs no new
+transport, and it is what removes the ceiling a season is actually hitting.
+
+### Caveats
+
+- Loopback, no TLS, no `cloudflared`. What is measured is the server's own CPU
+  per frame, which is the part that saturates; real egress adds to it.
+- The four client processes share the same 12 threads (~70% of a core each
+  during the 2,000 and 5,000 rows), so those two rows are pessimistic by an
+  unknown margin — some of the 11.5 → 14.7 µs drift is likely theirs.
+- Single run per data point, as everywhere else here.
+- `setPixel`, the recording and the cooldown are not in the harness. §1–§7 cover
+  those; this section is the fanout alone.
+
+---
+
+## 9. How many players it carries, and how it fails
+
+§8 measures the cost of a frame. This measures the thing an operator actually
+asks: how many people can be placing before it stops working, and what "stops
+working" looks like.
+
+**Method:** `bench/stress.ts` — the real `PlacementPublisher` and `broadcast()`,
+the harness' sockets in the real `clients.all`, every client placing once per
+cooldown, so offered placements/s equals the client count. Each placement sends
+a unicast ack to the client that placed it (round-robin) and hands its id to
+the publisher, which is what `announce()` does. 15 s per point, cooldown
+1000 ms, 50 ms tick.
+
+| clients | offered |    served | CPU  | socket queue | publisher queue | dropped |
+| ------- | ------: | --------: | ---- | -----------: | --------------: | ------: |
+| 1,000   | 1,000/s |   1,000/s | 53%  |            0 |               — |       0 |
+| 2,000   | 2,004/s |   1,997/s | 77%  |            0 |               — |       0 |
+| 3,000   | 3,000/s |   2,994/s | 98%  |            0 |               — |       0 |
+| 4,000   | 4,002/s | **857/s** | 100% |            0 |           91 px |       0 |
+| 5,000   | 5,004/s |  **15/s** | 99%  |            0 |            0 px |       0 |
+| 6,000   | 6,000/s |  **12/s** | 100% |            0 |            0 px |       0 |
+
+**The knee is between 3,000 and 4,000**, and past it the fall is steep rather
+than gentle.
+
+### It does not accumulate and it does not crash
+
+Worth being precise about, because the intuition is usually the other way. At
+every point above — including 6,000 clients, where 12 placements a second get
+through out of 6,000 — **no socket holds any queue at all, the publisher holds
+none, nothing is dropped, and every client stays connected.**
+
+That follows from the shape of the loop rather than from luck: writing to the
+sockets _is_ the bottleneck and it is synchronous, so the server cannot queue
+work faster than it drains it. Overload turns into **latency, not memory**. The
+process pins one core and serves less and less, and the player sees pixels that
+do not appear rather than an error.
+
+Which also means the backpressure limit from §8 never fires here, and should
+not be expected to: it is for one client reading slower than the server writes,
+which is a different failure from the server being out of core. **There is no
+protection against the second one**, and its symptom is silence.
+
+### Two caveats, without which the numbers mislead
+
+- **The clients share the machine.** Six Bun processes hold up to 6,000 sockets
+  and take ~100k frames/s on the same 12 threads. At 5,000+ the harness is near
+  saturation itself, so the collapse to 12–15/s is the right direction with an
+  overstated magnitude. The points up to 3,000 are barely affected.
+- An earlier version of the harness bounded its run by a step count rather than
+  by the clock, which past saturation simply never finished — 15 s of offered
+  load ran for over five minutes. That is a property of the harness and not of
+  the server; it is fixed, and it is worth knowing before reading any run that
+  takes suspiciously long. Its sibling mistake was sampling the queue every Nth
+  step, which past saturation samples about nine times and reports "no queue"
+  when it means "never looked".
+
+### What moves it
+
+The tick costs `clients` writes every 50 ms whatever the cooldown, so this
+ceiling is now about **viewers, not placements** — 3,000 people watching cost
+the same at a 500 ms cooldown as at a 5 s one. Which is why the next thing to do
+is `server.publish` (§8): at 0.78 µs against 11.5 µs per client it is aimed
+exactly at the number that runs out here.
+
 ## Recommendations
 
 **Done:** the dirty flag and `compressionLevel: 6` (§3).
+
+**Done — coalescing the pixel broadcast, and a backpressure limit (§8).**
+`announce()` now hands the pixel id to `PlacementPublisher` and keeps only the
+correlated ack as a unicast, which takes 1,000 viewers from 87 of 200
+placements a second at a full core to the full 200 at half of one. A socket
+holding more than `WEBSOCKET_MAX_BUFFERED_BYTES` of unsent data is closed
+rather than written to; before that the queue was server memory with no bound
+on it at all. What is left of the problem is the stall — one fanout still walks
+every socket, 41 ms at 2,000 clients — and that one needs the transport, not
+the protocol.
 
 **Not done, and deliberately so — typed arrays for `pixels`.** Replacing the
 Map with parallel `BigUint64Array`s would make resize row memcpys (~6 ms instead

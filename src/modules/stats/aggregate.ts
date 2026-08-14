@@ -1,5 +1,6 @@
 import type { PixelData } from "@proto";
 import { pixelPlacedAt, type RecordingEvent } from "@modules/canvas/reader";
+import { isSystemAuthor } from "@modules/modes/authors";
 import { Heatmap } from "./heatmap";
 
 export interface AuthorTally {
@@ -116,6 +117,10 @@ export async function aggregateSeason(
 
             const author = toBig(pixel.author);
             if (author === NONE) continue;
+            /* A mode's pixels are not a player's. Left out of every tally: a
+             * season's Infection out-places every human on the canvas, and it
+             * is the weather, not a contender. */
+            if (isSystemAuthor(author)) continue;
 
             const tag = pixel.tag == null ? null : toBig(pixel.tag);
             /* Per pixel, not per chunk: the delta's own timestamp is the
@@ -163,6 +168,7 @@ export async function aggregateSeason(
     for (let id = 0; id < owner.length; id++) {
         const author = owner[id]!;
         if (author === NONE) continue;
+        if (isSystemAuthor(author)) continue;
 
         totalSurvived++;
 

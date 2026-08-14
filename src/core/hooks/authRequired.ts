@@ -1,5 +1,5 @@
 import fp from "fastify-plugin";
-import { NotAuthorizedError } from "@core/errors/api";
+import { NotAuthorizedError } from "@modules/auth/errors";
 
 export const authRequired = fp(
     async function authRequired(app) {

@@ -19,6 +19,29 @@ const PNG_COMPRESSION = 6;
 
 export class CanvasService {
     private changes: Set<number> = new Set();
+
+    /**
+     * Who painted what, for the pixels somebody actually painted.
+     *
+     * **Sparse: a missing entry is a blank pixel, not an id off the canvas.**
+     * Use `contains` for the bounds question - the two used to be the same
+     * test, because this Map held an entry per addressable id whether or not
+     * anyone had ever touched it, and that seeding was the single most
+     * expensive thing the canvas did: 470 ms of the 626 ms `resize`, and the
+     * bulk of the ~190 B/px in BENCHMARKS.md §2, spent describing pixels that
+     * are white and unattributed and always were.
+     *
+     * `colors` stays dense, and has to: it is the raw buffer sharp renders and
+     * a row of it moves as one memcpy, which is 3 ms of a resize rather than
+     * 470. Only authorship is sparse.
+     *
+     * The invariant that makes the sparseness safe is that **colour and
+     * authorship are written together** - `setPixel` and `restore` are the
+     * only ways a colour changes - so "no entry" really does mean white,
+     * unattributed and never placed. Every reader that walks the canvas
+     * (`sparsePixels`, `checksum`, a rollback's targets, the tag census)
+     * skipped exactly those pixels already; they now simply never see them.
+     */
     public pixels: Map<number, PixelMeta>;
     public colors: Uint8ClampedArray;
     public syncInterval?: Timer;
@@ -137,16 +160,9 @@ export class CanvasService {
         this.width = width;
         this.height = height;
         this.colors = new Uint8ClampedArray(size * this.bitPP).fill(255);
+        /* Empty, not seeded. See the note on `pixels`: a blank pixel is one
+         * with no entry, and a fresh canvas is entirely blank. */
         this.pixels = new Map();
-
-        for (let id = 0; id < size; id++) {
-            this.pixels.set(id, {
-                id,
-                author: null,
-                tag: null,
-                placedAt: null,
-            });
-        }
 
         // Replaces the buffer wholesale, so setColor never sees it.
         this.dirty = true;
@@ -245,10 +261,14 @@ export class CanvasService {
     /**
      * Grows the canvas, keeping existing artwork intact at `anchor`.
      *
-     * Grow-only: shrinking would discard recorded pixels, and the molten
-     * format has no way to express that loss. Fully synchronous so it is
-     * atomic against `setPixel` on Bun's single JS thread - callers must still
-     * wrap it in `exclusive()` together with the surrounding flush/record.
+     * Grow-only, and deliberately still so: shrinking destroys recorded pixels,
+     * and nothing should be able to do that by passing a smaller number to the
+     * routine everything already calls. `contract()` is the way to lose
+     * artwork, and it is named for it.
+     *
+     * Fully synchronous so it is atomic against `setPixel` on Bun's single JS
+     * thread - callers must still wrap it in `exclusive()` together with the
+     * surrounding flush/record.
      *
      * Returns where the old top-left corner ended up.
      */
@@ -271,11 +291,11 @@ export class CanvasService {
         const oldChanges = this.changes;
 
         const colors = new Uint8ClampedArray(width * height * bitPP).fill(255);
+        /* Only what was painted is carried over - the loop below skipped blank
+         * metas even when they were all pre-created, so seeding the new map
+         * was building 1.5M objects to overwrite a few thousand of them and
+         * throw the rest away. */
         const pixels = new Map<number, PixelMeta>();
-
-        for (let id = 0; id < width * height; id++) {
-            pixels.set(id, { id, author: null, tag: null, placedAt: null });
-        }
 
         const remap = (id: number) => {
             const x = id % oldWidth;
@@ -305,16 +325,18 @@ export class CanvasService {
                     continue;
 
                 const id = dstRow + x;
-                /* Carrying placedAt across is what makes an in-process
+
+                /* The old map is dropped whole at the end of this method, so
+                 * its entries are ours to re-address rather than copy: on a
+                 * fully painted canvas at the cap that is a million objects
+                 * not allocated, which is most of what a resize still costs.
+                 *
+                 * Carrying placedAt across is what makes an in-process
                  * expansion lossless - the resize keyframe it writes cannot
                  * express these times, so only a later replay of that file
                  * loses them. */
-                pixels.set(id, {
-                    id,
-                    author: meta.author,
-                    tag: meta.tag,
-                    placedAt: meta.placedAt,
-                });
+                meta.id = id;
+                pixels.set(id, meta);
             }
         }
 
@@ -340,6 +362,136 @@ export class CanvasService {
         this.dirty = true;
 
         return offset;
+    }
+
+    /**
+     * Shrinks the canvas, keeping the part of it `anchor` points at and
+     * **destroying everything outside**.
+     *
+     * The mirror of `resize`, and separate from it on purpose: losing artwork
+     * has to be something a caller asked for by name. Synchronous for the same
+     * reason, and with the same requirement that the caller holds
+     * `exclusive()` around the flush and the keyframe.
+     *
+     * Returns where the old top-left corner ended up - **negative**, since the
+     * surviving area starts inside the old one - so a caller can treat the two
+     * directions alike, and how many painted pixels were destroyed, which only
+     * this direction has to answer for.
+     */
+    public contract(
+        width: number,
+        height: number,
+        anchor: CanvasAnchor,
+    ): { offset: Point; destroyed: number } {
+        if (width > this.width || height > this.height) {
+            throw new RangeError(
+                `contract only shrinks: ${this.width}x${this.height} -> ${width}x${height}`,
+            );
+        }
+
+        if (width < 1 || height < 1) {
+            throw new RangeError(`canvas cannot vanish: ${width}x${height}`);
+        }
+
+        /* The arguments are swapped against `resize`'s call: growing asks
+         * "where does the old canvas sit inside the new one", shrinking asks
+         * "where does the new canvas sit inside the old one". Same anchor
+         * maths, same tested function, opposite direction. */
+        const cut = anchorOffset(anchor, { width, height }, this);
+
+        const offset = { x: -cut.x, y: -cut.y };
+
+        if (width === this.width && height === this.height)
+            return { offset, destroyed: 0 };
+
+        /**
+         * A canonical coordinate is `local - origin`, and both `Canvas.origin_x`
+         * on the wire and molten's `Keyframe.origin_x` are **uint32**. So a
+         * canvas that cut into the space its season started in has an origin it
+         * cannot express, and every permalink and stencil built against it
+         * would be wrong by the difference.
+         *
+         * Refused here rather than clamped, because clamping would silently
+         * move the canonical space instead. The caller's floor - for a mode,
+         * the season's starting size - is what keeps this unreachable.
+         */
+        if (this.originX - cut.x < 0 || this.originY - cut.y < 0) {
+            throw new RangeError(
+                `contract would put the origin before the season's own: ` +
+                    `${this.originX},${this.originY} - ${cut.x},${cut.y}`,
+            );
+        }
+
+        const { bitPP } = this;
+        const oldWidth = this.width;
+        const oldPixels = this.pixels;
+        const oldChanges = this.changes;
+
+        const colors = new Uint8ClampedArray(width * height * bitPP).fill(255);
+        const pixels = new Map<number, PixelMeta>();
+
+        /* Undefined for anything being cut away, which is what makes the two
+         * loops below able to say "did this survive" without repeating the
+         * bounds arithmetic. */
+        const remap = (id: number): number | undefined => {
+            const x = (id % oldWidth) - cut.x;
+            const y = Math.floor(id / oldWidth) - cut.y;
+
+            if (x < 0 || y < 0 || x >= width || y >= height) return undefined;
+
+            return y * width + x;
+        };
+
+        for (let y = 0; y < height; y++) {
+            const srcRow = (y + cut.y) * oldWidth + cut.x;
+
+            // Whole surviving row of colors moves as one contiguous copy.
+            colors.set(
+                this.colors.subarray(srcRow * bitPP, (srcRow + width) * bitPP),
+                y * width * bitPP,
+            );
+        }
+
+        /* Walks what is painted rather than the surviving area: the map is
+         * sparse, so this is O(painted) either way round, and iterating it is
+         * also the only way to count what is being destroyed. */
+        let destroyed = 0;
+
+        for (const [id, meta] of oldPixels) {
+            const moved = remap(id);
+
+            if (moved === undefined) {
+                destroyed++;
+                continue;
+            }
+
+            // Re-addressed in place; the old map is dropped whole below.
+            meta.id = moved;
+            pixels.set(moved, meta);
+        }
+
+        const changes = new Set<number>();
+        for (const id of oldChanges) {
+            const moved = remap(id);
+            /* A pending id that did not survive is dropped rather than
+             * remapped: there is no pixel for it to describe any more, and
+             * `writeDelta` would encode whatever now lives at that address. */
+            if (moved !== undefined) changes.add(moved);
+        }
+
+        this.width = width;
+        this.height = height;
+        this.colors = colors;
+        this.pixels = pixels;
+        this.changes = changes;
+
+        // Mirror of resize: the surviving art moved towards the origin.
+        this.originX -= cut.x;
+        this.originY -= cut.y;
+
+        this.dirty = true;
+
+        return { offset, destroyed };
     }
 
     /**
@@ -501,8 +653,40 @@ export class CanvasService {
         }
     }
 
+    /**
+     * What is stored for this pixel, or nothing if it is blank.
+     *
+     * Absent is **not** out of bounds - see `pixels`. Anything asking "is
+     * there such a pixel" wants `contains`; anything asking "who painted it"
+     * wants this and should read absent as nobody.
+     */
     public getPixel(point: number) {
         return this.pixels.get(point);
+    }
+
+    /** Whether an id addresses a pixel on the canvas at its current size. */
+    public contains(id: number) {
+        return Number.isInteger(id) && id >= 0 && id < this.width * this.height;
+    }
+
+    /**
+     * Writes a pixel that is being restored rather than placed.
+     *
+     * Same write as `setPixel` minus the change-tracking: a replay is putting
+     * back what a recording already holds, and marking those ids dirty would
+     * have the next flush write the whole file's history out again as a fresh
+     * delta.
+     *
+     * Callers bounds-check first. This exists because the replay used to reach
+     * straight into the stored `PixelMeta` and mutate it - which worked only
+     * so long as every id had one, and would silently restore nothing at all
+     * the moment they did not.
+     */
+    public restore(pixel: Pixel, at: number | null) {
+        const { color, ...data } = pixel;
+
+        this.setColor(data.id, color);
+        this.pixels.set(pixel.id, { ...data, placedAt: at });
     }
 
     public setColor(point: number, color: number) {
