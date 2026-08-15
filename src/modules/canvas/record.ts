@@ -8,6 +8,7 @@ import {
     RecoverChunk,
     type Footer,
     type PixelData,
+    type SnapshotPixel,
 } from "@proto";
 import type { CanvasService } from "./service";
 import { config } from "@core/config";
@@ -42,7 +43,7 @@ const EXTENSION = ".mltn";
  * number would make a format bump silently throw away every cache, and a cache
  * bump impossible to express.
  */
-const RECOVER_VERSION = 1;
+const RECOVER_VERSION = 2;
 
 // Written beside `<name>.mltn`, so which recording a snapshot belongs to is a
 // fact about its name rather than a field anyone can get wrong.
@@ -327,13 +328,6 @@ export class RecordingService {
          * the opening Resize establishes the window instead. molten requires it
          * to be chunk #2 and refuses to read a file without it. */
         await this.writeWindow();
-
-        /* A fresh recording starts at zero on both counters, and any snapshot
-         * beside the *old* file is now describing a season that is over. It is
-         * named after that file, so it cannot be mistaken for this one - it is
-         * dropped because leaving it costs disk for nothing. */
-        this.writtenBytes = 0;
-        this.snapshotAt = Date.now();
 
         this.logger.info(
             { file: filename, game: meta.gameId.toString() },
@@ -806,21 +800,18 @@ export class RecordingService {
     }
 
     /**
-     * Pixels worth writing into a snapshot: everything a blank canvas would
-     * not already have. A reader fills a fresh canvas with white, so white
-     * pixels nobody has touched are pure padding.
+     * The canvas as a snapshot stores it: everything a blank one would not
+     * already have. A reader fills a fresh canvas with white, so white pixels
+     * nobody has touched are pure padding.
      *
-     * @param timestamp the enclosing chunk's own timestamp, which every offset
-     * below counts back from - so it has to be the value the chunk is actually
-     * written with, not a second `Date.now()`.
-     *
-     * The offsets are what keep a snapshot from flattening the season's
-     * history: it restates the whole canvas, and without them every pixel in
-     * it comes back from a recovery bounded by the moment the snapshot was
-     * taken rather than stamped with when it was really painted.
+     * Times go in absolutely and signed, so this is **lossless with respect to
+     * the canvas** - an exact time, a bound and an unknown all come back as
+     * themselves. Nothing to reconstruct, no base to apply them against, and
+     * no ~49.7-day ceiling from borrowing an encoding meant for the seconds a
+     * delta spans. See SnapshotPixel in recover.proto.
      */
-    private sparsePixels(timestamp: number) {
-        const pixels: PixelData[] = [];
+    private snapshotPixels() {
+        const pixels: SnapshotPixel[] = [];
 
         for (const [, pixel] of this.canvas.pixels) {
             const color = this.canvas.getColor(pixel.x, pixel.y);
@@ -838,10 +829,8 @@ export class RecordingService {
                 color,
                 author: toLong(pixel.author),
                 tag: toLong(pixel.tag),
-                /* Undefined for a pixel whose own time is only a bound - see
-                 * offsetFrom. An offset says "exactly this long ago", and
-                 * there is no way to write a bound as one. */
-                offset: offsetFrom(timestamp, pixel.placedAt),
+                // Sign and all - see PixelMeta.placedAt.
+                placedAt: Long.fromNumber(pixel.placedAt ?? 0),
             });
         }
 
@@ -881,7 +870,7 @@ export class RecordingService {
         const timestamp = Date.now();
 
         // Under the caller's lock; see above.
-        const pixels = this.sparsePixels(timestamp);
+        const pixels = this.snapshotPixels();
         const window = {
             width: this.canvas.width,
             height: this.canvas.height,
@@ -910,7 +899,7 @@ export class RecordingService {
             for (let at = 0; at < pixels.length; at += SNAPSHOT_PIXELS) {
                 chunks.push(
                     RecoverChunk.encode({
-                        keyframe: {
+                        contents: {
                             pixels: pixels.slice(at, at + SNAPSHOT_PIXELS),
                         },
                     }).finish(),
@@ -965,7 +954,7 @@ export class RecordingService {
             return null;
         }
 
-        const pixels: PixelData[] = [];
+        const pixels: SnapshotPixel[] = [];
         let point: { offset: number; placed: number; at: number } | null = null;
         let window: {
             width: number;
@@ -1013,7 +1002,7 @@ export class RecordingService {
                     minY: chunk.resize.minY ?? 0,
                 };
 
-            if (chunk.keyframe) pixels.push(...(chunk.keyframe.pixels ?? []));
+            if (chunk.contents) pixels.push(...(chunk.contents.pixels ?? []));
         }
 
         if (!point || !window || !window.width) return null;
@@ -1108,20 +1097,31 @@ export class RecordingService {
         const snapshot = await this.readSnapshot(filepath, size);
         if (!snapshot) return null;
 
-        const { window, pixels, offset, placed, at } = snapshot;
+        const { window, pixels, offset, placed } = snapshot;
 
         this.canvas.reset(window.width, window.height, {
             x: window.minX,
             y: window.minY,
         });
 
-        /* The same call the replay makes for a keyframe, with the same bound,
-         * and against the snapshot's *own* timestamp rather than now: a pixel's
-         * `offset` counts back from the moment the snapshot was written, so any
-         * other base moves the whole season's placement times by the age of the
-         * cache. A snapshot proves a pixel existed by then, and says when it
-         * was really painted only where it carried an offset. */
-        this.applyPixels(pixels, at ? -at : null);
+        /* Straight back onto the canvas, with no base and no arithmetic: a
+         * snapshot stores times absolutely, so what it holds is what the canvas
+         * held. This used to go through `applyPixels` against the snapshot's
+         * timestamp, and every pixel it could not offset came back bounded. */
+        for (const pixel of pixels) {
+            const at = Number(pixel.placedAt ?? 0);
+
+            this.canvas.restore(
+                {
+                    x: pixel.x ?? 0,
+                    y: pixel.y ?? 0,
+                    color: pixel.color ?? 0xffffff,
+                    author: fromLong(pixel.author),
+                    tag: fromLong(pixel.tag),
+                },
+                at || null,
+            );
+        }
 
         this.logger.info(
             {

@@ -55,3 +55,4 @@ export const RecoverPoint = pixelbattle.recover.RecoverPoint;
 
 export type RecoverChunk = pixelbattle.recover.RecoverChunk.$Properties;
 export type RecoverPoint = pixelbattle.recover.RecoverPoint.$Properties;
+export type SnapshotPixel = pixelbattle.recover.SnapshotPixel.$Properties;

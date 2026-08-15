@@ -41,16 +41,55 @@ message RecoverChunk {
     oneof payload {
         RecoverPoint point = 1;
 
-        /* The window and the contents, in the order a reader applies them -
-         * the same two chunks, meaning the same two things, as in a recording.
-         *
-         * Keyframe may repeat, because a canvas larger than one chunk can hold
-         * is split rather than refused. Inside the recording that could not be
-         * done, which is why the chunk ceiling used to bound how large a canvas
-         * could ever be. */
+        /* The window, which is the recording's own chunk - a canvas is a canvas
+         * whichever file describes it. */
         molten.ore.Resize resize = 2;
-        molten.ore.Keyframe keyframe = 3;
+
+        /* The contents, which are not. May repeat, because a canvas larger
+         * than one chunk can hold is split rather than refused. */
+        Contents contents = 3;
     }
+}
+
+// A slice of the canvas. Several in a row are one canvas.
+message Contents {
+    repeated SnapshotPixel pixels = 1;
+}
+
+/**
+ * A pixel as a snapshot stores it.
+ *
+ * Almost a recording's `PixelData`, and deliberately not it. A `PixelData`
+ * carries `offset` - milliseconds *back from the chunk that holds it* - which
+ * is the right encoding inside a recording, where a delta spans one flush
+ * window and a relative varint costs 2-3 bytes against 7 for an absolute one.
+ *
+ * A snapshot is not a delta. It restates the whole canvas, so its offsets span
+ * the season so far, and `offset` is a `uint32`: ~49.7 days. Past that a pixel
+ * lost its exact time and came back bounded by the moment the snapshot was
+ * written. Borrowing an encoding tuned for seconds to express months is what
+ * that ceiling actually was.
+ *
+ * So this carries the time absolutely, and signed, which makes the snapshot
+ * **lossless with respect to the canvas**: exact, bound and unknown all
+ * round-trip as themselves, with nothing to reconstruct and no base to apply
+ * them against. It costs a few bytes per pixel in a file that is overwritten
+ * every few minutes and read once per restart.
+ */
+message SnapshotPixel {
+    sint32 x = 1;
+    sint32 y = 2;
+    uint32 color = 3;
+
+    uint64 author = 4;
+    uint64 tag = 5;
+
+    /**
+     * `PixelMeta.placedAt` exactly as the canvas holds it, sign and all:
+     * positive is an exact time, negative an upper bound, zero is nothing
+     * known. See the canvas' own note on the encoding.
+     */
+    sint64 placed_at = 6;
 }
 
 // Where in the recording this snapshot was taken, and what the writer knew

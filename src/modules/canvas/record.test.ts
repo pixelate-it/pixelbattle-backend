@@ -731,6 +731,50 @@ describe("RecordingService snapshots", () => {
         });
     });
 
+    /**
+     * The ceiling that made this worth doing.
+     *
+     * A snapshot used to borrow the delta's encoding - an offset back from the
+     * chunk, `uint32`, so ~49.7 days. A delta spans one flush window and never
+     * comes close; a snapshot restates the whole canvas, so its offsets span
+     * the season, and anything older than that lost its exact time. It stores
+     * times absolutely now, which has no ceiling and nothing to reconstruct.
+     */
+    test("keeps an exact time past the old offset ceiling", async () => {
+        await withSnapshots(1, async () => {
+            const DAY = 86_400_000;
+            const ancient = AT.getTime() - 80 * DAY;
+
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel(
+                { x: 1, y: 1, color: 0xff0000, author: 9n, tag: null },
+                ancient,
+            );
+            await first.flush();
+
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+            await one.close();
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(placementTime(second.getPixel(1, 1)!.placedAt)).toEqual({
+                at: ancient,
+                exact: true,
+            });
+        });
+    });
+
     test("writes none at all when the interval is zero", async () => {
         await withSnapshots(0, async () => {
             const canvas = makeCanvas(4, 4);
