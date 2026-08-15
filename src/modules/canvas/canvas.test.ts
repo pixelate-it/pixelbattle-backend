@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { CanvasService } from "./service";
 import { anchorOffset, type CanvasAnchor } from "./types";
+import { pack } from "./coordinates";
 
 /* CanvasService.create() arms two intervals and renders a PNG; the resize
  * logic itself needs none of that, so tests drive a bare instance through the
@@ -61,41 +62,40 @@ const PLACED_AT = 1_700_000_000_000;
 
 describe("CanvasService.resize", () => {
     /* One red pixel at (1, 1) of a 4x4 canvas, with author/tag metadata so the
-     * remap of `pixels` is covered alongside the color buffer. */
+     * pixel map is covered alongside the color buffer. */
     const seeded = () => {
         const canvas = makeCanvas(4, 4);
 
         canvas.setPixel(
-            {
-                id: canvas.startPoint({ x: 1, y: 1 }),
-                color: 0xff0000,
-                author: 7n,
-                tag: 9n,
-            },
+            { x: 1, y: 1, color: 0xff0000, author: 7n, tag: 9n },
             PLACED_AT,
         );
 
         return canvas;
     };
 
-    test.each<[CanvasAnchor, number, number]>([
-        ["top-left", 1, 1],
-        ["top-right", 5, 1],
-        ["bottom-left", 1, 3],
-        ["bottom-right", 5, 3],
-        ["center", 3, 2],
-    ])("moves artwork to (%i, %i) when anchored %s", (anchor, x, y) => {
+    /* The heart of the coordinate change, and the inversion of what this suite
+     * used to assert: the artwork does **not** move. It used to be re-addressed
+     * to a new local (x, y) under every anchor but top-left, which is what the
+     * origin existed to undo. Now the canvas grows around a pixel that keeps
+     * the coordinate it was painted at, whichever way it grew. */
+    test.each<CanvasAnchor>([
+        "top-left",
+        "top-right",
+        "bottom-left",
+        "bottom-right",
+        "center",
+    ])("leaves artwork where it was painted when anchored %s", (anchor) => {
         const canvas = seeded();
         canvas.resize(8, 6, anchor);
 
         expect(canvas.width).toBe(8);
         expect(canvas.height).toBe(6);
 
-        const id = canvas.startPoint({ x, y });
-
-        expect(canvas.getColor(id)).toBe(0xff0000);
-        expect(canvas.getPixel(id)).toEqual({
-            id,
+        expect(canvas.getColor(1, 1)).toBe(0xff0000);
+        expect(canvas.getPixel(pack(1, 1))).toEqual({
+            x: 1,
+            y: 1,
             author: 7n,
             tag: 9n,
             placedAt: PLACED_AT,
@@ -110,10 +110,12 @@ describe("CanvasService.resize", () => {
         const canvas = seeded();
         canvas.resize(8, 6, "top-left");
 
-        const id = canvas.startPoint({ x: 7, y: 5 });
+        const px = 7;
+        const py = 5;
+        const id = pack(px, py);
 
-        expect(canvas.contains(id)).toBe(true);
-        expect(canvas.getColor(id)).toBe(0xffffff);
+        expect(canvas.contains(px, py)).toBe(true);
+        expect(canvas.getColor(px, py)).toBe(0xffffff);
         expect(canvas.getPixel(id)).toBeUndefined();
     });
 
@@ -134,7 +136,8 @@ describe("CanvasService.resize", () => {
         for (let y = 0; y < 2; y++) {
             for (let x = 0; x < 3; x++) {
                 canvas.setPixel({
-                    id: canvas.startPoint({ x, y }),
+                    x,
+                    y,
                     color: (x + 1) * 0x010000 + (y + 1),
                     author: null,
                     tag: null,
@@ -146,8 +149,10 @@ describe("CanvasService.resize", () => {
 
         for (let y = 0; y < 2; y++) {
             for (let x = 0; x < 3; x++) {
-                const id = canvas.startPoint({ x: x + 1, y: y + 1 });
-                expect(canvas.getColor(id)).toBe((x + 1) * 0x010000 + (y + 1));
+                const px = x + 1;
+        const py = y + 1;
+        const id = pack(px, py);
+                expect(canvas.getColor(px, py)).toBe((x + 1) * 0x010000 + (y + 1));
             }
         }
     });
@@ -163,7 +168,7 @@ describe("CanvasService.resize", () => {
 
     test("is a no-op at the same size", () => {
         const canvas = seeded();
-        const before = canvas.startPoint({ x: 1, y: 1 });
+        const before = pack(1, 1);
 
         expect(canvas.resize(4, 4, "center")).toEqual({ x: 0, y: 0 });
         expect(canvas.getColor(before)).toBe(0xff0000);
@@ -215,7 +220,8 @@ describe("CanvasService.buildImage", () => {
         expect(
             await renders(canvas, () =>
                 canvas.setPixel({
-                    id: 3,
+                    x: 3,
+                    y: 0,
                     color: 0x00ff00,
                     author: 1n,
                     tag: null,
@@ -233,7 +239,9 @@ describe("CanvasService.buildImage", () => {
 describe("CanvasService.flush", () => {
     test("re-queues the batch when the recording write fails", async () => {
         const canvas = makeCanvas(4, 4);
-        canvas.setPixel({ id: 5, color: 0x00ff00, author: 1n, tag: null });
+        canvas.setPixel({
+                    x: 5,
+                    y: 0, color: 0x00ff00, author: 1n, tag: null });
 
         let attempts = 0;
         const written: number[][] = [];
@@ -293,7 +301,7 @@ describe("CanvasService.contract", () => {
         expect(offset).toEqual({ x: -2, y: -2 });
         expect(destroyed).toBe(1);
 
-        const moved = canvas.startPoint({ x: 2, y: 2 });
+        const moved = pack(2, 2);
         expect(canvas.getColor(moved)).toBe(0xff0000);
         expect(canvas.getPixel(moved)).toMatchObject({
             id: moved,
@@ -356,13 +364,13 @@ describe("CanvasService.contract", () => {
         canvas.resize(16, 16, "center");
 
         canvas.setPixel({
-            id: canvas.startPoint({ x: 0, y: 0 }),
+            id: pack(0, 0),
             color: 0x00ff00,
             author: 7n,
             tag: null,
         });
         canvas.setPixel({
-            id: canvas.startPoint({ x: 8, y: 8 }),
+            id: pack(8, 8),
             color: 0x0000ff,
             author: 7n,
             tag: null,
@@ -380,7 +388,7 @@ describe("CanvasService.contract", () => {
         await canvas.sync();
 
         // Only the pixel that was inside the surviving window.
-        expect(written).toEqual([[canvas.startPoint({ x: 4, y: 4 })]]);
+        expect(written).toEqual([[pack(4, 4)]]);
     });
 });
 
@@ -388,7 +396,8 @@ describe("CanvasService.reset", () => {
     test("blanks the canvas at a new size and drops pending changes", async () => {
         const canvas = makeCanvas(4, 4);
         canvas.setPixel({
-            id: 5,
+                    x: 5,
+                    y: 0,
             color: 0x00ff00,
             author: 1n,
             tag: null,
@@ -454,7 +463,7 @@ describe("CanvasService canonical coordinates", () => {
         const canvas = makeCanvas(10, 10);
 
         canvas.setPixel({
-            id: canvas.startPoint({ x: 2, y: 3 }),
+            id: pack(2, 3),
             color: 0x00ff00,
             author: null,
             tag: null,
