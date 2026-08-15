@@ -32,11 +32,16 @@ export const fill: RouteOptions<
             type: "object",
             required: ["startX", "startY", "endX", "endY", "color"],
             additionalProperties: false,
+            /* Unbounded integers on purpose: a coordinate is signed, and a
+             * season expanded left or up keeps a good part of its canvas in
+             * the negative. The floor of 0 that used to be here would refuse
+             * exactly the area an expansion added. The real bounds are the
+             * canvas' own window, checked below where it is known. */
             properties: {
-                startX: { type: "integer", minimum: 0 },
-                startY: { type: "integer", minimum: 0 },
-                endX: { type: "integer", minimum: 1 },
-                endY: { type: "integer", minimum: 1 },
+                startX: { type: "integer" },
+                startY: { type: "integer" },
+                endX: { type: "integer" },
+                endY: { type: "integer" },
                 color: { type: "integer", minimum: 0, maximum: 0xffffff },
             },
         },
@@ -54,11 +59,15 @@ export const fill: RouteOptions<
         if (request.server.game.status !== GameStatus.Running)
             throw new EndedError();
 
+        /* Against the canvas' window rather than its size: `end` is exclusive,
+         * so the last fillable coordinate is one inside the far corner. */
         if (
             startX >= endX ||
             startY >= endY ||
-            endX > canvas.width ||
-            endY > canvas.height
+            startX < canvas.minX ||
+            startY < canvas.minY ||
+            endX > canvas.minX + canvas.width ||
+            endY > canvas.minY + canvas.height
         )
             throw new FillOutOfBoundsError();
 

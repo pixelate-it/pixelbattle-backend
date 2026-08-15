@@ -451,6 +451,10 @@ export class CanvasService {
             .toBuffer();
     }
 
+    /**
+     * Crops a rectangle out of the canvas, named the way everything else is:
+     * by coordinate, `end` exclusive. Callers bounds-check first.
+     */
     public async buildRegion(
         startX: number,
         startY: number,
@@ -460,11 +464,15 @@ export class CanvasService {
         const regionWidth = endX - startX;
         const regionHeight = endY - startY;
 
+        // The one conversion; `colors` is a flat array and knows nothing else.
+        const column = startX - this.minX;
+        const row = startY - this.minY;
+
         const regionColors = new Uint8ClampedArray(
             regionWidth * regionHeight * this.bitPP,
         );
         for (let y = 0; y < regionHeight; y++) {
-            const srcOffset = ((startY + y) * this.width + startX) * this.bitPP;
+            const srcOffset = ((row + y) * this.width + column) * this.bitPP;
             const dstOffset = y * regionWidth * this.bitPP;
             regionColors.set(
                 this.colors.subarray(

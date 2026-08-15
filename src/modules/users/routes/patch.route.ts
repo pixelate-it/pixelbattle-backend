@@ -77,10 +77,15 @@ export const patch: RouteOptions<
                             required: ["startX", "startY", "endX", "endY"],
                             additionalProperties: false,
                             properties: {
-                                startX: { type: "integer", minimum: 0 },
-                                startY: { type: "integer", minimum: 0 },
-                                endX: { type: "integer", minimum: 1 },
-                                endY: { type: "integer", minimum: 1 },
+                                /* Signed, like every coordinate: the floor of
+                                 * 0 that used to be here would refuse a crop
+                                 * of anything an expansion added to the left
+                                 * or the top. Bounded by the canvas' window
+                                 * below, where it is known. */
+                                startX: { type: "integer" },
+                                startY: { type: "integer" },
+                                endX: { type: "integer" },
+                                endY: { type: "integer" },
                             },
                         },
                         { type: "null" },
@@ -136,11 +141,16 @@ export const patch: RouteOptions<
 
                 const canvas = request.server.canvas;
 
+                /* Against the canvas' window, not its size: the crop is
+                 * named in coordinates like everything else, and a season
+                 * expanded left or up has plenty of canvas below zero. */
                 if (
                     startX >= endX ||
                     startY >= endY ||
-                    endX > canvas.width ||
-                    endY > canvas.height
+                    startX < canvas.minX ||
+                    startY < canvas.minY ||
+                    endX > canvas.minX + canvas.width ||
+                    endY > canvas.minY + canvas.height
                 )
                     throw new AvatarRegionError();
                 if (width !== height) throw new AvatarShapeError();
