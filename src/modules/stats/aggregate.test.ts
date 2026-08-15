@@ -31,13 +31,24 @@ const px = (
     tag: tag === null ? undefined : (tag as never),
 });
 
-const sized = (width: number, height: number): RecordingEvent => ({
+const sized = (
+    width: number,
+    height: number,
+    minX = 0,
+    minY = 0,
+): RecordingEvent => ({
     type: "resize",
-    minX: 0,
-    minY: 0,
+    minX,
+    minY,
     width,
     height,
-    pixels: [],
+    at: AT,
+});
+
+/** A restatement of contents. Nothing writes one, but the format allows it. */
+const snapshot = (pixels: object[]): RecordingEvent => ({
+    type: "keyframe",
+    pixels: pixels as never,
     at: AT,
 });
 
@@ -88,29 +99,22 @@ describe("aggregateSeason", () => {
         });
     });
 
-    test("a resize keyframe carries ownership across without double counting", async () => {
+    test("a resize carries ownership across without double counting", async () => {
         const result = await aggregateSeason(
             stream([
                 sized(2, 2),
                 delta(AT, [px(1, 1, ALICE)]),
-                /* The expansion carries the whole canvas forward. It must not
-                 * count as a placement - and the pixel it restates is the one
-                 * already counted, at the coordinate it was already at, which
-                 * is what used to need saying and no longer does. */
-                {
-                    type: "resize",
-                    minX: 0,
-                    minY: 0,
-                    width: 4,
-                    height: 4,
-                    pixels: [px(1, 1, ALICE)] as never,
-                    at: AT,
-                },
-                delta(AT + 15_000, [px(2, 1, BOB)]),
+                /* The expansion says only where the canvas now is. Alice's
+                 * pixel keeps its coordinate and its count - there is nothing
+                 * to restate, so there is nothing that could be counted a
+                 * second time. */
+                sized(4, 4, -2, -2),
+                // Into the space the expansion added, which is negative.
+                delta(AT + 15_000, [px(-2, -2, BOB)]),
             ]),
         );
 
-        // One real placement each; the keyframe added none.
+        // One real placement each; the resize added none.
         expect(result.totalPlaced).toBe(2);
         expect(result.totalSurvived).toBe(2);
         expect(result.authors.get(ALICE)).toMatchObject({
@@ -137,20 +141,15 @@ describe("aggregateSeason", () => {
         expect(result.authors.get(ALICE)!.lastTag).toBe(20n);
     });
 
-    test("gives a row to someone whose art predates the recording's keyframe", async () => {
-        /* Their pixels arrive via the sizing keyframe with no delta of their
-         * own - without a row, surviving art would belong to nobody. */
+    test("gives a row to someone whose art predates every delta", async () => {
+        /* Their pixels arrive in a Keyframe with no delta of their own -
+         * without a row, surviving art would belong to nobody. This is the one
+         * thing Keyframe is still *for* now that a resize carries no pixels,
+         * and the reason it survived as a chunk type. */
         const result = await aggregateSeason(
             stream([
-                {
-                    type: "resize",
-                    minX: 0,
-                    minY: 0,
-                    width: 2,
-                    height: 2,
-                    pixels: [px(0, 0, ALICE)] as never,
-                    at: AT,
-                },
+                sized(2, 2),
+                snapshot([px(0, 0, ALICE)]),
                 delta(AT, [px(1, 0, BOB)]),
             ]),
         );

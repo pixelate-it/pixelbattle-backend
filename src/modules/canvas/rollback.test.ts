@@ -3,7 +3,7 @@ import Long from "long";
 import type { PixelData } from "@proto";
 import type { RecordingEvent } from "./reader";
 import { BLANK_COLOR, planRollback, type LiveCanvas } from "./rollback";
-import { pack } from "./coordinates";
+import { pack, unpackX, unpackY } from "./coordinates";
 import type { PixelMeta } from "./types";
 
 const NOW = 1_700_000_000_000;
@@ -44,7 +44,6 @@ const OPENING: RecordingEvent = {
     at: CUTOFF - 3_600_000,
     width: 4,
     height: 4,
-    pixels: [],
 };
 
 /**
@@ -61,24 +60,35 @@ function liveFrom(events: RecordingEvent[]): LiveCanvas {
     let minY = 0;
 
     for (const event of events) {
-        /* A sized keyframe restates the whole canvas, so the canvas after one
-         * is exactly what it carries. What it no longer does is move anything:
-         * the pixels it carries are at the coordinates they were painted at,
-         * and only the window around them has changed. */
+        /* A resize moves the window and nothing else. Every pixel keeps its
+         * coordinate, so the stand-in keeps them all - minus whatever a cut
+         * put outside, which is the only thing a resize can destroy. */
         if (event.type === "resize") {
-            colors.clear();
-            metas.clear();
-
             width = event.width;
             height = event.height;
             minX = event.minX;
             minY = event.minY;
+
+            for (const key of [...colors.keys()]) {
+                const x = unpackX(key);
+                const y = unpackY(key);
+
+                if (
+                    x < minX ||
+                    y < minY ||
+                    x >= minX + width ||
+                    y >= minY + height
+                ) {
+                    colors.delete(key);
+                    metas.delete(key);
+                }
+            }
         }
 
         const pixels =
             event.type === "delta"
                 ? event.changes
-                : event.type === "resize" || event.type === "keyframe"
+                : event.type === "keyframe"
                   ? event.pixels
                   : [];
 
@@ -283,7 +293,6 @@ describe("planRollback", () => {
                 at: CUTOFF - 120_000,
                 width: 4,
                 height: 4,
-                pixels: [],
             },
             {
                 type: "delta",
@@ -298,14 +307,14 @@ describe("planRollback", () => {
             {
                 /* Grown up and to the left, so the canvas now reaches two
                  * pixels past where the season started - and the artwork is
-                 * still at (1, 1), which is the whole point. */
+                 * still at (1, 1), which is the whole point. It carries no
+                 * pixels: there is nothing to restate. */
                 type: "resize",
                 minX: -2,
                 minY: -2,
                 at: CUTOFF + 60_000,
                 width: 8,
                 height: 8,
-                pixels: [px(1, 1, 0x000000, BOT)],
             },
         ];
 
@@ -339,7 +348,6 @@ describe("planRollback", () => {
                 at: CUTOFF + 90_000,
                 width: 2,
                 height: 2,
-                pixels: [],
             },
         ];
 

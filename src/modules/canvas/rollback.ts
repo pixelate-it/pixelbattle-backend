@@ -147,18 +147,31 @@ export async function planRollback(
 
     for await (const event of events) {
         if (event.type === "resize") {
-            /* A resize used to mean rebuilding the whole frame at a new
-             * addressing. It now means nothing at all: a coordinate is a
-             * coordinate on either side of it, and the keyframe's pixels are
-             * applied below like any others. */
             frame ??= new Map();
 
-            /* Applied over what the replay already holds rather than instead
-             * of it. For everyone but the offender this is a no-op - the
-             * keyframe says what our own replay says - which is exactly what
-             * makes it a free correction wherever the two disagree. */
-            for (const pixel of event.pixels)
-                apply(pixel, pixelPlacedAt(event.at, pixel));
+            /* A cut is the only thing a resize can do to a replay: the pixels
+             * outside the new window no longer exist, so restoring them would
+             * paint onto a canvas that has no such place. Everything inside
+             * keeps its coordinate and needs no attention at all.
+             *
+             * This used to be the awkward part of a rollback. A resize was a
+             * keyframe restating the whole canvas, so it carried the
+             * offender's work straight back in, and the replay had to filter
+             * it out a second time on the way past - correct, but only by an
+             * argument nobody should have to reconstruct. There is nothing to
+             * filter now because there is nothing to restate. */
+            for (const key of frame.keys()) {
+                const x = unpackX(key);
+                const y = unpackY(key);
+
+                if (
+                    x < event.minX ||
+                    y < event.minY ||
+                    x >= event.minX + event.width ||
+                    y >= event.minY + event.height
+                )
+                    frame.delete(key);
+            }
 
             continue;
         }

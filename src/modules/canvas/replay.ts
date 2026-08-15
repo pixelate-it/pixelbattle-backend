@@ -179,17 +179,7 @@ export class ReplaySession {
             }
 
             if (event.type === "resize") {
-                /* A sized keyframe rebuilds from blank and carries everything
-                 * that survives, so the old buffer is simply replaced. */
-                this.width = event.width;
-                this.height = event.height;
-                this.minX = event.minX;
-                this.minY = event.minY;
-                this.colors = new Uint8ClampedArray(
-                    this.width * this.height * 3,
-                ).fill(255);
-
-                this.apply(event.pixels);
+                this.reframe(event);
                 this.offset = offset + size;
                 continue;
             }
@@ -291,6 +281,53 @@ export class ReplaySession {
                     index % 2 === 0 || index === this.checkpoints.length - 1,
             );
         }
+    }
+
+    /**
+     * Moves the frame onto a new window, keeping what is still inside it.
+     *
+     * The mirror of `CanvasService.reframe`, and the reason a Resize chunk can
+     * carry no pixels: everything already rendered keeps its coordinate, so
+     * only the rectangle it is drawn into moves.
+     */
+    private reframe(to: {
+        width: number;
+        height: number;
+        minX: number;
+        minY: number;
+    }) {
+        const colors = new Uint8ClampedArray(to.width * to.height * 3).fill(
+            255,
+        );
+
+        const shiftX = this.minX - to.minX;
+        const shiftY = this.minY - to.minY;
+
+        for (let row = 0; row < this.height; row++) {
+            const movedRow = row + shiftY;
+            if (movedRow < 0 || movedRow >= to.height) continue;
+
+            /* Clipped per axis before the copy: a row hanging off one side is
+             * trimmed, not dropped - a cut on one axis only would otherwise
+             * lose rows it kept every pixel of. */
+            const from = Math.max(0, -shiftX);
+            const until = Math.min(this.width, to.width - shiftX);
+            if (until <= from) continue;
+
+            const src = (row * this.width + from) * 3;
+            const dst = (movedRow * to.width + from + shiftX) * 3;
+
+            colors.set(
+                this.colors.subarray(src, src + (until - from) * 3),
+                dst,
+            );
+        }
+
+        this.width = to.width;
+        this.height = to.height;
+        this.minX = to.minX;
+        this.minY = to.minY;
+        this.colors = colors;
     }
 
     private apply(pixels: PixelData[]) {

@@ -13,7 +13,8 @@ import { unpackX, unpackY } from "./coordinates";
  * keyframes gained an origin and a sealed recording gained a Footer, 4 -> 5
  * when record.v1's size-on-header was retired and the spec was frozen, 5 -> 6
  * when a pixel started naming a coordinate instead of an offset into the
- * canvas.
+ * canvas, 6 -> 7 when a resize stopped restating the canvas and became a chunk
+ * of its own.
  *
  * That last one is why this is load-bearing now rather than a diagnostic.
  * Every earlier break was refused structurally - a pre-v5 file has no sized
@@ -22,7 +23,7 @@ import { unpackX, unpackY } from "./coordinates";
  * `PixelData` mean. Nothing about the bytes gives that away, so a reader that
  * does not check this lays out a whole season wrong and renders it without
  * complaint. `molten`'s ReadHeader refuses a version it does not know. */
-const FORMAT_VERSION = 6;
+const FORMAT_VERSION = 7;
 
 const EXTENSION = ".mltn";
 
@@ -237,10 +238,10 @@ export class RecordingService {
             }).finish(),
         );
 
-        /* The header no longer carries width/height, so the first keyframe of
-         * a fresh recording establishes them instead. molten requires it to be
-         * chunk #2 and refuses to render a file without it. */
-        await this.writeKeyframe();
+        /* The header cannot carry a size, since a size can change mid-file, so
+         * the opening Resize establishes the window instead. molten requires it
+         * to be chunk #2 and refuses to read a file without it. */
+        await this.writeWindow();
 
         this.logger.info(
             { file: filename, game: meta.gameId.toString() },
@@ -368,27 +369,29 @@ export class RecordingService {
                 continue;
             }
 
+            if (chunk.resize) {
+                const { width, height } = chunk.resize;
+
+                /* Moved onto the new window, not rebuilt into it. Everything
+                 * the replay already holds keeps its coordinate, so there is
+                 * nothing to restate - which is why this chunk carries no
+                 * pixels and why the opening one, on a blank canvas, is
+                 * twenty bytes. `reframe` drops whatever a cut put outside. */
+                this.canvas.reframe(
+                    width ?? 0,
+                    height ?? 0,
+                    chunk.resize.minX ?? 0,
+                    chunk.resize.minY ?? 0,
+                );
+
+                if (sized) resizes++;
+                sized = true;
+
+                continue;
+            }
+
             if (chunk.keyframe) {
-                const { width, height, pixels } = chunk.keyframe;
-
-                if (width != null && height != null) {
-                    /* Matches molten's State.Resize: a sized keyframe starts
-                     * from a blank canvas and carries everything that should
-                     * survive, so it is safe (and required) to wipe first.
-                     *
-                     * The corner comes off the same chunk, because a size on
-                     * its own does not locate the canvas and the pixels cannot
-                     * imply it - a keyframe skips white ones. Absent means
-                     * zero, which is right for the opening keyframe of any
-                     * season. */
-                    this.canvas.reset(width, height, {
-                        x: chunk.keyframe.minX ?? 0,
-                        y: chunk.keyframe.minY ?? 0,
-                    });
-
-                    if (sized) resizes++;
-                    sized = true;
-                }
+                const { pixels } = chunk.keyframe;
 
                 /* A keyframe cannot say when a pixel with no offset of its own
                  * was painted, but it does prove it existed by the time the
@@ -649,90 +652,42 @@ export class RecordingService {
     }
 
     /**
-     * Records a canvas expansion. A sized keyframe is molten's *only* resize
-     * signal - the renderer cuts a new video segment for it and rebuilds its
-     * image from scratch, so this chunk has to carry the full canvas.
+     * Records a change to the canvas' window - an expansion, or a mode cutting
+     * it down. molten reads it as a resize and cuts a new video segment, since
+     * an encoder cannot change frame size mid-stream.
      *
      * Call this after CanvasService.resize(), with the pending deltas already
-     * flushed - a delta and a keyframe both describe the canvas as of their own
-     * timestamp, and a flush landing after this one would restate pixels the
-     * keyframe has just carried.
+     * flushed: a delta describes the canvas as of its own timestamp, and one
+     * landing after this would be read against the new window.
      */
     public async writeResize() {
-        await this.writeKeyframe();
+        await this.writeWindow();
     }
 
     /**
-     * Pixels worth recording: everything a blank canvas would not already
-     * have. molten fills a resized canvas with white, so white pixels nobody
-     * has touched are pure padding.
+     * Writes the canvas' window: how big it is and where it sits.
      *
-     * @param timestamp the enclosing chunk's own timestamp, which every offset
-     * below counts back from - so it has to be the value the chunk is actually
-     * written with, not a second `Date.now()`.
+     * Twenty bytes, and it used to be the whole painted canvas. A resize was a
+     * `Keyframe` restating everything, because a pixel was addressed by an
+     * offset into the canvas and a resize moved every offset - so a reader had
+     * to be handed the lot again. On a real season that cost 91% of the file.
      *
-     * The offsets are what keep an expansion from flattening the season's
-     * history: a keyframe restates the whole canvas, and without them every
-     * pixel in it comes back from a replay bounded by the moment of the
-     * expansion rather than stamped with when it was really painted.
+     * Now a coordinate means the same pixel on both sides, so a reader keeps
+     * what it holds and moves it into the new window. The only thing it cannot
+     * work out for itself is the window.
      */
-    private sparsePixels(timestamp: number) {
-        const pixels: PixelData[] = [];
-
-        for (const [, pixel] of this.canvas.pixels) {
-            const color = this.canvas.getColor(pixel.x, pixel.y);
-
-            if (
-                pixel.author === null &&
-                pixel.tag === null &&
-                color === 0xffffff
-            )
-                continue;
-
-            pixels.push({
-                x: pixel.x,
-                y: pixel.y,
-                color,
-                author: toLong(pixel.author),
-                tag: toLong(pixel.tag),
-                /* Undefined for a pixel whose own time is only a bound - see
-                 * offsetFrom. An offset says "exactly this long ago", and
-                 * there is no way to write a bound as one. */
-                offset: offsetFrom(timestamp, pixel.placedAt),
-            });
-        }
-
-        return pixels;
-    }
-
-    /**
-     * Writes a keyframe stamped with the canvas dimensions.
-     *
-     * Every keyframe this format still emits is a sized one - the opening
-     * keyframe of a recording and a resize, nothing else. molten reads *any*
-     * sized keyframe as a resize and cuts a new video segment for it, which is
-     * exactly why there is no unsized variant to call by mistake.
-     */
-    private async writeKeyframe() {
+    private async writeWindow() {
         if (!this.file) {
             this.logger.error({}, "recording.write_skipped_no_file_handle");
             return;
         }
 
-        // One instant for the chunk and for every offset measured against it.
-        const timestamp = Date.now();
-
         await this.writeChunk(
             RecordingChunk.encode({
-                keyframe: {
-                    timestamp: Long.fromNumber(timestamp),
-                    pixels: this.sparsePixels(timestamp),
+                resize: {
+                    timestamp: Long.fromNumber(Date.now()),
                     width: this.canvas.width,
                     height: this.canvas.height,
-                    /* Under the same rule as the size, and for the same
-                     * reason: a sparse keyframe's pixels do not imply the
-                     * canvas they belong to, so the canvas has to say where it
-                     * is as well as how big. */
                     minX: this.canvas.minX,
                     minY: this.canvas.minY,
                 },

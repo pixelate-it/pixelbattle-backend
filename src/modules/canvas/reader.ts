@@ -138,21 +138,22 @@ const fromLong = (value: Long | number | null | undefined): bigint | null => {
  */
 export type RecordingEvent =
     | { type: "header"; header: Header; gameId: bigint | null }
-    /** A sized keyframe: molten's only resize signal. Carries the whole canvas. */
+    /**
+     * The canvas' window changed - or, as the second chunk of every file, was
+     * established. Carries no pixels: a coordinate means the same pixel on
+     * both sides, so a reader keeps what it holds and moves it, dropping only
+     * what a cut put outside.
+     */
     | {
           type: "resize";
           width: number;
           height: number;
-          /* The canvas' top-left corner, in the coordinates the pixels are
-           * named by. A size says how big the canvas is and this says where -
-           * which a sparse keyframe cannot imply, since it skips every white
-           * pixel. Zero on a recording written before the field, which is
-           * right: nothing before it could express a canvas that had moved. */
+          /** The canvas' top-left corner, in the pixels' own coordinates. */
           minX: number;
           minY: number;
-          pixels: PixelData[];
           at: number | null;
       }
+    /** A restatement of contents at the current window. Nothing writes one. */
     | { type: "keyframe"; pixels: PixelData[]; at: number | null }
     | {
           type: "delta";
@@ -185,8 +186,9 @@ export function pixelPlacedAt(
 /**
  * Normalises one decoded chunk into the events it represents.
  *
- * One event per chunk, except that a sized keyframe is a `resize` rather than a
- * `keyframe` - the size is what makes it one.
+ * One event per chunk. Deliberately still a list: a chunk that ever expands to
+ * several events costs nothing to add here and everything to add at each call
+ * site.
  *
  * Exposed separately from `readRecordingEvents` for readers that need to keep
  * each event paired with the byte range it came from (see ReplaySession).
@@ -202,23 +204,30 @@ export function toRecordingEvents(chunk: RecordingChunk): RecordingEvent[] {
         ];
     }
 
-    if (chunk.keyframe) {
-        const { width, height, pixels } = chunk.keyframe;
-        const stamp = fromLong(chunk.keyframe.timestamp);
-        const at = stamp ? Number(stamp) : null;
+    if (chunk.resize) {
+        const stamp = fromLong(chunk.resize.timestamp);
 
         return [
-            width != null && height != null
-                ? {
-                      type: "resize",
-                      width,
-                      height,
-                      minX: chunk.keyframe.minX ?? 0,
-                      minY: chunk.keyframe.minY ?? 0,
-                      pixels: pixels ?? [],
-                      at,
-                  }
-                : { type: "keyframe", pixels: pixels ?? [], at },
+            {
+                type: "resize",
+                width: chunk.resize.width ?? 0,
+                height: chunk.resize.height ?? 0,
+                minX: chunk.resize.minX ?? 0,
+                minY: chunk.resize.minY ?? 0,
+                at: stamp ? Number(stamp) : null,
+            },
+        ];
+    }
+
+    if (chunk.keyframe) {
+        const stamp = fromLong(chunk.keyframe.timestamp);
+
+        return [
+            {
+                type: "keyframe",
+                pixels: chunk.keyframe.pixels ?? [],
+                at: stamp ? Number(stamp) : null,
+            },
         ];
     }
 

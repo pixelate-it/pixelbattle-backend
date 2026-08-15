@@ -40,12 +40,14 @@ async function writeRecording(
                 startedAt: Long.fromNumber(NOW),
             },
         }),
+        // The window, which every recording declares as its second chunk.
         RecordingChunk.create({
-            keyframe: {
+            resize: {
                 timestamp: Long.fromNumber(NOW),
-                pixels: [],
                 width: 4,
                 height: 4,
+                minX: 0,
+                minY: 0,
             },
         }),
         ...deltas.map((delta) =>

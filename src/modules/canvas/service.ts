@@ -263,48 +263,10 @@ export class CanvasService {
 
         if (width === this.width && height === this.height) return offset;
 
-        const { bitPP } = this;
-        const oldWidth = this.width;
-        const oldHeight = this.height;
-        const oldColors = this.colors;
-        const oldPixels = this.pixels;
-        const oldChanges = this.changes;
-
-        const colors = new Uint8ClampedArray(width * height * bitPP).fill(255);
-
-        for (let y = 0; y < oldHeight; y++) {
-            const srcRow = y * oldWidth;
-            const dstRow = (y + offset.y) * width + offset.x;
-
-            // Whole row of colors moves as one contiguous copy.
-            colors.set(
-                oldColors.subarray(srcRow * bitPP, (srcRow + oldWidth) * bitPP),
-                dstRow * bitPP,
-            );
-        }
-
-        /* `pixels` and `changes` are **not** rebuilt, and that is the point of
-         * keying them by coordinate: a resize moves every buffer offset and no
-         * coordinate at all, so the maps that used to be re-addressed pixel by
-         * pixel here simply stay as they are. What is left is the row memcpy
-         * above, which is the only part that was ever cheap. */
-        const pixels = oldPixels;
-        const changes = oldChanges;
-
-        this.width = width;
-        this.height = height;
-        this.colors = colors;
-        this.pixels = pixels;
-        this.changes = changes;
-
-        /* The artwork did not move - the buffer grew around it, so the corner
-         * moved out by exactly the space added before it. Cumulative: a second
-         * expansion stacks on the first. */
-        this.minX -= offset.x;
-        this.minY -= offset.y;
-
-        // Same as blank(): the buffer is swapped, not written through.
-        this.dirty = true;
+        /* The artwork does not move - the buffer grows around it - so the
+         * corner moves out by exactly the space added before it. Cumulative:
+         * a second expansion stacks on the first. */
+        this.reframe(width, height, this.minX - offset.x, this.minY - offset.y);
 
         return offset;
     }
@@ -349,42 +311,90 @@ export class CanvasService {
         if (width === this.width && height === this.height)
             return { offset, destroyed: 0 };
 
+        /* A cut can take the corner past where the season started, and nothing
+         * stops it: the corner is a signed coordinate, so there is no value it
+         * cannot express and no scheme it can put out of step. */
+        const destroyed = this.reframe(
+            width,
+            height,
+            this.minX + cut.x,
+            this.minY + cut.y,
+        );
+
+        return { offset, destroyed };
+    }
+
+    /**
+     * Moves the canvas onto a new window - a size *and* a corner - keeping
+     * every pixel that is still inside it.
+     *
+     * The one primitive underneath both directions, and the one a replayed
+     * `Resize` chunk applies directly. `resize` and `contract` differ only in
+     * working the window out from an anchor, which is a choice an admin makes
+     * in a live game and no business of a recording: the file records where
+     * the canvas ended up, never how it was asked for.
+     *
+     * Returns how many painted pixels fell outside and were dropped.
+     */
+    public reframe(
+        width: number,
+        height: number,
+        minX: number,
+        minY: number,
+    ): number {
+        if (
+            width === this.width &&
+            height === this.height &&
+            minX === this.minX &&
+            minY === this.minY
+        )
+            return 0;
+
         const { bitPP } = this;
-        const oldWidth = this.width;
-        const oldPixels = this.pixels;
-        const oldChanges = this.changes;
+
+        /* Where the old buffer's rows land in the new one. Positive when the
+         * canvas grew away from the artwork, negative when it was cut into. */
+        const shiftX = this.minX - minX;
+        const shiftY = this.minY - minY;
 
         const colors = new Uint8ClampedArray(width * height * bitPP).fill(255);
 
-        for (let y = 0; y < height; y++) {
-            const srcRow = (y + cut.y) * oldWidth + cut.x;
+        for (let row = 0; row < this.height; row++) {
+            const movedRow = row + shiftY;
+            if (movedRow < 0 || movedRow >= height) continue;
 
-            // Whole surviving row of colors moves as one contiguous copy.
+            /* Clipped per axis before the copy: a row that hangs off the left
+             * or the right has to be trimmed rather than dropped, or a cut on
+             * one axis only would lose rows it kept every pixel of. */
+            const from = Math.max(0, -shiftX);
+            const to = Math.min(this.width, width - shiftX);
+            if (to <= from) continue;
+
+            const srcRow = row * this.width + from;
+            const dstRow = movedRow * width + from + shiftX;
+
+            // The surviving span of the row moves as one contiguous copy.
             colors.set(
-                this.colors.subarray(srcRow * bitPP, (srcRow + width) * bitPP),
-                y * width * bitPP,
+                this.colors.subarray(
+                    srcRow * bitPP,
+                    (srcRow + (to - from)) * bitPP,
+                ),
+                dstRow * bitPP,
             );
         }
 
-        /* The window the canvas is about to have, needed *before* the fields
-         * move because that is what says which pixels survive. A cut can take
-         * the corner past where the season started, and nothing stops it: the
-         * corner is a signed coordinate now, so there is no value it cannot
-         * express and no scheme it can put out of step. */
-        const minX = this.minX + cut.x;
-        const minY = this.minY + cut.y;
-
-        const survives = (x: number, y: number) =>
+        const inside = (x: number, y: number) =>
             x >= minX && y >= minY && x < minX + width && y < minY + height;
 
+        /* Neither map is re-addressed, and that is the point of keying them by
+         * coordinate: a reframe moves every buffer offset and no coordinate at
+         * all. A *cut* still loses pixels, so they are filtered - by where
+         * they are, never by what they are called. */
         let destroyed = 0;
-
-        /* Unlike a growth, a cut *loses* pixels - so the maps are filtered
-         * rather than left alone. What they are not is re-addressed: a
-         * coordinate that survives the cut keeps its key. */
         const pixels = new Map<number, PixelMeta>();
-        for (const [key, meta] of oldPixels) {
-            if (!survives(meta.x, meta.y)) {
+
+        for (const [key, meta] of this.pixels) {
+            if (!inside(meta.x, meta.y)) {
                 destroyed++;
                 continue;
             }
@@ -392,8 +402,8 @@ export class CanvasService {
         }
 
         const changes = new Set<number>();
-        for (const key of oldChanges)
-            if (survives(unpackX(key), unpackY(key))) changes.add(key);
+        for (const key of this.changes)
+            if (inside(unpackX(key), unpackY(key))) changes.add(key);
 
         this.width = width;
         this.height = height;
@@ -403,9 +413,10 @@ export class CanvasService {
         this.minX = minX;
         this.minY = minY;
 
+        // Same as blank(): the buffer is swapped, not written through.
         this.dirty = true;
 
-        return { offset, destroyed };
+        return destroyed;
     }
 
     /**

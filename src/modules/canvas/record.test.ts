@@ -106,13 +106,13 @@ afterEach(async () => {
 });
 
 describe("RecordingService.roll", () => {
-    test("opens with a header followed by a sized keyframe", async () => {
+    test("opens with a header followed by the canvas' window", async () => {
         const canvas = makeCanvas(4, 3);
         const recording = await attach(canvas);
 
         await recording.close();
 
-        const [header, keyframe, ...rest] = await chunks(
+        const [header, opening, ...rest] = await chunks(
             dir,
             (await only(dir))[0]!,
         );
@@ -125,43 +125,53 @@ describe("RecordingService.roll", () => {
          * differ only in what the numbers in a PixelData mean, so this is the
          * only thing standing between an old reader and a season laid out
          * wrong without a single complaint. */
-        expect(header!.header!.version).toBe(6);
+        expect(header!.header!.version).toBe(7);
         /* The size lives on the keyframe and nowhere else. Header.width and
          * Header.height are reserved field numbers now, so there is not even a
          * property to assert against - which is the point of retiring them. */
         expect("width" in header!.header!).toBe(false);
 
-        expect(keyframe!.keyframe).toBeTruthy();
-        expect(keyframe!.keyframe!.width).toBe(4);
-        expect(keyframe!.keyframe!.height).toBe(3);
-        /* A season starts on its own origin, so the corner is zero - carried
-         * as absent, which is what a proto3 zero is. It is the *resize*
-         * keyframe that has something to say here. */
-        expect(keyframe!.keyframe!.minX ?? 0).toBe(0);
-        expect(keyframe!.keyframe!.minY ?? 0).toBe(0);
+        expect(opening!.resize).toBeTruthy();
+        expect(opening!.resize!.width).toBe(4);
+        expect(opening!.resize!.height).toBe(3);
+        // A season starts on its own origin, so the corner is zero.
+        expect(opening!.resize!.minX).toBe(0);
+        expect(opening!.resize!.minY).toBe(0);
         expect(rest).toHaveLength(0);
     });
 
-    test("records a resize as a sized keyframe carrying the canvas", async () => {
+    /**
+     * The change this chunk exists for.
+     *
+     * A resize used to be a Keyframe restating the whole painted canvas,
+     * because a pixel was addressed by an offset into it and every offset
+     * moved. On a real season that was 91% of the file - 5.05 MB of
+     * restatement against 0.47 MB of history. It carries a window now, and
+     * nothing else.
+     */
+    test("records a resize as a window, carrying no pixels", async () => {
         const canvas = makeCanvas(2, 2);
         const recording = await attach(canvas);
 
         canvas.setPixel({ x: 0, y: 0, color: 0x00ff00, author: 7n, tag: null });
         await canvas.flush();
 
-        canvas.resize(4, 4, "top-left");
+        canvas.resize(4, 4, "bottom-right");
         await recording.writeResize();
         await recording.close();
 
         const decoded = await chunks(dir, (await only(dir))[0]!);
-        const sized = decoded.filter((chunk) => chunk.keyframe?.width != null);
+        const resizes = decoded.filter((chunk) => chunk.resize);
 
-        // The opening keyframe plus exactly one for the resize - molten cuts a
+        // The opening one plus exactly one for the expansion - molten cuts a
         // new video segment for each, so a spurious one is visible damage.
-        expect(sized).toHaveLength(2);
-        expect(sized[1]!.keyframe!.width).toBe(4);
-        expect(sized[1]!.keyframe!.pixels).toHaveLength(1);
-        expect(sized[1]!.keyframe!.pixels![0]!.color).toBe(0x00ff00);
+        expect(resizes).toHaveLength(2);
+        expect(resizes[1]!.resize!.width).toBe(4);
+        expect(resizes[1]!.resize!.minX).toBe(-2);
+        expect(resizes[1]!.resize!.minY).toBe(-2);
+
+        // Nothing restates the canvas, so no chunk here holds a pixel of it.
+        expect(decoded.some((chunk) => chunk.keyframe)).toBe(false);
     });
 });
 
@@ -188,11 +198,12 @@ describe("RecordingService.recover", () => {
      * The gate that makes every other break on this format safe, and the one
      * case where reading is worse than refusing.
      *
-     * A v5 file is structurally a v6 file: same chunks, same field numbers,
-     * a sized opening keyframe and all. Only the meaning of the two numbers
-     * inside a PixelData changed. So it replays without erroring, into a
-     * canvas laid out wrong - and `attach()` writes that canvas' size and
-     * corner into the game document afterwards.
+     * A v5 file is structurally a v6 file - same chunks, same field numbers,
+     * only the meaning of the two numbers inside a PixelData changed - so it
+     * replays without erroring, into a canvas laid out wrong, and `attach()`
+     * writes that canvas' size and corner into the game document afterwards.
+     * A v6 file read as v7 is worse still: field 2 of a RecordingChunk was
+     * free then and is a Resize now.
      */
     test("refuses a recording written by a version it does not read", async () => {
         const first = makeCanvas(4, 3);
@@ -206,10 +217,10 @@ describe("RecordingService.recover", () => {
         const filename = (await only(dir))[0]!;
         const path = join(dir, filename);
         const bytes = await readFile(path);
-        const at = bytes.indexOf(Buffer.from([0x08, 6]));
+        const at = bytes.indexOf(Buffer.from([0x08, 7]));
 
         expect(at).toBeGreaterThan(-1);
-        bytes[at + 1] = 5;
+        bytes[at + 1] = 6;
         await writeFile(path, bytes);
 
         const second = makeCanvas(2, 2);
@@ -466,24 +477,27 @@ describe("RecordingService.recover placement times", () => {
         });
     });
 
-    test("bounds a keyframe pixel that had no exact time to offer", async () => {
+    /**
+     * A resize does not touch placement times, because it does not touch
+     * pixels.
+     *
+     * It used to. A resize keyframe restated the whole canvas, and every pixel
+     * it could not give an exact time to came back bounded by the moment of
+     * the expansion instead - so an expansion quietly rewrote part of the
+     * season's history as "no later than now". Offsets on keyframe pixels were
+     * added to reduce that; carrying no pixels removes it.
+     */
+    test("an expansion leaves every placement time exactly as it was", async () => {
         setSystemTime(PAINTED);
 
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        /* What a pixel recovered from an *earlier* keyframe looks like: known
-         * to exist, not known when. An offset says "exactly this long ago" and
-         * cannot express that, so the keyframe falls back to its own timestamp
-         * as a fresh bound. */
-        first.setPixel(
-            { x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null },
-            null,
-        );
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
 
         setSystemTime(REPAINTED);
-        first.resize(8, 6, "top-left");
+        first.resize(8, 6, "bottom-right");
         await one.writeResize();
         await one.close();
 
@@ -494,8 +508,8 @@ describe("RecordingService.recover placement times", () => {
 
         expect(second.getPixel(1, 1)!.author).toBe(9n);
         expect(placementTime(second.getPixel(1, 1)!.placedAt)).toEqual({
-            at: REPAINTED.getTime(),
-            exact: false,
+            at: PAINTED.getTime(),
+            exact: true,
         });
     });
 

@@ -59,6 +59,18 @@ const keyframe = (over: object = {}) =>
         },
     });
 
+const resize = (over: object = {}) =>
+    RecordingChunk.create({
+        resize: {
+            timestamp: Long.fromNumber(1_700_000_000_000),
+            width: 4,
+            height: 3,
+            minX: 0,
+            minY: 0,
+            ...over,
+        },
+    });
+
 const delta = (at: number, changes: object[] = []) =>
     RecordingChunk.create({
         delta: { timestamp: Long.fromNumber(at), changes },
@@ -153,14 +165,17 @@ describe("readRecording", () => {
 });
 
 describe("readRecordingEvents", () => {
-    test("classifies a sized keyframe as a resize and an unsized one as not", async () => {
+    /* Geometry and contents are different chunks, so classifying them is no
+     * longer a judgement about which fields are present - which is most of
+     * why the split was worth making. */
+    test("tells a window change from a restatement of contents", async () => {
         const path = await write(
             "e.mltn",
             frame([
                 header(),
-                keyframe({ width: 4, height: 3 }),
+                resize(),
                 keyframe(),
-                keyframe({ width: 8, height: 6 }),
+                resize({ width: 8, height: 6, minX: -4, minY: -3 }),
             ]),
         );
 
@@ -172,7 +187,14 @@ describe("readRecordingEvents", () => {
             "keyframe",
             "resize",
         ]);
-        expect(events[3]).toMatchObject({ width: 8, height: 6 });
+        expect(events[3]).toMatchObject({
+            width: 8,
+            height: 6,
+            minX: -4,
+            minY: -3,
+        });
+        // A Resize carries no pixels at all - that is the point of it.
+        expect(events[3]).not.toHaveProperty("pixels");
     });
 
     /* record.v1 put width/height on the header, and those field numbers are

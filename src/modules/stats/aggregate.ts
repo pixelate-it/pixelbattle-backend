@@ -93,23 +93,46 @@ export async function aggregateSeason(
 
     for await (const event of events) {
         if (event.type === "resize") {
-            /* A sized keyframe rebuilds the canvas from scratch and carries
-             * everything that survives, so ownership starts over at the new
-             * addressing - no remapping needed, which is exactly why the
-             * format makes a resize keyframe carry the whole canvas. */
+            /* Moved onto the new window, not rebuilt into it. A Resize chunk
+             * carries no pixels, because every pixel already counted keeps its
+             * coordinate - only the rectangle it is recorded in moves. */
+            const nextOwner = new BigUint64Array(event.width * event.height);
+            const nextTag = new BigUint64Array(event.width * event.height);
+
+            const shiftX = minX - event.minX;
+            const shiftY = minY - event.minY;
+
+            for (let row = 0; row < height; row++) {
+                const movedRow = row + shiftY;
+                if (movedRow < 0 || movedRow >= event.height) continue;
+
+                for (let column = 0; column < width; column++) {
+                    const movedColumn = column + shiftX;
+                    /* Per axis: a column past the right edge is still a valid
+                     * index one row down, so one bounds test would smear a cut
+                     * along the left edge rather than dropping it. */
+                    if (movedColumn < 0 || movedColumn >= event.width) continue;
+
+                    const from = row * width + column;
+                    if (!nextOwner.length || !owner[from]) continue;
+
+                    const to = movedRow * event.width + movedColumn;
+                    nextOwner[to] = owner[from]!;
+                    nextTag[to] = ownerTag[from]!;
+                }
+            }
+
             width = event.width;
             height = event.height;
             minX = event.minX;
             minY = event.minY;
+            owner = nextOwner;
+            ownerTag = nextTag;
 
-            owner = new BigUint64Array(width * height);
-            ownerTag = new BigUint64Array(width * height);
-
-            /* Re-laid-out, not reset: the counts describe the same artwork,
-             * and only the rectangle it is being drawn into moved. */
+            /* Same move, same reason - and already written this way, since a
+             * heat map is a rectangle that has to be drawn. */
             heat.resize(width, height, minX, minY);
 
-            for (const pixel of event.pixels) own(pixel);
             continue;
         }
 
