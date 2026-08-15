@@ -26,10 +26,11 @@ export type ReadonlyCanvas = Pick<
     | "getPixel"
     | "getColor"
     | "contains"
-    /* How far the canvas has already moved from the space the season started
-     * in. A mode that cuts the canvas needs it: it is the room left to cut. */
-    | "originX"
-    | "originY"
+    /* The canvas' top-left corner, in the coordinates a pixel is named by.
+     * A mode that cuts the canvas needs it: the distance back to the season's
+     * own origin is the room it has left to cut. */
+    | "minX"
+    | "minY"
 >;
 
 /** What a mode is handed on every call. */
@@ -166,16 +167,15 @@ export interface GameMode<C = unknown> {
     onRecover?(ctx: ModeContext<C>): void;
 
     /**
-     * The canvas grew.
+     * The canvas changed size.
      *
-     * Ids are `y * width + x`, so every one a mode is holding now names a
-     * different pixel - `previous` carries what they meant, since `ctx.canvas`
-     * is already the new one. Usually the simplest correct answer is to
-     * re-derive from the canvas exactly as `onRecover` does: `resize` carries
-     * authorship across, so whatever a mode reads its state from is still
-     * there, at the right coordinates.
+     * Nothing a mode holds needs re-addressing for this any more - a
+     * coordinate means the same pixel on both sides of a resize, which is what
+     * the whole scheme is for. What a *cut* does is destroy pixels, so a mode
+     * counting its own has to find out. Re-deriving from the canvas exactly as
+     * `onRecover` does is usually the simplest correct answer.
      */
-    onExpand?(ctx: ModeContext<C>, previous: PreviousCanvas): void;
+    onExpand?(ctx: ModeContext<C>): void;
 
     /** The season ended. Timers are stopped from outside. */
     onEnd?(ctx: ModeContext<C>): void;
@@ -265,14 +265,6 @@ export interface GameMode<C = unknown> {
         cooldown: number,
         p: Placement,
     ): number;
-}
-
-/** What the canvas looked like before an expansion. */
-export interface PreviousCanvas {
-    width: number;
-    height: number;
-    /** Where the old top-left corner ended up in the new canvas. */
-    offset: Point;
 }
 
 /** A mode paired with the context built for the season it is running in. */

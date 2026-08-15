@@ -2,7 +2,7 @@ import { access } from "fs/promises";
 import type { FastifyInstance } from "fastify";
 import { config } from "@core/config";
 import { readRecordingEvents, recordingPath } from "@modules/canvas/reader";
-import type { Point } from "@modules/canvas";
+import type { CanvasService } from "@modules/canvas";
 import { GameStatus, type MongoGame } from "@modules/game/entity";
 import { lifetimeAchievements, seasonAchievements } from "./achievements";
 import { aggregateSeason } from "./aggregate";
@@ -95,9 +95,14 @@ export class StatsService {
         this.live.reset(game._id, game.width, game.height);
     }
 
-    /** Called after an expansion, so the heat keeps its pre-growth history. */
-    public onCanvasResize(width: number, height: number, offset: Point) {
-        this.live.heat.resize(width, height, offset);
+    /** Called after a resize, so the heat keeps its pre-growth history. */
+    public onCanvasResize(canvas: CanvasService) {
+        this.live.heat.resize(
+            canvas.width,
+            canvas.height,
+            canvas.minX,
+            canvas.minY,
+        );
     }
 
     /**

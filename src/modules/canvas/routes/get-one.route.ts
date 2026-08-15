@@ -13,7 +13,6 @@ const BLANK = Object.freeze({
 import { MODE_MANIFESTS, type ModeId } from "@shared";
 import { isSystemAuthor, SYSTEM_AUTHORS } from "@modules/modes/authors";
 import { placementTime } from "../types";
-import { pack } from "../coordinates";
 
 /** The manifest behind a reserved author id, if this build still has one. */
 function modeFor(author: bigint | null) {
@@ -32,31 +31,22 @@ export const getOne: RouteOptions<
     Server,
     IncomingMessage,
     ServerResponse,
-    { Querystring: { x?: number; y?: number; id?: number } }
+    { Querystring: { x: number; y: number } }
 > = {
     method: "GET",
     url: "/",
     schema: {
         querystring: {
-            oneOf: [
-                {
-                    type: "object",
-                    properties: {
-                        x: { type: "integer" },
-                        y: { type: "integer" },
-                    },
-                    required: ["x", "y"],
-                    additionalProperties: false,
-                },
-                {
-                    type: "object",
-                    properties: {
-                        id: { type: "integer" },
-                    },
-                    required: ["id"],
-                    additionalProperties: false,
-                },
-            ],
+            type: "object",
+            /* Signed, and the schema has to say so: a season expanded left or
+             * up has artwork at negative coordinates, and an unsigned bound
+             * here would 400 on exactly the pixels the expansion added. */
+            properties: {
+                x: { type: "integer" },
+                y: { type: "integer" },
+            },
+            required: ["x", "y"],
+            additionalProperties: false,
         },
     },
     config: {
@@ -70,17 +60,14 @@ export const getOne: RouteOptions<
 
         /* The id form is gone from the query: a pixel is named by its
          * coordinates, and those are the ones a permalink carries. */
-        const x = request.query.x!;
-        const y = request.query.y!;
+        const { x, y } = request.query;
 
         /* Bounds first, contents second: a pixel nobody has ever painted is a
          * real pixel that happens to be white, and `pixels` no longer stores
          * one. Only a coordinate off the canvas is a 404. */
         if (!canvas.contains(x, y)) throw new EntityNotFoundError("pixel");
 
-        const point = pack(x, y);
-
-        const pixel = canvas.getPixel(point) ?? BLANK;
+        const pixel = canvas.getPixel(x, y) ?? BLANK;
 
         const placed = placementTime(pixel.placedAt);
 
@@ -102,11 +89,12 @@ export const getOne: RouteOptions<
             (await request.server.repository.tags.findById(pixel.tag));
 
         return response.code(200).send({
-            ...(request.query.id === undefined
-                ? { x: request.query.x, y: request.query.y }
-                : { id: request.query.id }),
-            canonicalX: x,
-            canonicalY: y,
+            /* One pair, echoed back as asked. There used to be a second one -
+             * `canonicalX`/`canonicalY`, the same pixel named in the space the
+             * season started in - because the first pair meant something
+             * different either side of an expansion. It does not any more. */
+            x,
+            y,
             author: author && {
                 _id: author._id,
                 username: author.username,

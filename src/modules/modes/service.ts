@@ -12,7 +12,7 @@ import { systemAuthorFor } from "./authors";
 import { releasePixels } from "./release";
 import { Painter } from "./painter";
 import { MODES, MODE_ORDER } from "./registry";
-import type { BoundMode, GameMode, ModeContext, PreviousCanvas } from "./types";
+import type { BoundMode, GameMode, ModeContext } from "./types";
 
 interface Slot {
     bound: BoundMode;
@@ -258,11 +258,9 @@ export class ModeService {
         this.forEach((slot) => slot.bound.def.onRecover?.(slot.bound.ctx));
     }
 
-    /** The canvas grew: every id a mode holds now names a different pixel. */
-    public expand(previous: PreviousCanvas) {
-        this.forEach((slot) =>
-            slot.bound.def.onExpand?.(slot.bound.ctx, previous),
-        );
+    /** The canvas changed size. */
+    public expand() {
+        this.forEach((slot) => slot.bound.def.onExpand?.(slot.bound.ctx));
     }
 
     public end() {

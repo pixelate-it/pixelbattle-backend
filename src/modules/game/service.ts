@@ -186,33 +186,26 @@ export class GameService {
             });
         }
 
-        /* The origin follows the canvas for the same reason the size above now
-         * does, and it always did: the origin describes the layout of the
-         * buffer that is actually in memory, and
-         * every canonical coordinate handed to a client is converted against
-         * it. Keeping a larger stored value over a canvas that came back
-         * without that expansion (or that was just regrown top-left above,
-         * which puts the art somewhere the original anchor did not) would put
-         * every shared link and every stencil out by the difference - worse
-         * than admitting the canonical space moved. The database is the mirror
-         * here; it only has its own copy so GET /game can answer for a season
-         * that is no longer loaded. */
-        if (
-            canvas.originX !== this.current.originX ||
-            canvas.originY !== this.current.originY
-        ) {
+        /* The corner follows the canvas unconditionally, unlike the size just
+         * above - not "only outwards", because it is not a measure of how much
+         * canvas there is but a statement of where it sits. A canvas that came
+         * back regrown top-left has its corner back at the origin, and keeping
+         * the stored one would describe a canvas nobody has. The database is
+         * the mirror here; it has its own copy only so GET /game can answer
+         * for a season that is no longer loaded. */
+        if (canvas.minX !== this.current.minX || canvas.minY !== this.current.minY) {
             this.app.log.warn(
                 {
                     game: this.current._id.toString(),
-                    stored: `${this.current.originX},${this.current.originY}`,
-                    recovered: `${canvas.originX},${canvas.originY}`,
+                    stored: `${this.current.minX},${this.current.minY}`,
+                    recovered: `${canvas.minX},${canvas.minY}`,
                 },
-                "game.canvas_origin_reconciled",
+                "game.canvas_corner_reconciled",
             );
 
             this.current = await this.save(this.current._id, {
-                originX: canvas.originX,
-                originY: canvas.originY,
+                minX: canvas.minX,
+                minY: canvas.minY,
             });
         }
 
@@ -483,13 +476,6 @@ export class GameService {
     }
 
     /**
-     * Grows the live canvas, keeping existing art at `anchor`.
-     *
-     * Order matters and is enforced under one lock: flush the pending deltas
-     * while they still mean the old width, remap, then record the resize
-     * keyframe that molten reads as "new segment, this is the whole canvas".
-     */
-    /**
      * Grows the canvas for an admin. Refused while a mode owns the size.
      *
      * A `relocates` mode drives the season's size from its own rules, so an
@@ -528,23 +514,13 @@ export class GameService {
          * `current` had become. */
         const game = this.current;
 
-        /* Captured before the resize: a mode holding pixel ids needs to know
-         * what width they were numbered against, and the canvas is about to
-         * stop being able to say. */
+        // Only for the log line and the shrink test below.
         const previous = { width: canvas.width, height: canvas.height };
 
         const shrinking = width < previous.width || height < previous.height;
 
         const { offset, destroyed } = await canvas.exclusive(async () => {
             await canvas.flush();
-
-            /* Same re-addressing as the heat map and the modes below, but this
-             * one has to happen *inside* the lock: the publisher is holding
-             * pixel ids numbered against the old width, and a flush landing
-             * after the resize would send them as though they meant the new
-             * one. They are dropped rather than sent early because the resize
-             * broadcasts the canvas anew anyway. */
-            this.app.publisher?.clear();
 
             /* One axis can grow while the other is cut - a season that was
              * rectangular before a mode took charge of the size does exactly
@@ -582,25 +558,26 @@ export class GameService {
 
         await canvas.buildImage();
 
-        /* The heat map is addressed by pixel id, and an id is `y * width + x` -
-         * changing the width re-addresses every one of them. Remapped rather
-         * than reset, or an expansion would erase the record of exactly the
-         * area that got busy enough to need expanding around. */
-        this.app.stats?.onCanvasResize(width, height, offset);
+        /* The heat map has to be drawn as a rectangle, so it holds a flat
+         * array and a resize moves every slot in it. Re-laid-out rather than
+         * reset, or an expansion would erase the record of exactly the area
+         * that got busy enough to need expanding around. */
+        this.app.stats?.onCanvasResize(canvas);
 
-        /* Same reason as the heat map above: a mode holding pixel ids is
-         * holding `y * width + x` against a width that just changed. */
-        this.app.modes?.expand({ ...previous, offset });
+        /* Not because anything a mode holds needs re-addressing - a coordinate
+         * survives a resize, which is the point of it - but because a cut
+         * destroys pixels, and a mode counting its own is now wrong. */
+        this.app.modes?.expand();
 
-        /* The origin comes off the canvas rather than being added up here -
-         * resize() has just accumulated this expansion's anchor offset into
-         * it, and a season that was expanded before a restart carries earlier
-         * ones that this call site never saw. */
+        /* The corner comes off the canvas rather than being worked out here -
+         * resize() has just moved it by this expansion's anchor offset, and a
+         * season that was expanded before a restart carries earlier moves this
+         * call site never saw. */
         const updated = await this.save(game._id, {
             width,
             height,
-            originX: canvas.originX,
-            originY: canvas.originY,
+            minX: canvas.minX,
+            minY: canvas.minY,
         });
         if (this.current._id === updated._id) this.current = updated;
 
@@ -633,10 +610,10 @@ export class GameService {
             cooldown: draft.cooldown ?? config.game.cooldown,
             width: draft.width ?? config.game.width,
             height: draft.height ?? config.game.height,
-            // A season starts as its own canonical space; only an expansion
-            // moves this.
-            originX: 0,
-            originY: 0,
+            // A season defines the origin as the corner it starts on; only
+            // an expansion anchored left or up moves this.
+            minX: 0,
+            minY: 0,
             modes: draft.modes ?? [],
             startsAt: draft.startsAt,
             endsAt: draft.endsAt ?? null,
@@ -927,8 +904,8 @@ export class GameService {
                  * width and height are: this describes `current`, which
                  * between seasons is a game the canvas is no longer playing.
                  * attach() is what keeps the two agreeing. */
-                originX: this.current.originX ?? 0,
-                originY: this.current.originY ?? 0,
+                minX: this.current.minX ?? 0,
+                minY: this.current.minY ?? 0,
             },
             /* From the service, not the document: the document says which modes
              * the season is played under, and this says what they are doing -
@@ -1008,8 +985,8 @@ export class GameService {
             cooldown: config.game.cooldown,
             width: config.game.width,
             height: config.game.height,
-            originX: 0,
-            originY: 0,
+            minX: 0,
+            minY: 0,
             startsAt: now,
             endsAt: null,
             startedAt: now,

@@ -10,13 +10,18 @@ import { readRecording, type RecordingDefect } from "./reader";
 import { unpackX, unpackY } from "./coordinates";
 
 /* molten.ore. 2 -> 3 when the header gained the game parameters, 3 -> 4 when
- * keyframes gained a canonical origin and a sealed recording gained a Footer,
- * 4 -> 5 when record.v1's size-on-header was retired and the spec was frozen.
+ * keyframes gained an origin and a sealed recording gained a Footer, 4 -> 5
+ * when record.v1's size-on-header was retired and the spec was frozen, 5 -> 6
+ * when a pixel started naming a coordinate instead of an offset into the
+ * canvas.
  *
- * Nothing reads this to decide how to parse, and that has to stay true: a
- * pre-v5 file is refused structurally, by having no sized opening keyframe, not
- * by a version comparison. This is a diagnostic for `molten info` and for
- * anyone asking why a file has no footer. */
+ * That last one is why this is load-bearing now rather than a diagnostic.
+ * Every earlier break was refused structurally - a pre-v5 file has no sized
+ * opening keyframe and stops every reader on its own - but v5 and v6 are
+ * structurally identical and differ only in what the numbers inside a
+ * `PixelData` mean. Nothing about the bytes gives that away, so a reader that
+ * does not check this lays out a whole season wrong and renders it without
+ * complaint. `molten`'s ReadHeader refuses a version it does not know. */
 const FORMAT_VERSION = 6;
 
 const EXTENSION = ".mltn";
@@ -87,12 +92,6 @@ const offsetFrom = (
 };
 
 /**
- * The slice of a game that is fixed for a whole recording, and therefore
- * belongs in the header. Deliberately not `MongoGame` - the canvas module must
- * not depend on the game module, and canvas size is excluded because it can
- * change mid-recording (that is what a resize keyframe is for).
- */
-/**
  * What `recover()` decided about the file it just replayed.
  *
  * - `append` - it is this game's unfinished recording; carry on writing to it.
@@ -104,6 +103,12 @@ const offsetFrom = (
  */
 type RecoverOutcome = "append" | "sealed" | "rejected";
 
+/**
+ * The slice of a game that is fixed for a whole recording, and therefore
+ * belongs in the header. Deliberately not `MongoGame` - the canvas module must
+ * not depend on the game module, and canvas size is excluded because it can
+ * change mid-recording (that is what a resize keyframe is for).
+ */
 export interface RecordingMeta {
     gameId: bigint;
     name: string;
@@ -339,16 +344,17 @@ export class RecordingService {
                 if (width != null && height != null) {
                     /* Matches molten's State.Resize: a sized keyframe starts
                      * from a blank canvas and carries everything that should
-                     * survive, so it is safe (and required) to wipe first. */
-                    this.canvas.reset(width, height);
-
-                    /* reset() zeroes the origin, so this has to come after it.
-                     * Absent means zero - true of the opening keyframe, and
-                     * the only answer available for a recording that predates
-                     * the field, which never wrote the anchor down either. */
-                    /* Nothing to restore: a coordinate in the file is
-                     * already the season's own, so a resize carries no offset
-                     * for a reader to re-apply. */
+                     * survive, so it is safe (and required) to wipe first.
+                     *
+                     * The corner comes off the same chunk, because a size on
+                     * its own does not locate the canvas and the pixels cannot
+                     * imply it - a keyframe skips white ones. Absent means
+                     * zero, which is right for the opening keyframe of any
+                     * season. */
+                    this.canvas.reset(width, height, {
+                        x: chunk.keyframe.minX ?? 0,
+                        y: chunk.keyframe.minY ?? 0,
+                    });
 
                     if (sized) resizes++;
                     sized = true;
@@ -428,7 +434,7 @@ export class RecordingService {
                 sealed: footer !== null,
                 width: this.canvas.width,
                 height: this.canvas.height,
-                origin: `${this.canvas.originX},${this.canvas.originY}`,
+                corner: `${this.canvas.minX},${this.canvas.minY}`,
             },
             "recording.recovered",
         );
@@ -581,9 +587,9 @@ export class RecordingService {
              * rather than asserted anyway: one pixel recorded without its
              * author is a smaller loss than a flush that throws and takes the
              * whole delta with it. */
-            const pixel = this.canvas.getPixel(id);
             const x = unpackX(id);
             const y = unpackY(id);
+            const pixel = this.canvas.getPixel(x, y);
 
             return {
                 x,
@@ -618,7 +624,9 @@ export class RecordingService {
      * image from scratch, so this chunk has to carry the full canvas.
      *
      * Call this after CanvasService.resize(), with the pending deltas already
-     * flushed under the old width.
+     * flushed - a delta and a keyframe both describe the canvas as of their own
+     * timestamp, and a flush landing after this one would restate pixels the
+     * keyframe has just carried.
      */
     public async writeResize() {
         await this.writeKeyframe();
@@ -691,6 +699,12 @@ export class RecordingService {
                     pixels: this.sparsePixels(timestamp),
                     width: this.canvas.width,
                     height: this.canvas.height,
+                    /* Under the same rule as the size, and for the same
+                     * reason: a sparse keyframe's pixels do not imply the
+                     * canvas they belong to, so the canvas has to say where it
+                     * is as well as how big. */
+                    minX: this.canvas.minX,
+                    minY: this.canvas.minY,
                 },
             }).finish(),
         );

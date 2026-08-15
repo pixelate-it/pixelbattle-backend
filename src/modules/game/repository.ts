@@ -173,11 +173,15 @@ export class GameRepository extends BaseRepository<MongoGame> {
                 } as object,
             ),
             this.collection.updateMany(
-                { originX: { $exists: false } } as object,
-                /* Zero is not a guess here: a season that predates the field
-                 * never recorded which anchor an expansion used, so its
-                 * canonical space is defined to be the one it is in. */
-                { $set: { originX: 0, originY: 0 } } as object,
+                { minX: { $exists: false } } as object,
+                /* Zero is not a guess: a season that predates the field was
+                 * played on a canvas whose corner is where it started, since
+                 * nothing before this could express one that had moved. The
+                 * retired `originX`/`originY` are left where they lie - they
+                 * are read by nothing now, and rewriting history to a sign
+                 * convention it never used would be the more confusing
+                 * artefact of the two. */
+                { $set: { minX: 0, minY: 0 } } as object,
             ),
             this.collection.updateMany(
                 { modes: { $exists: false } } as object,

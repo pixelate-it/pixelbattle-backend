@@ -2,7 +2,7 @@ import { orderBy } from "es-toolkit";
 import type { CanvasService } from "@modules/canvas";
 import { readRecordingEvents, recordingPath } from "@modules/canvas/reader";
 import { Heatmap } from "./heatmap";
-import { pack } from "@modules/canvas/coordinates";
+import { unpackX, unpackY } from "@modules/canvas/coordinates";
 
 export interface LiveStanding {
     user: bigint;
@@ -56,15 +56,21 @@ export class LiveStats {
      * rather than one person spamming a single pixel.
      */
     public recordWindow(ids: Iterable<number>) {
-        for (const id of ids) this.heat.record(id);
+        for (const id of ids) this.heat.record(unpackX(id), unpackY(id));
     }
 
     /** Drops everything, for a season that has just started. */
-    public reset(game: bigint | null, width = 0, height = 0) {
+    public reset(
+        game: bigint | null,
+        width = 0,
+        height = 0,
+        minX = 0,
+        minY = 0,
+    ) {
         this.placed = new Map();
         this.game = game;
         this.seeding = null;
-        this.heat.reset(width, height);
+        this.heat.reset(width, height, minX, minY);
     }
 
     /**
@@ -79,11 +85,11 @@ export class LiveStats {
     public seed(
         game: bigint,
         filename: string,
-        size: { width: number; height: number },
+        size: { width: number; height: number; minX: number; minY: number },
     ): Promise<void> {
         if (this.game === game && this.seeding) return this.seeding;
 
-        this.reset(game, size.width, size.height);
+        this.reset(game, size.width, size.height, size.minX, size.minY);
 
         this.seeding = (async () => {
             const counts = new Map<bigint, number>();
@@ -92,7 +98,12 @@ export class LiveStats {
                 recordingPath(filename),
             )) {
                 if (event.type === "resize") {
-                    this.heat.resize(event.width, event.height);
+                    this.heat.resize(
+                        event.width,
+                        event.height,
+                        event.minX,
+                        event.minY,
+                    );
                     continue;
                 }
 
@@ -100,7 +111,7 @@ export class LiveStats {
 
                 for (const pixel of event.changes) {
                     if (pixel.x != null && pixel.y != null)
-                        this.heat.record(pack(pixel.x, pixel.y));
+                        this.heat.record(pixel.x, pixel.y);
                     if (pixel.author == null) continue;
 
                     const author =

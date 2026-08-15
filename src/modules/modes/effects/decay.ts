@@ -84,11 +84,18 @@ export const decay: GameMode<DecayConfig> = {
         for (let offset = 0; offset < slice; offset++) {
             if (changes.length >= config.maxPerTick) break;
 
-            const id = (start + offset) % total;
-            const meta = canvas.getPixel(id);
+            /* The cursor walks the canvas as a rectangle, so it counts rows
+             * and columns rather than coordinates - the corner is what turns
+             * one into the other, and it is not the origin once a season has
+             * grown leftwards or upwards. */
+            const cell = (start + offset) % total;
+            const x = canvas.minX + (cell % canvas.width);
+            const y = canvas.minY + Math.floor(cell / canvas.width);
+
+            const meta = canvas.getPixel(x, y);
             if (!meta) continue;
 
-            const color = canvas.getColor(meta.x, meta.y);
+            const color = canvas.getColor(x, y);
             if (nearlyWhite(color)) continue;
 
             /* A bound rather than an instant means the pixel predates an

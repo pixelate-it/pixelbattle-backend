@@ -74,7 +74,7 @@ export class Painter {
              * exactly what a mode is usually painting onto - reading absence
              * as "not on the canvas" would have stopped Infection spreading
              * anywhere it had not already been. */
-            const current = this.canvas.getPixel(pack(pixel.x, pixel.y));
+            const current = this.canvas.getPixel(pixel.x, pixel.y);
             if (!this.mayWrite(current?.author ?? null)) continue;
 
             this.canvas.setPixel({

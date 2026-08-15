@@ -64,9 +64,10 @@ export async function aggregateSeason(
     let totalPlaced = 0;
 
     /* The arrays are still flat - the memory argument above has not changed -
-     * so a coordinate has to become an index. The recording's own space is
-     * what indexes them: `minX`/`minY` track the furthest the canvas has ever
-     * reached, which is where a season expanded leftwards puts its origin. */
+     * so a coordinate has to become an index, and the canvas' own corner is
+     * what turns one into the other. It arrives on the resize event, because a
+     * size on its own does not say where the canvas is and a sparse keyframe's
+     * pixels cannot imply it. */
     let minX = 0;
     let minY = 0;
 
@@ -98,15 +99,15 @@ export async function aggregateSeason(
              * format makes a resize keyframe carry the whole canvas. */
             width = event.width;
             height = event.height;
+            minX = event.minX;
+            minY = event.minY;
 
             owner = new BigUint64Array(width * height);
             ownerTag = new BigUint64Array(width * height);
 
-            /* Remapped, not reset: the counts describe the same artwork at new
-             * addresses. Top-left because a resize keyframe already carries
-             * every pixel at its post-expansion id, so the offset is baked in
-             * by the time this replay sees it. */
-            heat.resize(width, height);
+            /* Re-laid-out, not reset: the counts describe the same artwork,
+             * and only the rectangle it is being drawn into moved. */
+            heat.resize(width, height, minX, minY);
 
             for (const pixel of event.pixels) own(pixel);
             continue;
@@ -120,15 +121,14 @@ export async function aggregateSeason(
         if (event.type !== "delta") continue;
 
         for (const pixel of event.changes) {
-            const cell = index(pixel);
-            if (cell == null) continue;
+            if (index(pixel) == null) continue;
 
             own(pixel);
 
             /* Counted for every change, authored or not: a moderator fill is
              * still activity on that pixel, and the heatmap is about where the
              * canvas is contested rather than who won it. */
-            heat.record(cell);
+            heat.record(pixel.x!, pixel.y!);
 
             /* An unauthored change is a moderator fill or a legacy record -
              * it still owns the pixel, but belongs to nobody's total. */

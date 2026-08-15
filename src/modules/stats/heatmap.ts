@@ -7,9 +7,11 @@ import sharp from "sharp";
  * at the MAX_CANVAS_AREA cap this is 6 MB, and a contested pixel in a long
  * season can be repainted far past what 16 bits would hold.
  *
- * A resize re-addresses every pixel (ids are `y * width + x`), so the counts
- * are remapped rather than reset - losing the history of the busiest area at
- * the exact moment a season gets interesting would defeat the point.
+ * A coordinate is stable across a resize; a *slot in a flat array* is not, so
+ * the counts are re-laid-out rather than reset - losing the history of the
+ * busiest area at the exact moment a season gets interesting would defeat the
+ * point. That is the same trade the canvas makes with `colors`, and for the
+ * same reason: this has to render as an image, and an image is a rectangle.
  *
  * Both directions, since a `relocates` mode cuts the canvas as part of how its
  * season is played. Counts for pixels that were cut away are dropped, which is
@@ -19,6 +21,10 @@ export class Heatmap {
     public counts: Uint32Array = new Uint32Array(0);
     public width = 0;
     public height = 0;
+
+    /** The map's top-left corner, in the coordinates a pixel is named by. */
+    public minX = 0;
+    public minY = 0;
 
     /** Highest count seen, so rendering does not have to rescan to normalise. */
     public peak = 0;
@@ -32,43 +38,52 @@ export class Heatmap {
      */
     public version = 0;
 
-    public reset(width: number, height: number) {
+    public reset(width: number, height: number, minX = 0, minY = 0) {
         this.width = width;
         this.height = height;
+        this.minX = minX;
+        this.minY = minY;
         this.counts = new Uint32Array(width * height);
         this.peak = 0;
         this.version++;
     }
 
     /**
-     * Re-addresses the counts for a grown canvas.
+     * Moves the counts onto a canvas of a new size and position, keeping every
+     * one that is still on it.
      *
-     * `offset` is where the old top-left corner lands, exactly as
-     * `anchorOffset` reports it for the canvas itself.
+     * Takes the window the canvas now has - corner and size both - rather than
+     * how far it moved. A corner is a fact the caller can read off the canvas
+     * at any time; a displacement is something it has to have been watching
+     * for, and getting it from the wrong side of a resize is a whole class of
+     * bug this cannot have.
      */
-    public resize(
-        width: number,
-        height: number,
-        offset: { x: number; y: number } = { x: 0, y: 0 },
-    ) {
-        if (width === this.width && height === this.height) return;
+    public resize(width: number, height: number, minX = 0, minY = 0) {
+        if (
+            width === this.width &&
+            height === this.height &&
+            minX === this.minX &&
+            minY === this.minY
+        )
+            return;
 
         const counts = new Uint32Array(width * height);
 
-        for (let y = 0; y < this.height; y++) {
-            const movedY = y + offset.y;
+        for (let row = 0; row < this.height; row++) {
+            const y = this.minY + row;
+            const movedY = y - minY;
             if (movedY < 0 || movedY >= height) continue;
 
-            for (let x = 0; x < this.width; x++) {
-                const movedX = x + offset.x;
-                /* Bounds-checked per axis, and it has to be per *axis*: on a
-                 * cut the offset is negative, and an x past the new width
-                 * still lands inside the array - one row down, in the first
-                 * columns. Left unchecked that does not drop the count, it
-                 * smears it along the left edge of the map. */
+            for (let column = 0; column < this.width; column++) {
+                const x = this.minX + column;
+                const movedX = x - minX;
+                /* Bounds-checked per axis, and it has to be per *axis*: an x
+                 * past the new width still lands inside the array - one row
+                 * down, in the first columns. Left unchecked that does not
+                 * drop the count, it smears it along the left edge. */
                 if (movedX < 0 || movedX >= width) continue;
 
-                const from = y * this.width + x;
+                const from = row * this.width + column;
                 if (!this.counts[from]) continue;
 
                 counts[movedY * width + movedX] = this.counts[from]!;
@@ -77,16 +92,23 @@ export class Heatmap {
 
         this.width = width;
         this.height = height;
+        this.minX = minX;
+        this.minY = minY;
         this.counts = counts;
         this.version++;
     }
 
-    public record(id: number) {
-        if (id < 0 || id >= this.counts.length) return;
+    public record(x: number, y: number) {
+        const column = x - this.minX;
+        const row = y - this.minY;
 
-        const next = (this.counts[id] ?? 0) + 1;
+        if (column < 0 || row < 0 || column >= this.width || row >= this.height)
+            return;
 
-        this.counts[id] = next;
+        const cell = row * this.width + column;
+        const next = (this.counts[cell] ?? 0) + 1;
+
+        this.counts[cell] = next;
         this.version++;
 
         if (next > this.peak) this.peak = next;

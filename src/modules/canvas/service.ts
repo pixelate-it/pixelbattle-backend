@@ -74,22 +74,21 @@ export class CanvasService {
     private tail: Promise<unknown> = Promise.resolve();
 
     /**
-     * Where local (0, 0) sits relative to the season's *canonical* (0, 0) -
-     * the coordinate space the canvas had when the season started.
+     * The canvas' top-left corner, in the coordinates every pixel is named by.
      *
-     * A resize grows the canvas around the existing artwork, so unless the
-     * anchor is top-left every existing (x, y) shifts. Canonical coordinates
-     * are the ones fixed to the content instead of to the buffer, which is
-     * what makes a permalink, a saved stencil, or a checksum keep meaning
-     * anything across an expansion. See `Keyframe.origin_x` in molten.ore.
+     * A coordinate is fixed to the artwork; the buffer is not. Expanding
+     * leftwards or upwards puts new addressable space *before* where the
+     * season started, so these go negative - which is the whole reason a
+     * coordinate is signed.
      *
-     * Accumulates: each resize adds that resize's anchor offset. Grow-only
-     * plus `anchorOffset`'s non-negative result means these only ever
-     * increase, though a *canonical* coordinate is signed - art painted into
-     * space added on the left or top has local < origin.
+     * Together with `width`/`height` this says which part of the plane the
+     * canvas currently covers. That is what `contains` answers with, what
+     * `offsetOf` turns a coordinate into a buffer index with, and the only
+     * thing a reader needs to place a keyframe's pixels - which is why it goes
+     * onto a resize keyframe and out on `GameState`.
      */
-    public originX = 0;
-    public originY = 0;
+    public minX = 0;
+    public minY = 0;
 
     private constructor(
         public width: number,
@@ -172,40 +171,22 @@ export class CanvasService {
     /**
      * Wipes the canvas back to blank at a new size, for a fresh game.
      *
-     * A new season is a new canonical space, so the origin goes back to zero -
-     * a replay that reaches a *resize* keyframe restores the recorded one
-     * afterwards with `setOrigin`.
+     * A new season starts its own coordinate space, so the corner goes back to
+     * the origin unless a caller says otherwise. Replaying a *resize* keyframe
+     * is the one that says otherwise: it comes through here to get the blank
+     * canvas the format promises, and the corner is on the keyframe because
+     * nothing else on disk could imply it.
      */
-    public reset(width: number, height: number) {
+    public reset(width: number, height: number, min: Point = { x: 0, y: 0 }) {
         this.blank(width, height);
         this.changes.clear();
 
-        this.originX = 0;
-        this.originY = 0;
+        this.minX = min.x;
+        this.minY = min.y;
     }
 
     /**
-     * Restores the origin a recording carried, since replaying a resize
-     * keyframe goes through `reset()` and cannot re-derive it - the anchor is
-     * not on disk, only its result.
-     */
-    public setOrigin(x: number, y: number) {
-        this.originX = x;
-        this.originY = y;
-    }
-
-    /** Local canvas coordinates for a canonical point. */
-    public toLocal({ x, y }: Point): Point {
-        return { x: x + this.originX, y: y + this.originY };
-    }
-
-    /** Canonical (resize-stable) coordinates for a local point. May be negative. */
-    public toCanonical({ x, y }: Point): Point {
-        return { x: x - this.originX, y: y - this.originY };
-    }
-
-    /**
-     * Digest of everything painted on the canvas, in canonical coordinates.
+     * Digest of everything painted on the canvas.
      *
      * Written into a recording's `Footer` so a second implementation - molten
      * in Go, an MLT bridge in C - can prove it decoded the file to the same
@@ -213,11 +194,10 @@ export class CanvasService {
      * without erroring.
      *
      * The digest is xxHash64 (seed 0) over the non-blank pixels sorted by
-     * canonical (y, x), each a 12-byte little-endian record of int32 x, int32
-     * y, uint32 color. Sorted because `pixels` is a Map and iteration order is
-     * insertion order, which a resize and a replay do not agree on; canonical
-     * because a raw id is `y * width + x` and would otherwise change under
-     * every pixel on the canvas the moment it grows.
+     * (y, x), each a 12-byte little-endian record of int32 x, int32 y, uint32
+     * color. Sorted because `pixels` is a Map and iteration order is insertion
+     * order, which a resize and a replay do not agree on - the coordinates
+     * themselves need no such qualification, which is the point of them.
      *
      * "Blank" matches `sparsePixels`: white, unattributed, and never placed.
      * That keeps the digest over exactly the pixels a keyframe writes, so a
@@ -317,11 +297,11 @@ export class CanvasService {
         this.pixels = pixels;
         this.changes = changes;
 
-        /* Every existing pixel just moved by `offset`, so local (0, 0) is now
-         * that much further from where the season started. Cumulative: a
-         * second expansion stacks on the first. */
-        this.originX += offset.x;
-        this.originY += offset.y;
+        /* The artwork did not move - the buffer grew around it, so the corner
+         * moved out by exactly the space added before it. Cumulative: a second
+         * expansion stacks on the first. */
+        this.minX -= offset.x;
+        this.minY -= offset.y;
 
         // Same as blank(): the buffer is swapped, not written through.
         this.dirty = true;
@@ -369,30 +349,33 @@ export class CanvasService {
         if (width === this.width && height === this.height)
             return { offset, destroyed: 0 };
 
-        /**
-         * A canonical coordinate is `local - origin`, and both `Canvas.origin_x`
-         * on the wire and molten's `Keyframe.origin_x` are **uint32**. So a
-         * canvas that cut into the space its season started in has an origin it
-         * cannot express, and every permalink and stencil built against it
-         * would be wrong by the difference.
-         *
-         * Refused here rather than clamped, because clamping would silently
-         * move the canonical space instead. The caller's floor - for a mode,
-         * the season's starting size - is what keeps this unreachable.
-         */
-        if (this.originX - cut.x < 0 || this.originY - cut.y < 0) {
-            throw new RangeError(
-                `contract would put the origin before the season's own: ` +
-                    `${this.originX},${this.originY} - ${cut.x},${cut.y}`,
-            );
-        }
-
         const { bitPP } = this;
         const oldWidth = this.width;
         const oldPixels = this.pixels;
         const oldChanges = this.changes;
 
         const colors = new Uint8ClampedArray(width * height * bitPP).fill(255);
+
+        for (let y = 0; y < height; y++) {
+            const srcRow = (y + cut.y) * oldWidth + cut.x;
+
+            // Whole surviving row of colors moves as one contiguous copy.
+            colors.set(
+                this.colors.subarray(srcRow * bitPP, (srcRow + width) * bitPP),
+                y * width * bitPP,
+            );
+        }
+
+        /* The window the canvas is about to have, needed *before* the fields
+         * move because that is what says which pixels survive. A cut can take
+         * the corner past where the season started, and nothing stops it: the
+         * corner is a signed coordinate now, so there is no value it cannot
+         * express and no scheme it can put out of step. */
+        const minX = this.minX + cut.x;
+        const minY = this.minY + cut.y;
+
+        const survives = (x: number, y: number) =>
+            x >= minX && y >= minY && x < minX + width && y < minY + height;
 
         let destroyed = 0;
 
@@ -401,7 +384,7 @@ export class CanvasService {
          * coordinate that survives the cut keeps its key. */
         const pixels = new Map<number, PixelMeta>();
         for (const [key, meta] of oldPixels) {
-            if (!this.contains(meta.x, meta.y)) {
+            if (!survives(meta.x, meta.y)) {
                 destroyed++;
                 continue;
             }
@@ -410,17 +393,15 @@ export class CanvasService {
 
         const changes = new Set<number>();
         for (const key of oldChanges)
-            if (this.contains(unpackX(key), unpackY(key))) changes.add(key);
+            if (survives(unpackX(key), unpackY(key))) changes.add(key);
 
         this.width = width;
         this.height = height;
         this.colors = colors;
         this.pixels = pixels;
         this.changes = changes;
-
-        // Mirror of resize: the surviving art moved towards the origin.
-        this.originX -= cut.x;
-        this.originY -= cut.y;
+        this.minX = minX;
+        this.minY = minY;
 
         this.dirty = true;
 
@@ -595,22 +576,19 @@ export class CanvasService {
      * there such a pixel" wants `contains`; anything asking "who painted it"
      * wants this and should read absent as nobody.
      */
-    public getPixel(point: number) {
-        return this.pixels.get(point);
+    public getPixel(x: number, y: number) {
+        return this.pixels.get(pack(x, y));
     }
 
-    /** Whether an id addresses a pixel on the canvas at its current size. */
+    /** Whether the canvas currently covers this coordinate. */
     public contains(x: number, y: number) {
-        const localX = x + this.originX;
-        const localY = y + this.originY;
-
         return (
-            Number.isInteger(localX) &&
-            Number.isInteger(localY) &&
-            localX >= 0 &&
-            localY >= 0 &&
-            localX < this.width &&
-            localY < this.height
+            Number.isInteger(x) &&
+            Number.isInteger(y) &&
+            x >= this.minX &&
+            y >= this.minY &&
+            x < this.minX + this.width &&
+            y < this.minY + this.height
         );
     }
 
@@ -663,11 +641,11 @@ export class CanvasService {
      * Where a coordinate lives in the flat colour buffer.
      *
      * Private on purpose: this is the one place the canvas' internal
-     * addressing exists, and the origin it folds in is nobody else's concern.
-     * Everything public speaks `(x, y)`.
+     * addressing exists, and where its corner happens to sit is nobody else's
+     * concern. Everything public speaks `(x, y)`.
      */
     private offsetOf(x: number, y: number) {
-        return (y + this.originY) * this.width + (x + this.originX);
+        return (y - this.minY) * this.width + (x - this.minX);
     }
 
     private startIndex(point: number) {

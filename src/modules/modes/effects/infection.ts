@@ -94,7 +94,7 @@ function drop(s: State, id: number) {
 }
 
 const isInfected = (ctx: Ctx, id: number) =>
-    ctx.canvas.getPixel(id)?.author === ctx.author;
+    ctx.canvas.getPixel(unpackX(id), unpackY(id))?.author === ctx.author;
 
 /**
  * Rebuilds the blot from the canvas.
@@ -109,10 +109,11 @@ function derive(ctx: Ctx) {
     s.infected = [];
     s.index = new Map();
 
-    const total = ctx.canvas.width * ctx.canvas.height;
-    for (let id = 0; id < total; id++) {
-        if (isInfected(ctx, id)) add(s, id);
-    }
+    /* Walks what is painted rather than every addressable pixel: `pixels` is
+     * sparse, an infected pixel is by definition one somebody painted, and its
+     * key is already the key this mode holds its blot by. */
+    for (const [key, meta] of ctx.canvas.pixels)
+        if (meta.author === ctx.author) add(s, key);
 
     /* Deliberately not reset: a blot that came back from the recording is not
      * extinct, and one that was extinct before the restart restarts its wait
@@ -245,34 +246,33 @@ function budget(ctx: Ctx): number {
  * somebody's finished piece, and a mechanic that is supposed to feel like
  * weather starts feeling like it picked a target.
  */
-function seedSite(ctx: Ctx): number {
-    const { width, height } = ctx.canvas;
-    let best = -1;
+function seedSite(ctx: Ctx): number | null {
+    const { width, height, minX, minY } = ctx.canvas;
+    let best: number | null = null;
     let bestArt = Infinity;
 
     for (let candidate = 0; candidate < SEED_CANDIDATES; candidate++) {
-        const x = Math.floor(Math.random() * width);
-        const y = Math.floor(Math.random() * height);
+        const x = minX + Math.floor(Math.random() * width);
+        const y = minY + Math.floor(Math.random() * height);
 
         let art = 0;
         for (let dy = -SEED_PROBE_RADIUS; dy <= SEED_PROBE_RADIUS; dy++) {
             for (let dx = -SEED_PROBE_RADIUS; dx <= SEED_PROBE_RADIUS; dx++) {
                 const nx = x + dx;
                 const ny = y + dy;
-                if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+                if (!ctx.canvas.contains(nx, ny)) continue;
 
-                const id = ny * width + nx;
                 /* `!= null` catches the absent entry too: a blank pixel is
                  * not art, and reading `undefined !== null` as art made every
                  * empty stretch of canvas look exactly as busy as a finished
                  * drawing - which is the whole judgement this is making. */
-                if (ctx.canvas.getPixel(id)?.author != null) art++;
+                if (ctx.canvas.getPixel(nx, ny)?.author != null) art++;
             }
         }
 
         if (art < bestArt) {
             bestArt = art;
-            best = y * width + x;
+            best = pack(x, y);
         }
     }
 
@@ -291,7 +291,7 @@ function respawn(ctx: Ctx) {
     if (now - s.extinctSince < ctx.config.respawnDelayMs) return;
 
     const origin = seedSite(ctx);
-    if (origin < 0) return;
+    if (origin === null) return;
 
     const x = unpackX(origin);
     const y = unpackY(origin);

@@ -35,7 +35,7 @@ export interface LiveCanvas {
     height: number;
     contains(x: number, y: number): boolean;
     getColor(x: number, y: number): number;
-    getPixel(key: number): PixelMeta | undefined;
+    getPixel(x: number, y: number): PixelMeta | undefined;
 }
 
 const toBig = (value: Long | number | null | undefined): bigint | null => {
@@ -175,7 +175,7 @@ export async function planRollback(
          * belonging to somewhere else. Nothing to restore onto. */
         if (!live.contains(x, y)) continue;
 
-        const meta = live.getPixel(key);
+        const meta = live.getPixel(x, y);
         const wantAuthor = want.author || null;
         const wantTag = want.tag || null;
 

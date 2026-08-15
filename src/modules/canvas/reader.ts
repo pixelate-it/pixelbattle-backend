@@ -143,6 +143,13 @@ export type RecordingEvent =
           type: "resize";
           width: number;
           height: number;
+          /* The canvas' top-left corner, in the coordinates the pixels are
+           * named by. A size says how big the canvas is and this says where -
+           * which a sparse keyframe cannot imply, since it skips every white
+           * pixel. Zero on a recording written before the field, which is
+           * right: nothing before it could express a canvas that had moved. */
+          minX: number;
+          minY: number;
           pixels: PixelData[];
           at: number | null;
       }
@@ -206,6 +213,8 @@ export function toRecordingEvents(chunk: RecordingChunk): RecordingEvent[] {
                       type: "resize",
                       width,
                       height,
+                      minX: chunk.keyframe.minX ?? 0,
+                      minY: chunk.keyframe.minY ?? 0,
                       pixels: pixels ?? [],
                       at,
                   }
