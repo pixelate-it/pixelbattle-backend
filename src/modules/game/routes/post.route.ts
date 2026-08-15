@@ -17,6 +17,8 @@ interface Body {
     cooldown?: number;
     width?: number;
     height?: number;
+    minX?: number;
+    minY?: number;
     startsAt: number;
     endsAt?: number | null;
     tagsEnabled?: boolean;
@@ -41,6 +43,27 @@ export const post: RouteOptions<
                 cooldown: { type: "integer", minimum: 100, maximum: 60000 },
                 width: { type: "integer", minimum: 8, maximum: 4096 },
                 height: { type: "integer", minimum: 8, maximum: 4096 },
+
+                /* Where the canvas starts, in the coordinates a pixel is named
+                 * by. Zero for almost every season - the origin is *defined*
+                 * as the corner the canvas starts on - so this is not
+                 * something an admin normally sets.
+                 *
+                 * It exists because "the corner is at zero" is the state
+                 * almost every season is in, which makes code that wrongly
+                 * assumes it work almost always. That is exactly how a real
+                 * bug hid: the client read a missing canvas as a canvas at the
+                 * origin, and nobody could see it until a season had moved. A
+                 * dev season that starts somewhere else makes that class of
+                 * mistake fail on the first run instead of the first
+                 * expansion.
+                 *
+                 * Bounded by the per-axis size limit rather than by what the
+                 * coordinate space can pack, which is eight times larger: a
+                 * canvas starting further from the origin than it could ever
+                 * be wide is a typo, not a season. */
+                minX: { type: "integer", minimum: -4096, maximum: 4096 },
+                minY: { type: "integer", minimum: -4096, maximum: 4096 },
                 tagsEnabled: { type: "boolean" },
                 modes: {
                     type: "array",

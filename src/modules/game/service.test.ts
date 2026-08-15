@@ -141,12 +141,12 @@ function makeCanvas(width = 100, height = 100) {
         buildImage: async () => {
             calls.push("buildImage");
         },
-        reset(w: number, h: number) {
-            calls.push(`reset:${w}x${h}`);
+        reset(w: number, h: number, min = { x: 0, y: 0 }) {
+            calls.push(`reset:${w}x${h}@${min.x},${min.y}`);
             canvas.width = w;
             canvas.height = h;
-            canvas.minX = 0;
-            canvas.minY = 0;
+            canvas.minX = min.x;
+            canvas.minY = min.y;
         },
         resize(w: number, h: number, anchor: string) {
             calls.push(`resize:${w}x${h}:${anchor}`);
@@ -475,7 +475,39 @@ describe("GameService scheduling", () => {
         expect(service.current._id).toBe(2n);
 
         // Blank canvas at the new game's size, then a fresh recording.
-        expect(canvas.calls).toEqual(["reset:64x32", "roll", "buildImage"]);
+        expect(canvas.calls).toEqual(["reset:64x32@0,0", "roll", "buildImage"]);
+    });
+
+    /**
+     * Almost every season starts on the origin, which is what makes code that
+     * assumes it work almost always - and is how a real bug hid on the client
+     * until a season had been expanded. A season that starts somewhere else is
+     * the cheap way to make that class of mistake fail on the first run.
+     */
+    test("starts a season on the corner it was scheduled with", async () => {
+        const { service, canvas, store } = await attach([
+            makeGame({
+                _id: 1n,
+                status: GameStatus.Running,
+                startsAt: new Date(NOW - 10 * MINUTE),
+            }),
+            makeGame({
+                _id: 2n,
+                startsAt: new Date(NOW - MINUTE),
+                width: 64,
+                height: 32,
+                minX: -50,
+                minY: -50,
+            }),
+        ]);
+
+        await tick(service);
+
+        expect(canvas.calls).toContain("reset:64x32@-50,-50");
+        expect([canvas.minX, canvas.minY]).toEqual([-50, -50]);
+        expect(store.get(2n)!.minX).toBe(-50);
+
+        service.destroy();
     });
 
     test("ends a running game whose end time has passed", async () => {
@@ -532,7 +564,7 @@ describe("GameService scheduling", () => {
         expect(canvas.calls).toEqual([
             "flush",
             "finalize",
-            "reset:64x64",
+            "reset:64x64@0,0",
             "roll",
             "buildImage",
         ]);

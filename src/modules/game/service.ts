@@ -23,6 +23,9 @@ export interface GameDraft {
     cooldown?: number;
     width?: number;
     height?: number;
+    /** Where the canvas starts. Zero unless an admin says otherwise. */
+    minX?: number;
+    minY?: number;
     startsAt: Date;
     endsAt?: Date | null;
     tagsEnabled?: boolean;
@@ -377,7 +380,10 @@ export class GameService {
                  * them would paint last season's pixels onto the new one. */
                 this.app.publisher?.clear();
 
-                canvas.reset(started.width, started.height);
+                canvas.reset(started.width, started.height, {
+                    x: started.minX ?? 0,
+                    y: started.minY ?? 0,
+                });
 
                 return canvas.recording!.roll({
                     gameId: started._id,
@@ -613,10 +619,13 @@ export class GameService {
             cooldown: draft.cooldown ?? config.game.cooldown,
             width: draft.width ?? config.game.width,
             height: draft.height ?? config.game.height,
-            // A season defines the origin as the corner it starts on; only
-            // an expansion anchored left or up moves this.
-            minX: 0,
-            minY: 0,
+            /* A season defines the origin as the corner it starts on, so this
+             * is zero for almost all of them and an expansion anchored left or
+             * up is what normally moves it. Settable because a season that
+             * starts somewhere else is how the "corner is at zero" assumption
+             * gets tested - see the note on the route's schema. */
+            minX: draft.minX ?? 0,
+            minY: draft.minY ?? 0,
             modes: draft.modes ?? [],
             startsAt: draft.startsAt,
             endsAt: draft.endsAt ?? null,
