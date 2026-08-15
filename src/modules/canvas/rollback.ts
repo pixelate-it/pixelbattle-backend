@@ -111,17 +111,33 @@ export async function planRollback(
 ): Promise<RollbackPlan> {
     let frame: Frame | null = null;
 
+    /**
+     * Coordinates the offender painted inside the window.
+     *
+     * Kept because the frame is sparse, and a pixel they painted onto blank
+     * canvas is left out of it entirely - so walking the frame alone would
+     * revert everything they painted *over* and nothing they painted *on*,
+     * which on a fresh canvas is most of the damage. The old implementation
+     * had no such gap only because it held an entry per addressable pixel,
+     * blank ones included, and paid a canvas-sized allocation for it.
+     */
+    const touched = new Set<number>();
+
     const apply = (pixel: PixelData, at: number | null) => {
         if (!frame || pixel.x == null || pixel.y == null) return;
+
+        const key = pack(pixel.x, pixel.y);
 
         /* The offender's own work, inside the window - left out, which is the
          * whole mechanism. A pixel with no time at all predates any window a
          * rollback can cover, since the window is bounded in hours, so it
          * stays. */
-        if (toBig(pixel.author) === offender && at !== null && at >= since)
+        if (toBig(pixel.author) === offender && at !== null && at >= since) {
+            touched.add(key);
             return;
+        }
 
-        frame.set(pack(pixel.x, pixel.y), {
+        frame.set(key, {
             color: pixel.color ?? BLANK_COLOR,
             author: toBig(pixel.author) ?? 0n,
             tag: toBig(pixel.tag) ?? 0n,
@@ -137,9 +153,9 @@ export async function planRollback(
              * applied below like any others. */
             frame ??= new Map();
 
-            /* Applied over the reframed contents rather than instead of them.
-             * For everyone but the offender this is a no-op - the keyframe
-             * says what our own replay already says - which is exactly what
+            /* Applied over what the replay already holds rather than instead
+             * of it. For everyone but the offender this is a no-op - the
+             * keyframe says what our own replay says - which is exactly what
              * makes it a free correction wherever the two disagree. */
             for (const pixel of event.pixels)
                 apply(pixel, pixelPlacedAt(event.at, pixel));
@@ -164,10 +180,18 @@ export async function planRollback(
 
     const restore: RestoredPixel[] = [];
 
+    /** What a coordinate the replay never painted should end up as. */
+    const BLANK: Recorded = { color: BLANK_COLOR, author: 0n, tag: 0n, at: 0 };
+
     /* Walks what the recording mentioned rather than every addressable pixel:
-     * the frame is sparse now, and a pixel the file never mentions is one
-     * nobody painted, which the live canvas agrees about by definition. */
-    for (const [key, want] of frame) {
+     * the frame is sparse, and a pixel the file never mentions is one nobody
+     * painted, which the live canvas agrees about by definition. The
+     * offender's own coordinates are walked alongside it because the replay
+     * deliberately holds nothing for them - blank is the answer there, and it
+     * is an answer, not an absence. */
+    for (const key of new Set([...frame.keys(), ...touched])) {
+        const want = frame.get(key) ?? BLANK;
+
         const x = unpackX(key);
         const y = unpackY(key);
 

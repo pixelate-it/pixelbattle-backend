@@ -114,9 +114,11 @@ describe("RecordingService.roll", () => {
         expect(header!.header).toBeTruthy();
         expect(header!.header!.name).toBe("Season 1");
         expect(header!.header!.gameId!.toString()).toBe("1");
-        /* Nothing parses by this, but it is what `molten info` reports and how
-         * anyone tells a frozen-spec recording from a pre-v5 one. */
-        expect(header!.header!.version).toBe(5);
+        /* Load-bearing since v6: v5 and v6 are structurally identical and
+         * differ only in what the numbers in a PixelData mean, so this is the
+         * only thing standing between an old reader and a season laid out
+         * wrong without a single complaint. */
+        expect(header!.header!.version).toBe(6);
         /* The size lives on the keyframe and nowhere else. Header.width and
          * Header.height are reserved field numbers now, so there is not even a
          * property to assert against - which is the point of retiring them. */
@@ -125,6 +127,11 @@ describe("RecordingService.roll", () => {
         expect(keyframe!.keyframe).toBeTruthy();
         expect(keyframe!.keyframe!.width).toBe(4);
         expect(keyframe!.keyframe!.height).toBe(3);
+        /* A season starts on its own origin, so the corner is zero - carried
+         * as absent, which is what a proto3 zero is. It is the *resize*
+         * keyframe that has something to say here. */
+        expect(keyframe!.keyframe!.minX ?? 0).toBe(0);
+        expect(keyframe!.keyframe!.minY ?? 0).toBe(0);
         expect(rest).toHaveLength(0);
     });
 
@@ -132,7 +139,7 @@ describe("RecordingService.roll", () => {
         const canvas = makeCanvas(2, 2);
         const recording = await attach(canvas);
 
-        canvas.setPixel({ id: 0, color: 0x00ff00, author: 7n, tag: null });
+        canvas.setPixel({ x: 0, y: 0, color: 0x00ff00, author: 7n, tag: null });
         await canvas.flush();
 
         canvas.resize(4, 4, "top-left");
@@ -156,7 +163,7 @@ describe("RecordingService.recover", () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
         await one.close();
 
@@ -166,15 +173,15 @@ describe("RecordingService.recover", () => {
         expect(await only(dir)).toHaveLength(1);
         expect(second.width).toBe(4);
         expect(second.height).toBe(3);
-        expect(second.getColor(5)).toBe(0x0000ff);
-        expect(second.getPixel(5)!.author).toBe(9n);
+        expect(second.getColor(1, 1)).toBe(0x0000ff);
+        expect(second.getPixel(1, 1)!.author).toBe(9n);
     });
 
     test("starts a new file rather than adopting another game's recording", async () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
         await one.close();
 
@@ -185,14 +192,14 @@ describe("RecordingService.recover", () => {
         expect(await only(dir)).toHaveLength(2);
         // Nothing of the foreign season leaked into the new canvas.
         expect(second.width).toBe(2);
-        expect(second.getColor(0)).toBe(0xffffff);
+        expect(second.getColor(0, 0)).toBe(0xffffff);
     });
 
     test("truncates a half-written tail so appends stay reachable", async () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 1, color: 0x123456, author: null, tag: null });
+        first.setPixel({ x: 1, y: 0, color: 0x123456, author: null, tag: null });
         await first.flush();
         await one.close();
 
@@ -208,10 +215,10 @@ describe("RecordingService.recover", () => {
         const two = await attach(second);
 
         expect((await stat(path)).size).toBe(good);
-        expect(second.getColor(1)).toBe(0x123456);
+        expect(second.getColor(1, 0)).toBe(0x123456);
 
         // And the file is still a valid recording once appended to.
-        second.setPixel({ id: 2, color: 0x654321, author: null, tag: null });
+        second.setPixel({ x: 2, y: 0, color: 0x654321, author: null, tag: null });
         await second.flush();
         await two.close();
 
@@ -227,8 +234,8 @@ describe("RecordingService.writeDelta", () => {
     test("collapses repeated paints of one pixel into a single change", async () => {
         /* This is what a delta *is*: the state of every changed pixel at flush
          * time, not a log of the placements that got it there. `changes` is a
-         * Set of ids, so five repaints inside one syncTime window leave one
-         * entry carrying only the final color.
+         * Set of coordinates, so five repaints inside one syncTime window
+         * leave one entry carrying only the final color.
          *
          * Anything counting placements from a recording is therefore counting
          * flush windows in which a pixel changed - see the heatmap. */
@@ -236,14 +243,14 @@ describe("RecordingService.writeDelta", () => {
         const recording = await attach(canvas);
 
         for (const color of [0xff0000, 0x00ff00, 0x0000ff, 0xffff00]) {
-            canvas.setPixel({ id: 5, color, author: 7n, tag: null });
+            canvas.setPixel({ x: 1, y: 1, color, author: 7n, tag: null });
         }
-        canvas.setPixel({ id: 6, color: 0x123456, author: 7n, tag: null });
+        canvas.setPixel({ x: 2, y: 1, color: 0x123456, author: 7n, tag: null });
 
         await canvas.flush();
 
-        // A second window, touching pixel 5 once more.
-        canvas.setPixel({ id: 5, color: 0x000000, author: 7n, tag: null });
+        // A second window, touching (1, 1) once more.
+        canvas.setPixel({ x: 1, y: 1, color: 0x000000, author: 7n, tag: null });
         await canvas.flush();
 
         const filename = recording.filename!;
@@ -255,10 +262,10 @@ describe("RecordingService.writeDelta", () => {
 
         expect(deltas).toHaveLength(2);
 
-        // Five paints of pixel 5, but the first window records it once.
+        // Five paints of (1, 1), but the first window records it once.
         const first = deltas[0]!.delta!.changes!;
         expect(first).toHaveLength(2);
-        expect(first.find((c) => c.id === 5)!.color).toBe(0xffff00);
+        expect(first.find((c) => c.x === 1 && c.y === 1)!.color).toBe(0xffff00);
 
         const second = deltas[1]!.delta!.changes!;
         expect(second).toHaveLength(1);
@@ -277,10 +284,10 @@ describe("RecordingService per-pixel offsets", () => {
 
         // Two placements ten seconds apart, flushed together.
         setSystemTime(PAINTED);
-        canvas.setPixel({ id: 1, color: 0xff0000, author: 7n, tag: null });
+        canvas.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
 
         setSystemTime(new Date(PAINTED.getTime() + 10_000));
-        canvas.setPixel({ id: 2, color: 0x00ff00, author: 7n, tag: null });
+        canvas.setPixel({ x: 2, y: 0, color: 0x00ff00, author: 7n, tag: null });
 
         setSystemTime(new Date(PAINTED.getTime() + 15_000));
         await canvas.flush();
@@ -292,8 +299,8 @@ describe("RecordingService per-pixel offsets", () => {
         const changes = delta!.delta!.changes!;
 
         // Offsets count back from the flush: 15s and 5s respectively.
-        expect(changes.find((c) => c.id === 1)!.offset).toBe(15_000);
-        expect(changes.find((c) => c.id === 2)!.offset).toBe(5_000);
+        expect(changes.find((c) => c.x === 1)!.offset).toBe(15_000);
+        expect(changes.find((c) => c.x === 2)!.offset).toBe(5_000);
     });
 
     test("recovers exact placement times through a replay", async () => {
@@ -301,10 +308,10 @@ describe("RecordingService per-pixel offsets", () => {
         const one = await attach(first);
 
         setSystemTime(PAINTED);
-        first.setPixel({ id: 1, color: 0xff0000, author: 7n, tag: null });
+        first.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
 
         setSystemTime(new Date(PAINTED.getTime() + 10_000));
-        first.setPixel({ id: 2, color: 0x00ff00, author: 7n, tag: null });
+        first.setPixel({ x: 2, y: 0, color: 0x00ff00, author: 7n, tag: null });
 
         setSystemTime(new Date(PAINTED.getTime() + 15_000));
         await first.flush();
@@ -317,8 +324,10 @@ describe("RecordingService per-pixel offsets", () => {
 
         /* Both were in one flush, so before offsets these came back sharing
          * the flush timestamp. */
-        expect(second.getPixel(1)!.placedAt).toBe(PAINTED.getTime());
-        expect(second.getPixel(2)!.placedAt).toBe(PAINTED.getTime() + 10_000);
+        expect(second.getPixel(1, 0)!.placedAt).toBe(PAINTED.getTime());
+        expect(second.getPixel(2, 0)!.placedAt).toBe(
+            PAINTED.getTime() + 10_000,
+        );
     });
 
     test("omits the offset when it would say nothing", async () => {
@@ -327,7 +336,7 @@ describe("RecordingService per-pixel offsets", () => {
 
         setSystemTime(PAINTED);
         // Placed and flushed at the same instant - the chunk timestamp says it.
-        canvas.setPixel({ id: 1, color: 0xff0000, author: 7n, tag: null });
+        canvas.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
         await canvas.flush();
 
         const filename = recording.filename!;
@@ -353,7 +362,7 @@ describe("RecordingService.recover placement times", () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
         await one.close();
 
@@ -362,7 +371,7 @@ describe("RecordingService.recover placement times", () => {
         const second = makeCanvas(1, 1);
         await attach(second);
 
-        expect(second.getPixel(5)!.placedAt).toBe(PAINTED.getTime());
+        expect(second.getPixel(1, 1)!.placedAt).toBe(PAINTED.getTime());
     });
 
     test("carries an exact placement time through a resize keyframe", async () => {
@@ -371,11 +380,14 @@ describe("RecordingService.recover placement times", () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
 
         setSystemTime(REPAINTED);
-        first.resize(8, 6, "top-left");
+        /* Anchored so the canvas grows *around* the artwork - which used to
+         * mean the pixel changed address, and now means only that the canvas'
+         * corner did. (1, 1) is still (1, 1) on both sides. */
+        first.resize(8, 6, "bottom-right");
         await one.writeResize();
         await one.close();
 
@@ -384,18 +396,15 @@ describe("RecordingService.recover placement times", () => {
         const second = makeCanvas(1, 1);
         await attach(second);
 
-        // (1, 1) of the old 4x3 canvas, anchored top-left into 8x6.
-        const id = second.startPoint({ x: 1, y: 1 });
-
         expect(second.width).toBe(8);
-        expect(second.getPixel(id)!.author).toBe(9n);
+        expect(second.getPixel(1, 1)!.author).toBe(9n);
 
         /* A keyframe restates the whole canvas, so without per-pixel offsets
          * on it every pixel of a season came back bounded by whenever the
          * expansion happened - a whole season's history flattened onto one
          * instant. The offset it now carries counts back to the real one. */
-        expect(second.getPixel(id)!.placedAt).toBe(PAINTED.getTime());
-        expect(placementTime(second.getPixel(id)!.placedAt)).toEqual({
+        expect(second.getPixel(1, 1)!.placedAt).toBe(PAINTED.getTime());
+        expect(placementTime(second.getPixel(1, 1)!.placedAt)).toEqual({
             at: PAINTED.getTime(),
             exact: true,
         });
@@ -411,7 +420,10 @@ describe("RecordingService.recover placement times", () => {
          * to exist, not known when. An offset says "exactly this long ago" and
          * cannot express that, so the keyframe falls back to its own timestamp
          * as a fresh bound. */
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null }, null);
+        first.setPixel(
+            { x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null },
+            null,
+        );
         await first.flush();
 
         setSystemTime(REPAINTED);
@@ -424,10 +436,8 @@ describe("RecordingService.recover placement times", () => {
         const second = makeCanvas(1, 1);
         await attach(second);
 
-        const id = second.startPoint({ x: 1, y: 1 });
-
-        expect(second.getPixel(id)!.author).toBe(9n);
-        expect(placementTime(second.getPixel(id)!.placedAt)).toEqual({
+        expect(second.getPixel(1, 1)!.author).toBe(9n);
+        expect(placementTime(second.getPixel(1, 1)!.placedAt)).toEqual({
             at: REPAINTED.getTime(),
             exact: false,
         });
@@ -439,16 +449,14 @@ describe("RecordingService.recover placement times", () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
 
-        first.resize(8, 6, "top-left");
+        first.resize(8, 6, "bottom-right");
         await one.writeResize();
 
-        const id = first.startPoint({ x: 1, y: 1 });
-
         setSystemTime(REPAINTED);
-        first.setPixel({ id, color: 0x00ff00, author: 4n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x00ff00, author: 4n, tag: null });
         await first.flush();
         await one.close();
 
@@ -457,8 +465,8 @@ describe("RecordingService.recover placement times", () => {
         const second = makeCanvas(1, 1);
         await attach(second);
 
-        expect(second.getPixel(id)!.author).toBe(4n);
-        expect(second.getPixel(id)!.placedAt).toBe(REPAINTED.getTime());
+        expect(second.getPixel(1, 1)!.author).toBe(4n);
+        expect(second.getPixel(1, 1)!.placedAt).toBe(REPAINTED.getTime());
     });
 });
 
@@ -467,11 +475,11 @@ describe("RecordingService.finalize", () => {
         const canvas = makeCanvas(4, 4);
         const recording = await attach(canvas);
 
-        canvas.setPixel({ id: 1, color: 0xff0000, author: 7n, tag: null });
-        canvas.setPixel({ id: 2, color: 0x00ff00, author: 7n, tag: null });
+        canvas.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
+        canvas.setPixel({ x: 2, y: 0, color: 0x00ff00, author: 7n, tag: null });
         await canvas.flush();
 
-        canvas.setPixel({ id: 1, color: 0x0000ff, author: 7n, tag: null });
+        canvas.setPixel({ x: 1, y: 0, color: 0x0000ff, author: 7n, tag: null });
         await canvas.flush();
 
         const filename = recording.filename!;
@@ -509,7 +517,7 @@ describe("RecordingService.recover sealed recordings", () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
 
         const filename = one.filename!;
@@ -523,13 +531,13 @@ describe("RecordingService.recover sealed recordings", () => {
         const two = await attach(second);
 
         expect(second.width).toBe(4);
-        expect(second.getColor(5)).toBe(0x0000ff);
+        expect(second.getColor(1, 1)).toBe(0x0000ff);
 
         // No second file invented, and the sealed one untouched.
         expect(await only(dir)).toEqual([filename]);
         expect(two.filename).toBeNull();
 
-        second.setPixel({ id: 6, color: 0x123456, author: null, tag: null });
+        second.setPixel({ x: 2, y: 1, color: 0x123456, author: null, tag: null });
         await second.flush();
 
         expect((await stat(join(dir, filename))).size).toBe(sealed);
@@ -550,14 +558,16 @@ describe("RecordingService.recover sealed recordings", () => {
     });
 });
 
-describe("RecordingService canonical origin", () => {
-    test("survives a restart, so canonical coordinates keep meaning one thing", async () => {
+describe("RecordingService canvas corner", () => {
+    test("survives a restart, so a coordinate keeps meaning one pixel", async () => {
         const first = makeCanvas(4, 4);
         const one = await attach(first);
 
-        first.setPixel({ id: 0, color: 0x00ff00, author: null, tag: null });
+        first.setPixel({ x: 0, y: 0, color: 0x00ff00, author: null, tag: null });
         await first.flush();
 
+        /* Grows away from the artwork, so the canvas now reaches four pixels
+         * further up and to the left than the season started. */
         first.resize(8, 8, "bottom-right");
         await one.writeResize();
         await one.close();
@@ -566,28 +576,53 @@ describe("RecordingService canonical origin", () => {
         await attach(second);
 
         expect(second.width).toBe(8);
-        expect(second.originX).toBe(4);
-        expect(second.originY).toBe(4);
+        expect(second.minX).toBe(-4);
+        expect(second.minY).toBe(-4);
 
-        /* Same physical pixel, same canonical address, either side of a
-         * process boundary - which is what a stencil or a permalink relies on.
-         */
-        expect(second.toCanonical({ x: 4, y: 4 })).toEqual({ x: 0, y: 0 });
+        /* The pixel did not move, and neither did its name - which is the
+         * whole property, and the one a stencil or a permalink relies on.
+         * Nothing but the keyframe's corner could have said so: the pixel at
+         * (0, 0) is the only one in the file, and it sits four columns into a
+         * canvas whose keyframe skipped every white pixel around it. */
+        expect(second.getColor(0, 0)).toBe(0x00ff00);
         expect(first.checksum()).toBe(second.checksum());
     });
 
-    test("a recording with no resize keeps the origin at zero", async () => {
+    test("a recording with no resize keeps the corner on the origin", async () => {
         const first = makeCanvas(4, 4);
         const one = await attach(first);
 
-        first.setPixel({ id: 3, color: 0x00ff00, author: null, tag: null });
+        first.setPixel({ x: 3, y: 0, color: 0x00ff00, author: null, tag: null });
         await first.flush();
         await one.close();
 
         const second = makeCanvas(1, 1);
         await attach(second);
 
-        expect(second.originX).toBe(0);
-        expect(second.originY).toBe(0);
+        expect(second.minX).toBe(0);
+        expect(second.minY).toBe(0);
+    });
+
+    test("a cut can take the corner past where the season started", async () => {
+        const first = makeCanvas(8, 8);
+        const one = await attach(first);
+
+        first.setPixel({ x: 4, y: 4, color: 0x00ff00, author: null, tag: null });
+        await first.flush();
+
+        /* Keeping the bottom-right quadrant throws away the origin itself.
+         * This used to be refused outright, because the corner went out as an
+         * unsigned number and had nowhere to put the answer. */
+        first.contract(4, 4, "bottom-right");
+        await one.writeResize();
+        await one.close();
+
+        const second = makeCanvas(1, 1);
+        await attach(second);
+
+        expect(second.minX).toBe(4);
+        expect(second.minY).toBe(4);
+        expect(second.getColor(4, 4)).toBe(0x00ff00);
+        expect(second.contains(0, 0)).toBe(false);
     });
 });

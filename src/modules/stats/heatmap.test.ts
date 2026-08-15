@@ -2,13 +2,13 @@ import { describe, expect, test } from "bun:test";
 import sharp from "sharp";
 import { Heatmap } from "./heatmap";
 
-/** Reads one pixel's RGB back out of a rendered heatmap. */
-async function pixelAt(png: Buffer, id: number) {
+/** Reads one cell's RGB back out of a rendered heatmap. */
+async function pixelAt(png: Buffer, cell: number) {
     const { data, info } = await sharp(png)
         .raw()
         .toBuffer({ resolveWithObject: true });
 
-    const index = id * info.channels;
+    const index = cell * info.channels;
 
     return {
         r: data[index]!,
@@ -22,28 +22,27 @@ const BACKGROUND = 0x14;
 
 describe("Heatmap", () => {
     /**
-     * A cut moves the surviving area towards the origin, so the offset is
-     * negative - and an x past the new width still lands inside the array, one
-     * row down in the first columns. Unchecked that does not drop the count of
-     * a destroyed pixel, it smears it along the left edge of the map.
+     * A cut leaves the surviving pixels exactly where they were and moves only
+     * the rectangle they are drawn into - but an x past the new right edge
+     * still lands inside the array, one row down in the first columns.
+     * Unchecked that does not drop the count of a destroyed pixel, it smears
+     * it along the left edge of the map.
      */
     test("drops the counts of pixels a cut destroyed", () => {
         const heat = new Heatmap();
         heat.reset(8, 8);
 
-        // Middle survives a centred cut to 4x4.
-        heat.record(4 * 8 + 4);
+        // Middle survives a centred cut to the (2, 2)..(5, 5) window.
+        heat.record(4, 4);
 
-        /* Just past the right edge of what survives, and on a row that does.
-         * Unchecked, `movedX` of 4 against a width of 4 folds into the first
-         * column of the row below - an index that is still inside the array,
-         * so nothing errors and the count simply appears somewhere it never
-         * happened. The far corner is the harmless case: it lands past the end
-         * of the array and is dropped either way. */
-        heat.record(4 * 8 + 6);
-        heat.record(7 * 8 + 7);
+        /* Just past the right edge of what survives, and on a row that does -
+         * the case the per-axis check exists for. The far corner is the
+         * harmless one: it lands past the end of the array and is dropped
+         * either way. */
+        heat.record(6, 4);
+        heat.record(7, 7);
 
-        heat.resize(4, 4, { x: -2, y: -2 });
+        heat.resize(4, 4, 2, 2);
 
         expect(heat.width).toBe(4);
         expect(heat.counts[2 * 4 + 2]).toBe(1);
@@ -55,29 +54,46 @@ describe("Heatmap", () => {
         const heat = new Heatmap();
         heat.reset(2, 2);
 
-        heat.record(0);
-        heat.record(0);
-        heat.record(3);
+        heat.record(0, 0);
+        heat.record(0, 0);
+        heat.record(1, 1);
 
         expect(heat.counts[0]).toBe(2);
         expect(heat.counts[3]).toBe(1);
         expect(heat.peak).toBe(2);
     });
 
-    test("ignores ids outside the canvas", () => {
+    test("ignores coordinates outside the canvas", () => {
         const heat = new Heatmap();
         heat.reset(2, 2);
 
-        heat.record(99);
-        heat.record(-1);
+        heat.record(9, 9);
+        heat.record(-1, 0);
+        heat.record(0, -1);
 
         expect(heat.peak).toBe(0);
+    });
+
+    /* The counts are drawn as a rectangle, so they are indexed by row and
+     * column - but a placement names a coordinate, and once a season has grown
+     * leftwards those are not the same number. Reading one as the other put
+     * every count in the wrong cell, or off the map entirely. */
+    test("records against its own corner, not against the origin", () => {
+        const heat = new Heatmap();
+        heat.reset(4, 4, -2, -2);
+
+        heat.record(-2, -2);
+        heat.record(1, 1);
+
+        expect(heat.counts[0]).toBe(1);
+        expect(heat.counts[3 * 4 + 3]).toBe(1);
+        expect(heat.peak).toBe(1);
     });
 
     test("gives never-painted pixels the background, not a ramp color", async () => {
         const heat = new Heatmap();
         heat.reset(2, 2);
-        heat.record(0);
+        heat.record(0, 0);
 
         const png = await heat.render();
         const untouched = await pixelAt(png, 1);
@@ -98,7 +114,7 @@ describe("Heatmap", () => {
          * genuinely blue one. */
         const heat = new Heatmap();
         heat.reset(2, 2);
-        heat.record(0);
+        heat.record(0, 0);
 
         const { channels } = await sharp(await heat.render()).metadata();
 
@@ -111,8 +127,8 @@ describe("Heatmap", () => {
         const heat = new Heatmap();
         heat.reset(2, 2);
 
-        heat.record(0);
-        for (let i = 0; i < 4; i++) heat.record(1);
+        heat.record(0, 0);
+        for (let i = 0; i < 4; i++) heat.record(1, 0);
 
         const rendered = await heat.render();
         const cold = await pixelAt(rendered, 0);
@@ -127,8 +143,8 @@ describe("Heatmap", () => {
         const heat = new Heatmap();
         heat.reset(2, 2);
 
-        heat.record(0);
-        for (let i = 0; i < 8; i++) heat.record(1);
+        heat.record(0, 0);
+        for (let i = 0; i < 8; i++) heat.record(1, 0);
 
         const rendered = await heat.render();
         const cold = await pixelAt(rendered, 0);
@@ -142,30 +158,31 @@ describe("Heatmap", () => {
         const heat = new Heatmap();
         heat.reset(2, 2);
 
-        for (let id = 0; id < 4; id++) heat.record(id);
+        for (let y = 0; y < 2; y++)
+            for (let x = 0; x < 2; x++) heat.record(x, y);
 
         const rendered = await heat.render();
 
         // Nothing is contested, so nothing may render hot.
-        for (let id = 0; id < 4; id++) {
-            const { r, b } = await pixelAt(rendered, id);
+        for (let cell = 0; cell < 4; cell++) {
+            const { r, b } = await pixelAt(rendered, cell);
             expect(b).toBeGreaterThan(r);
         }
     });
 
-    test("remaps counts across an expansion instead of losing them", () => {
+    test("carries counts across an expansion instead of losing them", () => {
         const heat = new Heatmap();
         heat.reset(2, 2);
 
-        // Pixel (1,1) on the 2x2 canvas.
-        heat.record(3);
-        heat.record(3);
+        heat.record(1, 1);
+        heat.record(1, 1);
 
-        // Grown to 4x4 with the old art moved one pixel right and down.
-        heat.resize(4, 4, { x: 1, y: 1 });
+        // Grown to 4x4 around the old area, which now sits one in from the
+        // top-left corner rather than on it.
+        heat.resize(4, 4, -1, -1);
 
-        // (1,1) + (1,1) = (2,2) on the new canvas -> id 10.
-        expect(heat.counts[10]).toBe(2);
+        // The pixel did not move; the cell it is drawn in did -> row 2, col 2.
+        expect(heat.counts[2 * 4 + 2]).toBe(2);
         expect(heat.counts.length).toBe(16);
         expect(heat.width).toBe(4);
     });
@@ -173,7 +190,7 @@ describe("Heatmap", () => {
     test("reset clears the counts for a new season", () => {
         const heat = new Heatmap();
         heat.reset(2, 2);
-        heat.record(0);
+        heat.record(0, 0);
 
         heat.reset(2, 2);
 
