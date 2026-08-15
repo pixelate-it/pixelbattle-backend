@@ -125,7 +125,7 @@ describe("RecordingService.roll", () => {
          * differ only in what the numbers in a PixelData mean, so this is the
          * only thing standing between an old reader and a season laid out
          * wrong without a single complaint. */
-        expect(header!.header!.version).toBe(9);
+        expect(header!.header!.version).toBe(10);
         /* The size lives on the keyframe and nowhere else. Header.width and
          * Header.height are reserved field numbers now, so there is not even a
          * property to assert against - which is the point of retiring them. */
@@ -226,10 +226,10 @@ describe("RecordingService.recover", () => {
         const filename = (await only(dir))[0]!;
         const path = join(dir, filename);
         const bytes = await readFile(path);
-        const at = bytes.indexOf(Buffer.from([0x08, 9]));
+        const at = bytes.indexOf(Buffer.from([0x08, 10]));
 
         expect(at).toBeGreaterThan(-1);
-        bytes[at + 1] = 8;
+        bytes[at + 1] = 9;
         await writeFile(path, bytes);
 
         const second = makeCanvas(2, 2);

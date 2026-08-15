@@ -23,7 +23,8 @@ import { unpackX, unpackY } from "./coordinates";
  * of its own, 7 -> 8 when the timestamp moved off each payload and onto the
  * chunk that carries it, 8 -> 9 when Keyframe went and a recording became four
  * kinds of chunk: who this file is, where the canvas is, what changed, and
- * that the season is over.
+ * that the season is over, 9 -> 10 when the chunk timestamp moved to field 10
+ * to leave the payload room to grow into 5-9.
  *
  * That last one is why this is load-bearing now rather than a diagnostic.
  * Every earlier break was refused structurally - a pre-v5 file has no sized
@@ -32,7 +33,7 @@ import { unpackX, unpackY } from "./coordinates";
  * `PixelData` mean. Nothing about the bytes gives that away, so a reader that
  * does not check this lays out a whole season wrong and renders it without
  * complaint. `molten`'s ReadHeader refuses a version it does not know. */
-const FORMAT_VERSION = 9;
+const FORMAT_VERSION = 10;
 
 const EXTENSION = ".mltn";
 
