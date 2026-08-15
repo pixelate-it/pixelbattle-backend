@@ -10,7 +10,7 @@ import {
     CANVAS_ANCHORS,
     MAX_CANVAS_AREA,
     type CanvasAnchor,
-} from "@modules/canvas/types";
+} from "@modules/canvas";
 import { GameStatus } from "../entity";
 import { serializeGame } from "./serialize";
 

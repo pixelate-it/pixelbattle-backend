@@ -1,12 +1,12 @@
 import type { FastifyInstance } from "fastify";
 import { chunk } from "es-toolkit";
-import { unpackX, unpackY } from "@modules/canvas/coordinates";
+import { unpackX, unpackY } from "@modules/canvas";
 import { config } from "@core/config";
 import { Envelope, type ModeState } from "@proto";
 import { LagMonitor } from "@utils";
 import { broadcast } from "@core/websocket";
 import { GameStatus } from "@modules/game/entity";
-import { BROADCAST_CHUNK, type CanvasAnchor } from "@modules/canvas/types";
+import { BROADCAST_CHUNK, type CanvasAnchor } from "@modules/canvas";
 import type { ModeId } from "@shared";
 import { systemAuthorFor } from "./authors";
 import { releasePixels } from "./release";

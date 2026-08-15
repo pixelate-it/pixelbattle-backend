@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { MODE_MANIFESTS } from "@shared";
-import type { PixelMeta } from "@modules/canvas/types";
+import type { PixelMeta } from "@modules/canvas";
 import { SYSTEM_AUTHORS } from "../authors";
 import type { ModeContext } from "../types";
 import { decay, type DecayConfig } from "./decay";

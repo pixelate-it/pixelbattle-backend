@@ -1,8 +1,8 @@
 import { orderBy } from "es-toolkit";
 import type { CanvasService } from "@modules/canvas";
-import { readRecordingEvents, recordingPath } from "@modules/canvas/reader";
+import { readRecordingEvents, recordingPath } from "@modules/canvas";
 import { Heatmap } from "./heatmap";
-import { unpackX, unpackY } from "@modules/canvas/coordinates";
+import { unpackX, unpackY } from "@modules/canvas";
 
 export interface LiveStanding {
     user: bigint;

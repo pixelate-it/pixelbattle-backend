@@ -1,4 +1,4 @@
-import type { MongoUser } from "@modules/users/entity";
+import type { MongoUser } from "@modules/users";
 import { achievements, normalizeAchievements } from "../achievements";
 import type { MongoUserSeasonStats, MongoUserStats } from "../entity";
 

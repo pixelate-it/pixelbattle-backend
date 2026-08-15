@@ -1,8 +1,8 @@
 import type { FastifyInstance, RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
-import { GameStatus, type MongoGame } from "@modules/game/entity";
-import type { MongoUser } from "@modules/users/entity";
+import { GameStatus, type MongoGame } from "@modules/game";
+import type { MongoUser } from "@modules/users";
 import { config } from "@core/config";
 import { serializeStanding, type PlayerRef } from "./serialize";
 

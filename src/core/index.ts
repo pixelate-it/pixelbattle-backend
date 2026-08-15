@@ -6,15 +6,17 @@ import { konsole } from "@utils";
 import { errorHandler, hooks, plugins, repository, routes } from "@core/app";
 import { websocket } from "@core/websocket/plugin";
 
-/* Each domain now registers itself. `modes` is a leaf import rather than a
- * barrel one - see the note in that file. */
-import { avatars } from "@modules/avatars";
-import { bans } from "@modules/bans";
-import { canvas } from "@modules/canvas";
-import { game } from "@modules/game";
+/* Each domain registers itself, and this is the one file allowed to reach for
+ * a plugin: a plugin is wiring, not part of what a module offers other
+ * modules. `modes` was already a leaf import for that reason, back when it was
+ * the exception rather than the rule - see the note in any module's barrel. */
+import { avatars } from "@modules/avatars/plugin";
+import { bans } from "@modules/bans/plugin";
+import { canvas } from "@modules/canvas/plugin";
+import { game } from "@modules/game/plugin";
 import { modes } from "@modules/modes/plugin";
-import { oauth2 } from "@modules/auth";
-import { stats } from "@modules/stats";
+import { oauth2 } from "@modules/auth/plugin";
+import { stats } from "@modules/stats/plugin";
 
 import "./hello";
 

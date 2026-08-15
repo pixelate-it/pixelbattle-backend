@@ -1,5 +1,5 @@
 import type { GameMode, ModeContext } from "../types";
-import { pack, unpackX, unpackY } from "@modules/canvas/coordinates";
+import { pack, unpackX, unpackY } from "@modules/canvas";
 
 export interface InfectionConfig {
     color: number;

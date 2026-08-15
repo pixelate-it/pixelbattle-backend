@@ -3,8 +3,8 @@ import type { ModeState } from "@proto";
 import type { WebSocketError } from "@core/errors";
 import type { MongoUser } from "@modules/users";
 import type { MongoGame } from "@modules/game/entity";
-import type { CanvasService } from "@modules/canvas/service";
-import type { CanvasAnchor, Point } from "@modules/canvas/types";
+import type { CanvasService } from "@modules/canvas";
+import type { CanvasAnchor, Point } from "@modules/canvas";
 import type { FastifyBaseLogger } from "fastify";
 
 /**

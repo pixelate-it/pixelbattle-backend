@@ -6,7 +6,7 @@ import Long from "long";
 import type { FastifyInstance } from "fastify";
 import { RecordingChunk } from "@proto";
 import { config } from "@core/config";
-import { GameStatus, type MongoGame } from "@modules/game/entity";
+import { GameStatus, type MongoGame } from "@modules/game";
 import { achievements } from "./achievements";
 import { StatsService } from "./service";
 import type { MongoUserSeasonStats, MongoUserStats } from "./entity";

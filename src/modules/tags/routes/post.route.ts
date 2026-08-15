@@ -7,7 +7,7 @@ import {
     TagNameTakenError,
 } from "../errors";
 import { config } from "@core/config";
-import { UserRole } from "@modules/users/entity";
+import { UserRole } from "@modules/users";
 import { TagJoinMode } from "../entity";
 import { DUPLICATE_KEY } from "../repository";
 import { COLOR_SCHEMA, JOIN_MODE_SCHEMA, NAME_SCHEMA } from "../types";

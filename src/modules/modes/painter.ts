@@ -1,5 +1,5 @@
-import { pack } from "@modules/canvas/coordinates";
-import type { CanvasService } from "@modules/canvas/service";
+import { pack } from "@modules/canvas";
+import type { CanvasService } from "@modules/canvas";
 import { isSystemAuthor } from "./authors";
 import type { ExtraPixel } from "./types";
 

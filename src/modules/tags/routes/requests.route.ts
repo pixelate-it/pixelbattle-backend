@@ -1,6 +1,6 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import type { MongoUser } from "@modules/users/entity";
+import type { MongoUser } from "@modules/users";
 import {
     LIMIT_SCHEMA,
     requireOwnedTag,

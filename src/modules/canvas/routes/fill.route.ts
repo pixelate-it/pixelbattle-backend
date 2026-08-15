@@ -3,7 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { FillOutOfBoundsError, FillTooLargeError } from "../errors";
 import { EndedError } from "@modules/game/errors";
 // Leaf import - see the note in operations/pixel.op.ts.
-import { GameStatus } from "@modules/game/entity";
+import { GameStatus } from "@modules/game";
 import { Envelope } from "@proto";
 import { getIpAddress, translate, webhook } from "@utils";
 import { broadcast } from "@core/websocket";

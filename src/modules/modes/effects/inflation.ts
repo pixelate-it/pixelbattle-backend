@@ -1,4 +1,4 @@
-import { unpackX, unpackY } from "@modules/canvas/coordinates";
+import { unpackX, unpackY } from "@modules/canvas";
 import { isSystemAuthor } from "../authors";
 import type { GameMode, ModeContext } from "../types";
 

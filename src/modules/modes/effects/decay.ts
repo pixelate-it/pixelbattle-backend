@@ -1,4 +1,4 @@
-import { placementTime } from "@modules/canvas/types";
+import { placementTime } from "@modules/canvas";
 import type { GameMode, ModeContext } from "../types";
 
 export interface DecayConfig {

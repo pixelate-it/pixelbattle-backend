@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { FastifyInstance } from "fastify";
-import { TagJoinMode, type MongoTag } from "@modules/tags/entity";
+import { TagJoinMode, type MongoTag } from "@modules/tags";
 import { UserRole, type MongoUser } from "./entity";
 import { serializeProfile } from "./routes/serialize";
 

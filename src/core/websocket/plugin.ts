@@ -9,8 +9,9 @@ import { config } from "@core/config";
 import type { FastifyInstance } from "fastify";
 import type { ServerWebSocket } from "bun";
 
-import { ping } from "@modules/root";
-import { cooldownUntil, pixel } from "@modules/canvas";
+import { ping } from "@modules/root/operations";
+import { cooldownUntil } from "@modules/canvas";
+import { pixel } from "@modules/canvas/operations";
 
 import { clients, onlineCount } from "./clients";
 import {

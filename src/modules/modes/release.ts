@@ -1,4 +1,4 @@
-import type { CanvasService } from "@modules/canvas/service";
+import type { CanvasService } from "@modules/canvas";
 
 /**
  * Hands a stopped mode's pixels back to nobody.

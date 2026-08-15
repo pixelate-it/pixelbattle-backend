@@ -1,6 +1,6 @@
 import type { PixelData } from "@proto";
-import { pixelPlacedAt, type RecordingEvent } from "@modules/canvas/reader";
-import { isSystemAuthor } from "@modules/modes/authors";
+import { pixelPlacedAt, type RecordingEvent } from "@modules/canvas";
+import { isSystemAuthor } from "@modules/modes";
 import { Heatmap } from "./heatmap";
 
 export interface AuthorTally {

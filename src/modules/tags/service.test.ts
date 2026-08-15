@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { FastifyInstance } from "fastify";
-import { UserRole, type MongoUser } from "@modules/users/entity";
+import { UserRole, type MongoUser } from "@modules/users";
 import {
     TagJoinMode,
     TagRequestStatus,

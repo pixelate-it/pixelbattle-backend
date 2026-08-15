@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { MODE_MANIFESTS } from "@shared";
-import { pack } from "@modules/canvas/coordinates";
-import type { PixelMeta } from "@modules/canvas/types";
+import { pack } from "@modules/canvas";
+import type { PixelMeta } from "@modules/canvas";
 import { SYSTEM_AUTHORS } from "../authors";
 import type { ModeContext } from "../types";
 import { infection, type InfectionConfig } from "./infection";

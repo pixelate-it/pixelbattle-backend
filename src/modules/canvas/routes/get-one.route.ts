@@ -11,7 +11,7 @@ const BLANK = Object.freeze({
     placedAt: null,
 });
 import { MODE_MANIFESTS, type ModeId } from "@shared";
-import { isSystemAuthor, SYSTEM_AUTHORS } from "@modules/modes/authors";
+import { isSystemAuthor, SYSTEM_AUTHORS } from "@modules/modes";
 import { placementTime } from "../types";
 
 /** The manifest behind a reserved author id, if this build still has one. */

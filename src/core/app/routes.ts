@@ -1,15 +1,18 @@
 import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
 
-import { rootRoutes } from "@modules/root";
-import { canvasRoutes } from "@modules/canvas";
-import { gameRoutes } from "@modules/game";
-import { authRoutes } from "@modules/auth";
-import { banRoutes } from "@modules/bans";
-import { moderatorsRoutes } from "@modules/moderators";
-import { tagRoutes } from "@modules/tags";
-import { statsRoutes } from "@modules/stats";
-import { userRoutes } from "@modules/users";
+/* By leaf, and this is the one file allowed to: a module's routes are wiring,
+ * not part of what it offers other modules. Exporting them from the barrels is
+ * what used to pull the entire HTTP layer in behind a type import. */
+import { rootRoutes } from "@modules/root/routes";
+import { canvasRoutes } from "@modules/canvas/routes";
+import { gameRoutes } from "@modules/game/routes";
+import { authRoutes } from "@modules/auth/routes";
+import { banRoutes } from "@modules/bans/routes";
+import { moderatorsRoutes } from "@modules/moderators/routes";
+import { tagRoutes } from "@modules/tags/routes";
+import { statsRoutes } from "@modules/stats/routes";
+import { userRoutes } from "@modules/users/routes";
 
 export const routes = fp(
     async function routes(app: FastifyInstance) {

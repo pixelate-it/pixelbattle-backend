@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { RecordingEvent } from "@modules/canvas/reader";
+import type { RecordingEvent } from "@modules/canvas";
 import { aggregateSeason } from "./aggregate";
 
 const AT = 1_700_000_000_000;

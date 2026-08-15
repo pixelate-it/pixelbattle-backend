@@ -1,9 +1,9 @@
 import { access } from "fs/promises";
 import type { FastifyInstance } from "fastify";
 import { config } from "@core/config";
-import { readRecordingEvents, recordingPath } from "@modules/canvas/reader";
+import { readRecordingEvents, recordingPath } from "@modules/canvas";
 import type { CanvasService } from "@modules/canvas";
-import { GameStatus, type MongoGame } from "@modules/game/entity";
+import { GameStatus, type MongoGame } from "@modules/game";
 import { lifetimeAchievements, seasonAchievements } from "./achievements";
 import { aggregateSeason } from "./aggregate";
 import { LiveStats } from "./live";

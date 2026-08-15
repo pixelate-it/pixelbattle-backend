@@ -7,7 +7,7 @@ import {
 } from "../errors";
 import { config } from "@core/config";
 // Leaf import - see the note in expand.route.ts.
-import { MAX_CANVAS_AREA } from "@modules/canvas/types";
+import { MAX_CANVAS_AREA } from "@modules/canvas";
 import { MAX_TIMESTAMP } from "../entity";
 import { checkSeasonSize, resolveModeConfigs } from "@modules/modes";
 import { serializeGame } from "./serialize";

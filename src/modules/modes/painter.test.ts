@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { CanvasService } from "@modules/canvas/service";
-import type { PixelMeta } from "@modules/canvas/types";
-import { pack } from "@modules/canvas/coordinates";
+import type { CanvasService } from "@modules/canvas";
+import type { PixelMeta } from "@modules/canvas";
+import { pack } from "@modules/canvas";
 import { SYSTEM_AUTHORS } from "./authors";
 import { Painter } from "./painter";
 

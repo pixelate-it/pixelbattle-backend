@@ -1,3 +1,5 @@
+import type { Point } from "./types";
+
 /**
  * The canvas' coordinate primitives.
  *
@@ -36,12 +38,6 @@ const STRIDE = 1 << 16;
  * key that wraps lands on another pixel rather than erroring.
  */
 export const COORDINATE_LIMIT = BIAS;
-
-/** A place on the canvas, in the season's own coordinates. Signed. */
-export interface Point {
-    x: number;
-    y: number;
-}
 
 /**
  * One number naming a coordinate, stable across every resize.

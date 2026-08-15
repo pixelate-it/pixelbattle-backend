@@ -11,7 +11,7 @@ import { PixelOutOfBoundsError } from "../errors.ws";
 import { GameNotRunningError } from "@modules/game/errors.ws";
 // Leaf import, not the barrel: the game module's routes import the canvas
 // module, so going through @modules/game would close an import cycle.
-import { GameStatus } from "@modules/game/entity";
+import { GameStatus } from "@modules/game";
 import { UserRole, type MongoUser } from "@modules/users";
 import { Envelope } from "@proto";
 import { metrics, translate } from "@utils";
