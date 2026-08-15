@@ -121,11 +121,29 @@ const offsetFrom = (
 
     const offset = timestamp - placedAt;
 
-    /* uint32 on the wire. A flush is seconds apart, so anything beyond a few
-     * days is a clock jump rather than a real gap - drop it instead of
-     * encoding a wrapped value. A *negative* offset is the clock having gone
-     * backwards between the placement and the flush, which is equally not a
-     * time this can express. */
+    /**
+     * uint32 on the wire, so ~49.7 days. What that means depends on who is
+     * asking, and the two callers are very different:
+     *
+     * - a **delta** spans one flush window, seconds. An offset past the
+     *   ceiling there is a clock jump, not a real gap, and dropping it is the
+     *   only honest answer.
+     * - a **snapshot** restates the whole canvas, so its offsets span the
+     *   season so far. Past 49.7 days they are ordinary old pixels, and
+     *   dropping the offset costs them their exact time: they come back
+     *   bounded by the moment the snapshot was written.
+     *
+     * That second case is the only thing still producing a bound - a keyframe
+     * hands down an exact time for every pixel it *can* offset, which is every
+     * pixel the writer knows one for. It is left as it is because the
+     * degradation is honest and the seasons that reach it are hypothetical;
+     * the fix, if one is ever wanted, is for the snapshot to carry absolute
+     * times rather than borrowing the delta's relative encoding. It is our own
+     * cache, so it can afford the bytes.
+     *
+     * A *negative* offset is the clock having gone backwards between the
+     * placement and the flush, which is equally not a time this can express.
+     */
     if (offset < 0 || offset > 0xffffffff) return undefined;
 
     return offset;
@@ -506,12 +524,12 @@ export class RecordingService {
             if (chunk.keyframe) {
                 const { pixels } = chunk.keyframe;
 
-                /* A keyframe cannot say when a pixel with no offset of its own
-                 * was painted, but it does prove it existed by the time the
-                 * keyframe was written - so hand down its own timestamp as an
-                 * upper bound (negative, see PixelMeta.placedAt) rather than
-                 * nothing. Pixels that do carry an offset get an exact time
-                 * back out of it; see placedAtFrom. */
+                /* Handed down as a *bound* (negative, see PixelMeta.placedAt),
+                 * which is what a pixel gets only if the keyframe could not
+                 * offset it - and it can offset every pixel the writer knew an
+                 * exact time for. So this is the fallback, not the rule: the
+                 * rule is that `placedAtFrom` turns base + offset back into
+                 * the exact instant the pixel was really painted. */
                 const bound = fromLong(chunk.timestamp);
 
                 this.applyPixels(pixels, bound ? -Number(bound) : null);
