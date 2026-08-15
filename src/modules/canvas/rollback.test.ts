@@ -85,12 +85,7 @@ function liveFrom(events: RecordingEvent[]): LiveCanvas {
             }
         }
 
-        const pixels =
-            event.type === "delta"
-                ? event.changes
-                : event.type === "keyframe"
-                  ? event.pixels
-                  : [];
+        const pixels = event.type === "delta" ? event.changes : [];
 
         for (const pixel of pixels) {
             if (pixel.x == null || pixel.y == null) continue;

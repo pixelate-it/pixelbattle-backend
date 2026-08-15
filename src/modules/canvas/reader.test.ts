@@ -54,12 +54,6 @@ const header = (over: object = {}) =>
  * molten/ore/record.proto. */
 const AT = 1_700_000_000_000;
 
-const keyframe = (over: object = {}) =>
-    RecordingChunk.create({
-        timestamp: Long.fromNumber(AT),
-        keyframe: { pixels: [], ...over },
-    });
-
 const resize = (over: object = {}) =>
     RecordingChunk.create({
         timestamp: Long.fromNumber(AT),
@@ -76,8 +70,8 @@ describe("readRecording", () => {
     test("yields chunks in order with their byte positions", async () => {
         const buffer = frame([
             header(),
-            keyframe({ width: 4, height: 3 }),
-            delta(1_700_000_001_000, [{ id: 5, color: 0x0000ff }]),
+            resize(),
+            delta(1_700_000_001_000, [{ x: 1, y: 1, color: 0x0000ff }]),
         ]);
 
         const path = await write("a.mltn", buffer);
@@ -85,7 +79,7 @@ describe("readRecording", () => {
 
         expect(entries).toHaveLength(3);
         expect(entries[0]!.chunk.header).toBeTruthy();
-        expect(entries[1]!.chunk.keyframe).toBeTruthy();
+        expect(entries[1]!.chunk.resize).toBeTruthy();
         expect(entries[2]!.chunk.delta).toBeTruthy();
 
         // Offsets are absolute and contiguous, and cover the whole file.
@@ -104,11 +98,7 @@ describe("readRecording", () => {
     test("resumes from a chunk boundary learned on an earlier pass", async () => {
         const path = await write(
             "b.mltn",
-            frame([
-                header(),
-                keyframe({ width: 4, height: 3 }),
-                delta(1_700_000_002_000),
-            ]),
+            frame([header(), resize(), delta(1_700_000_002_000)]),
         );
 
         const all = await Array.fromAsync(readRecording(path));
@@ -120,11 +110,11 @@ describe("readRecording", () => {
 
         expect(resumed).toHaveLength(2);
         expect(resumed[0]!.offset).toBe(second.offset);
-        expect(resumed[0]!.chunk.keyframe).toBeTruthy();
+        expect(resumed[0]!.chunk.resize).toBeTruthy();
     });
 
     test("stops at a corrupt length without throwing", async () => {
-        const good = frame([header(), keyframe({ width: 2, height: 2 })]);
+        const good = frame([header(), resize()]);
         // A length prefix far beyond the 64 MiB ceiling.
         const bad = Buffer.from([0xff, 0xff, 0xff, 0xff, 0x00]);
 
@@ -142,7 +132,7 @@ describe("readRecording", () => {
     });
 
     test("reports a truncated tail and keeps everything before it", async () => {
-        const good = frame([header(), keyframe({ width: 2, height: 2 })]);
+        const good = frame([header(), resize()]);
         // A prefix promising more body than the file actually holds.
         const partial = Buffer.from([0x00, 0x00, 0x00, 0x40, 0x01, 0x02]);
 
@@ -161,16 +151,16 @@ describe("readRecording", () => {
 });
 
 describe("readRecordingEvents", () => {
-    /* Geometry and contents are different chunks, so classifying them is no
-     * longer a judgement about which fields are present - which is most of
-     * why the split was worth making. */
-    test("tells a window change from a restatement of contents", async () => {
+    /* A recording is four kinds of chunk and only four: who this file is,
+     * where the canvas is, what changed, and that the season is over. The
+     * keyframe that used to restate contents is gone - see RecordingChunk. */
+    test("normalises the chunks a recording can actually contain", async () => {
         const path = await write(
             "e.mltn",
             frame([
                 header(),
                 resize(),
-                keyframe(),
+                delta(1_700_000_000_000, []),
                 resize({ width: 8, height: 6, minX: -4, minY: -3 }),
             ]),
         );
@@ -180,7 +170,7 @@ describe("readRecordingEvents", () => {
         expect(events.map((event) => event.type)).toEqual([
             "header",
             "resize",
-            "keyframe",
+            "delta",
             "resize",
         ]);
         expect(events[3]).toMatchObject({
@@ -208,12 +198,7 @@ describe("readRecordingEvents", () => {
     test("normalises delta timestamps, treating an unstamped 0 as unknown", async () => {
         const path = await write(
             "g.mltn",
-            frame([
-                header(),
-                keyframe({ width: 2, height: 2 }),
-                delta(1_700_000_003_000),
-                delta(0),
-            ]),
+            frame([header(), resize(), delta(1_700_000_003_000), delta(0)]),
         );
 
         const events = await Array.fromAsync(readRecordingEvents(path));

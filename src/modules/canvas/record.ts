@@ -21,7 +21,9 @@ import { unpackX, unpackY } from "./coordinates";
  * when a pixel started naming a coordinate instead of an offset into the
  * canvas, 6 -> 7 when a resize stopped restating the canvas and became a chunk
  * of its own, 7 -> 8 when the timestamp moved off each payload and onto the
- * chunk that carries it.
+ * chunk that carries it, 8 -> 9 when Keyframe went and a recording became four
+ * kinds of chunk: who this file is, where the canvas is, what changed, and
+ * that the season is over.
  *
  * That last one is why this is load-bearing now rather than a diagnostic.
  * Every earlier break was refused structurally - a pre-v5 file has no sized
@@ -30,7 +32,7 @@ import { unpackX, unpackY } from "./coordinates";
  * `PixelData` mean. Nothing about the bytes gives that away, so a reader that
  * does not check this lays out a whole season wrong and renders it without
  * complaint. `molten`'s ReadHeader refuses a version it does not know. */
-const FORMAT_VERSION = 8;
+const FORMAT_VERSION = 9;
 
 const EXTENSION = ".mltn";
 
@@ -512,21 +514,6 @@ export class RecordingService {
                 if (sized) resizes++;
                 sized = true;
 
-                continue;
-            }
-
-            if (chunk.keyframe) {
-                const { pixels } = chunk.keyframe;
-
-                /* Handed down as a *bound* (negative, see PixelMeta.placedAt),
-                 * which is what a pixel gets only if the keyframe could not
-                 * offset it - and it can offset every pixel the writer knew an
-                 * exact time for. So this is the fallback, not the rule: the
-                 * rule is that `placedAtFrom` turns base + offset back into
-                 * the exact instant the pixel was really painted. */
-                const bound = fromLong(chunk.timestamp);
-
-                this.applyPixels(pixels, bound ? -Number(bound) : null);
                 continue;
             }
 

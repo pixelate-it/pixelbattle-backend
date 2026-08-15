@@ -153,8 +153,6 @@ export type RecordingEvent =
           minY: number;
           at: number | null;
       }
-    /** A restatement of contents at the current window. Nothing writes one. */
-    | { type: "keyframe"; pixels: PixelData[]; at: number | null }
     | {
           type: "delta";
           changes: PixelData[];
@@ -224,10 +222,6 @@ export function toRecordingEvents(chunk: RecordingChunk): RecordingEvent[] {
                 at,
             },
         ];
-    }
-
-    if (chunk.keyframe) {
-        return [{ type: "keyframe", pixels: chunk.keyframe.pixels ?? [], at }];
     }
 
     if (chunk.delta) {

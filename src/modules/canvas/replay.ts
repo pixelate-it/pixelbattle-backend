@@ -155,22 +155,21 @@ export class ReplaySession {
         let sinceCheckpoint = this.checkpoints.at(-1)?.at ?? -Infinity;
 
         for await (const { event, offset, size } of this.events(start)) {
-            /* A keyframe stamped after the target belongs to the future of the
-             * moment being rendered - applying it would resize the canvas (or
-             * repaint it) to a state that did not exist yet. Stop, exactly as
-             * for a late delta.
+            /* A resize stamped after the target belongs to the future of the
+             * moment being rendered - applying it would move the canvas to a
+             * state that did not exist yet. Stop, exactly as for a late delta.
              *
              * Unless nothing has established a size yet, in which case this is
-             * the recording's opening keyframe: the one chunk that says how big
+             * the recording's opening resize: the one chunk that says how big
              * the canvas is, and the only thing standing between a target and a
              * canvas of no area at all. The scrubber dragged to the very start
              * of the season lands exactly there - a game's startedAt is a
              * moment or two earlier than the first thing written for it - and
              * what came back was not an empty frame but a 500, because sharp
              * cannot encode a 0x0 image. That season opens blank anyway, so
-             * honouring a keyframe a few milliseconds early costs nothing. */
+             * honouring a resize a few milliseconds early costs nothing. */
             if (
-                (event.type === "resize" || event.type === "keyframe") &&
+                event.type === "resize" &&
                 event.at !== null &&
                 event.at > target &&
                 this.width !== 0
@@ -180,12 +179,6 @@ export class ReplaySession {
 
             if (event.type === "resize") {
                 this.reframe(event);
-                this.offset = offset + size;
-                continue;
-            }
-
-            if (event.type === "keyframe") {
-                this.apply(event.pixels);
                 this.offset = offset + size;
                 continue;
             }

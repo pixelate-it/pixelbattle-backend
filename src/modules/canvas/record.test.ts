@@ -125,7 +125,7 @@ describe("RecordingService.roll", () => {
          * differ only in what the numbers in a PixelData mean, so this is the
          * only thing standing between an old reader and a season laid out
          * wrong without a single complaint. */
-        expect(header!.header!.version).toBe(8);
+        expect(header!.header!.version).toBe(9);
         /* The size lives on the keyframe and nowhere else. Header.width and
          * Header.height are reserved field numbers now, so there is not even a
          * property to assert against - which is the point of retiring them. */
@@ -176,8 +176,11 @@ describe("RecordingService.roll", () => {
         expect(resizes[1]!.resize!.minX).toBe(-2);
         expect(resizes[1]!.resize!.minY).toBe(-2);
 
-        // Nothing restates the canvas, so no chunk here holds a pixel of it.
-        expect(decoded.some((chunk) => chunk.keyframe)).toBe(false);
+        /* Nothing restates the canvas - a recording is four kinds of chunk and
+         * a resize is not one that carries pixels. */
+        expect(resizes.every((chunk) => !("pixels" in chunk.resize!))).toBe(
+            true,
+        );
     });
 });
 
@@ -223,10 +226,10 @@ describe("RecordingService.recover", () => {
         const filename = (await only(dir))[0]!;
         const path = join(dir, filename);
         const bytes = await readFile(path);
-        const at = bytes.indexOf(Buffer.from([0x08, 8]));
+        const at = bytes.indexOf(Buffer.from([0x08, 9]));
 
         expect(at).toBeGreaterThan(-1);
-        bytes[at + 1] = 7;
+        bytes[at + 1] = 8;
         await writeFile(path, bytes);
 
         const second = makeCanvas(2, 2);

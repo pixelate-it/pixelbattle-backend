@@ -44,13 +44,6 @@ const sized = (
     at: AT,
 });
 
-/** A restatement of contents. Nothing writes one, but the format allows it. */
-const snapshot = (pixels: object[]): RecordingEvent => ({
-    type: "keyframe",
-    pixels: pixels as never,
-    at: AT,
-});
-
 const delta = (at: number | null, changes: object[]): RecordingEvent => ({
     type: "delta",
     at,
@@ -138,26 +131,6 @@ describe("aggregateSeason", () => {
 
         // lastTag reflects where they ended up, not where they started.
         expect(result.authors.get(ALICE)!.lastTag).toBe(20n);
-    });
-
-    test("gives a row to someone whose art predates every delta", async () => {
-        /* Their pixels arrive in a Keyframe with no delta of their own -
-         * without a row, surviving art would belong to nobody. This is the one
-         * thing Keyframe is still *for* now that a resize carries no pixels,
-         * and the reason it survived as a chunk type. */
-        const result = await aggregateSeason(
-            stream([
-                sized(2, 2),
-                snapshot([px(0, 0, ALICE)]),
-                delta(AT, [px(1, 0, BOB)]),
-            ]),
-        );
-
-        expect(result.authors.get(ALICE)).toMatchObject({
-            placed: 0,
-            survived: 1,
-        });
-        expect(result.totalPlaced).toBe(1);
     });
 
     test("ignores unauthored changes, which are moderator fills", async () => {

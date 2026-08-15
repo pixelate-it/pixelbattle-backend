@@ -176,13 +176,6 @@ export async function planRollback(
             continue;
         }
 
-        if (event.type === "keyframe") {
-            for (const pixel of event.pixels)
-                apply(pixel, pixelPlacedAt(event.at, pixel));
-
-            continue;
-        }
-
         if (event.type !== "delta") continue;
 
         for (const pixel of event.changes)

@@ -136,11 +136,6 @@ export async function aggregateSeason(
             continue;
         }
 
-        if (event.type === "keyframe") {
-            for (const pixel of event.pixels) own(pixel);
-            continue;
-        }
-
         if (event.type !== "delta") continue;
 
         for (const pixel of event.changes) {
