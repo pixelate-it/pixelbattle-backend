@@ -1,13 +1,43 @@
 import type { Algorithm } from "fast-jwt";
 
+/**
+ * Whether this process is `bun test`.
+ *
+ * `bun test` sets `NODE_ENV=test` and its value wins over the `.env` the
+ * project ships - which matters, because **Bun loads that `.env` into every
+ * script in the project, the test runner included**. So a unit test does not
+ * get a blank environment: it gets the developer's real credentials, real
+ * database string and real webhook URLs unless something says otherwise.
+ *
+ * This is what says otherwise, for the one class of them that reaches the
+ * outside world on its own.
+ */
+const TESTING = import.meta.env.NODE_ENV === "test";
+
+/**
+ * Silences a webhook under the test runner.
+ *
+ * `lifecycle.test.ts` drives real `violation()` calls to prove the lockout
+ * escalates, and every run of the suite posted "IP заблокирован — 203.0.113.1"
+ * to the real Discord channel. That address is RFC 5737 documentation space,
+ * so the alerts were self-evidently fictional to anyone reading closely - and
+ * self-evidently noise to everyone else, which is worse: an alert channel that
+ * cries wolf is an alert channel nobody reads.
+ *
+ * Blanked here rather than stubbed per test, because the next test to trip a
+ * webhook should not have to remember. `DiscordWebhook.send` already treats an
+ * empty URL as a no-op.
+ */
+const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
+
 export const config = {
     database: import.meta.env.DATABASE!,
     webhook: {
-        moderation: import.meta.env.DISCORD_MODERATION_WEBHOOK_URL!,
+        moderation: webhookUrl(import.meta.env.DISCORD_MODERATION_WEBHOOK_URL),
         // Optional - anti-bot telemetry (lockouts, suspicious timing) posts
         // here, separate from the human-actioned moderation channel. Unset =
         // the security webhook silently no-ops (see DiscordWebhook.send).
-        security: import.meta.env.DISCORD_SECURITY_WEBHOOK_URL ?? "",
+        security: webhookUrl(import.meta.env.DISCORD_SECURITY_WEBHOOK_URL),
     },
     oauth2: {
         discord: {
