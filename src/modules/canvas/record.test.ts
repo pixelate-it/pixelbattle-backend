@@ -6,7 +6,14 @@ import {
     setSystemTime,
     test,
 } from "bun:test";
-import { appendFile, mkdtemp, readFile, rm, stat } from "fs/promises";
+import {
+    appendFile,
+    mkdtemp,
+    readFile,
+    rm,
+    stat,
+    writeFile,
+} from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import type { FastifyBaseLogger } from "fastify";
@@ -175,6 +182,43 @@ describe("RecordingService.recover", () => {
         expect(second.height).toBe(3);
         expect(second.getColor(1, 1)).toBe(0x0000ff);
         expect(second.getPixel(1, 1)!.author).toBe(9n);
+    });
+
+    /**
+     * The gate that makes every other break on this format safe, and the one
+     * case where reading is worse than refusing.
+     *
+     * A v5 file is structurally a v6 file: same chunks, same field numbers,
+     * a sized opening keyframe and all. Only the meaning of the two numbers
+     * inside a PixelData changed. So it replays without erroring, into a
+     * canvas laid out wrong - and `attach()` writes that canvas' size and
+     * corner into the game document afterwards.
+     */
+    test("refuses a recording written by a version it does not read", async () => {
+        const first = makeCanvas(4, 3);
+        const one = await attach(first);
+
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
+        await first.flush();
+        await one.close();
+
+        // Bend the header's version by one, leaving every other byte alone.
+        const filename = (await only(dir))[0]!;
+        const path = join(dir, filename);
+        const bytes = await readFile(path);
+        const at = bytes.indexOf(Buffer.from([0x08, 6]));
+
+        expect(at).toBeGreaterThan(-1);
+        bytes[at + 1] = 5;
+        await writeFile(path, bytes);
+
+        const second = makeCanvas(2, 2);
+        await attach(second);
+
+        // Rolled a fresh recording instead of replaying the old one.
+        expect(await only(dir)).toHaveLength(2);
+        expect(second.width).toBe(2);
+        expect(second.getColor(1, 1)).toBe(0xffffff);
     });
 
     test("starts a new file rather than adopting another game's recording", async () => {

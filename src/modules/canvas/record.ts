@@ -314,6 +314,36 @@ export class RecordingService {
                 version = chunk.header.version ?? undefined;
                 name = chunk.header.name ?? undefined;
 
+                /* Written by a build whose bytes mean something else. Refused
+                 * here rather than read, for exactly the reason FORMAT_VERSION
+                 * stopped being a diagnostic: v5 and v6 are structurally
+                 * identical - same chunks, same field numbers, a sized opening
+                 * keyframe and all - and differ only in what the two numbers
+                 * inside a PixelData mean. Nothing about the framing catches
+                 * it, so without this a v5 file replays cleanly into a canvas
+                 * that is quietly wrong, and `attach()` then writes that
+                 * wrongness into the game document.
+                 *
+                 * Not a range: a *newer* file is refused too. This build has
+                 * no way to know what a later version added, and rolling back
+                 * to it after a redeploy is exactly when that matters.
+                 *
+                 * A pre-v2 file has no version field at all and reads as 0,
+                 * which is refused - correctly, since those predate everything
+                 * this reader knows how to do. */
+                if (version !== FORMAT_VERSION) {
+                    this.logger.warn(
+                        {
+                            file: basename(filepath),
+                            recorded: version ?? null,
+                            reads: FORMAT_VERSION,
+                        },
+                        "recording.recover_unknown_version",
+                    );
+
+                    return "rejected";
+                }
+
                 /* Belongs to a different game. That happens when the database
                  * was reset or restored out from under the recordings
                  * directory - replaying it would resurrect a dead season's art
