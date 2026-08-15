@@ -12,11 +12,16 @@ import "record.proto";
  * A canvas snapshot, written beside a recording so a restart does not have to
  * replay it from byte 0.
  *
- * **Deliberately not part of the recording format.** molten never reads this
- * and no second implementation ever will - it is a cache belonging to one
- * writer's restart path, not a record of what a season was. Putting it in
- * `molten/ore` would have meant every future reader carrying a message it must
- * never produce, and a coordinated three-repo release to change a cache.
+ * **Deliberately not part of the recording format**, and deliberately living
+ * here rather than anywhere that sounds shared. molten never reads this and no
+ * second implementation ever will - it is a cache belonging to one module's
+ * restart path, not a record of what a season was. In `molten/ore` it would
+ * have meant every future reader carrying a message it must never produce, and
+ * a coordinated three-repo release to change a cache.
+ *
+ * So it sits next to `record.ts`, which is the only thing that writes or reads
+ * it. A file format private to one module is that module's business, the same
+ * way its entity or its errors are.
  *
  * The file is `<recording>.recover`, so which recording it belongs to is a fact
  * about its name rather than a field anyone can get wrong.

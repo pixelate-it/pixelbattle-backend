@@ -162,6 +162,18 @@ Recordings are not only replayed on boot — they are the source for everything 
     - Writes happen inside one `canvas.exclusive()` so a `sync()` cannot split the revert across two deltas, and are broadcast as `Batch` envelopes (`BROADCAST_CHUNK` pixels each) rather than one envelope per pixel. `common.v1.Batch` exists for exactly this: scattered pixels that `Fill` cannot express.
     - Bounded by `config.moderation.rollback.maxHours` / `maxPixels`.
 
+### Snapshots beside a recording
+
+Boot replays the delta log, at about a second per 620,000 placements (`BENCHMARKS.md` §1) — the recording is a pure log and has nothing to seek to, by design. `RecordingService` writes a **snapshot** beside it every `config.recording.snapshotMs` (`RECORDING_SNAPSHOT_MS`, 5 min, 0 disables): the window, the contents, and the byte offset it corresponds to, as `<recording>.mltn.recover`. A boot loads it and replays only what came after.
+
+**It is a cache, and that word carries the whole design.** Missing, stale, from another build, naming an offset that is not a chunk boundary — every doubt costs a full replay and nothing else. A snapshot can make a boot faster; it has no way to make one wrong. Three things that took work to make true:
+
+- The offset is **probed against the file** before it is trusted (`isChunkBoundary`): a chunk must start exactly there and decode. The framing is self-delimiting forwards only, so an offset landing inside a chunk reads a body as a length prefix — and since `init()` truncates the recording to wherever the replay stopped, a bad offset does not cost a slow boot, it costs the end of the season.
+- It is applied against **its own timestamp**, not `Date.now()`: a pixel's `offset` counts back from the chunk that carried it, so any other base moves every placement time in the season by the age of the cache.
+- Its **version is its own number**, not `FORMAT_VERSION`. A recording this build cannot read is an error that stops the boot; a snapshot it cannot read is a cache miss. One number for both would make a format bump silently discard every cache, and a cache bump inexpressible.
+
+The schema is `src/modules/canvas/recover.proto` — **not** in `molten/ore`, and that is the point. molten never reads a snapshot and no second implementation will; putting it in the shared format would mean every future reader carrying a message it must never produce, and a coordinated three-repo release to change a cache. It imports the recording's own `Resize`/`Keyframe`/`PixelData` rather than restating them, so a snapshot's keyframe _is_ a recording's keyframe.
+
 ### Errors
 
 Two parallel error hierarchies, both extending abstract base classes with `statusCode`/`message`/`data`:

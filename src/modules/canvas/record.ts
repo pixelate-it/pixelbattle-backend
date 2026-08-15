@@ -33,7 +33,7 @@ const FORMAT_VERSION = 7;
 const EXTENSION = ".mltn";
 
 /**
- * Schema version of the snapshot beside a recording - see schema/recover.proto.
+ * Schema version of the snapshot beside a recording - see ./recover.proto.
  *
  * Deliberately its own number, not FORMAT_VERSION. They mean different things:
  * a recording this build cannot read is an error and stops the boot, a
