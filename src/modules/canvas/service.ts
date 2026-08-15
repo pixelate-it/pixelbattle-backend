@@ -291,18 +291,6 @@ export class CanvasService {
         const oldChanges = this.changes;
 
         const colors = new Uint8ClampedArray(width * height * bitPP).fill(255);
-        /* Only what was painted is carried over - the loop below skipped blank
-         * metas even when they were all pre-created, so seeding the new map
-         * was building 1.5M objects to overwrite a few thousand of them and
-         * throw the rest away. */
-        const pixels = new Map<number, PixelMeta>();
-
-        const remap = (id: number) => {
-            const x = id % oldWidth;
-            const y = Math.floor(id / oldWidth);
-
-            return (y + offset.y) * width + (x + offset.x);
-        };
 
         for (let y = 0; y < oldHeight; y++) {
             const srcRow = y * oldWidth;
@@ -313,38 +301,15 @@ export class CanvasService {
                 oldColors.subarray(srcRow * bitPP, (srcRow + oldWidth) * bitPP),
                 dstRow * bitPP,
             );
-
-            for (let x = 0; x < oldWidth; x++) {
-                const meta = oldPixels.get(srcRow + x);
-                if (
-                    !meta ||
-                    (meta.author === null &&
-                        meta.tag === null &&
-                        meta.placedAt === null)
-                )
-                    continue;
-
-                const id = dstRow + x;
-
-                /* The old map is dropped whole at the end of this method, so
-                 * its entries are ours to re-address rather than copy: on a
-                 * fully painted canvas at the cap that is a million objects
-                 * not allocated, which is most of what a resize still costs.
-                 *
-                 * Carrying placedAt across is what makes an in-process
-                 * expansion lossless - the resize keyframe it writes cannot
-                 * express these times, so only a later replay of that file
-                 * loses them. */
-                meta.id = id;
-                pixels.set(id, meta);
-            }
         }
 
-        /* Pending ids were addressed against the old width. Callers flush
-         * before resizing, so this is normally empty - remap it anyway rather
-         * than silently recording pixels at the wrong coordinates. */
-        const changes = new Set<number>();
-        for (const id of oldChanges) changes.add(remap(id));
+        /* `pixels` and `changes` are **not** rebuilt, and that is the point of
+         * keying them by coordinate: a resize moves every buffer offset and no
+         * coordinate at all, so the maps that used to be re-addressed pixel by
+         * pixel here simply stay as they are. What is left is the row memcpy
+         * above, which is the only part that was ever cheap. */
+        const pixels = oldPixels;
+        const changes = oldChanges;
 
         this.width = width;
         this.height = height;

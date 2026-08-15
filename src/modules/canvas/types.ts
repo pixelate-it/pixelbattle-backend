@@ -68,7 +68,12 @@ export function anchorOffset(
 }
 
 export interface Pixel {
-    id: number;
+    /* Where the pixel is, in the season's own coordinates - signed, fixed to
+     * the canvas as the season started, and moved by no resize. How that
+     * becomes a place in memory is the canvas' private business; see
+     * `coordinates.ts`. */
+    x: number;
+    y: number;
     author: bigint | null;
     tag: bigint | null;
     color: number;
