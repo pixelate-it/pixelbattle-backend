@@ -50,30 +50,26 @@ const header = (over: object = {}) =>
         },
     });
 
+/* The timestamp is on the chunk, not the payload - see RecordingChunk in
+ * molten/ore/record.proto. */
+const AT = 1_700_000_000_000;
+
 const keyframe = (over: object = {}) =>
     RecordingChunk.create({
-        keyframe: {
-            timestamp: Long.fromNumber(1_700_000_000_000),
-            pixels: [],
-            ...over,
-        },
+        timestamp: Long.fromNumber(AT),
+        keyframe: { pixels: [], ...over },
     });
 
 const resize = (over: object = {}) =>
     RecordingChunk.create({
-        resize: {
-            timestamp: Long.fromNumber(1_700_000_000_000),
-            width: 4,
-            height: 3,
-            minX: 0,
-            minY: 0,
-            ...over,
-        },
+        timestamp: Long.fromNumber(AT),
+        resize: { width: 4, height: 3, minX: 0, minY: 0, ...over },
     });
 
 const delta = (at: number, changes: object[] = []) =>
     RecordingChunk.create({
-        delta: { timestamp: Long.fromNumber(at), changes },
+        timestamp: Long.fromNumber(at),
+        delta: { changes },
     });
 
 describe("readRecording", () => {

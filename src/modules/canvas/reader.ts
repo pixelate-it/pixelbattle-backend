@@ -186,6 +186,12 @@ export function pixelPlacedAt(
 /**
  * Normalises one decoded chunk into the events it represents.
  *
+ * The timestamp is read once, off the chunk, because that is where it lives -
+ * it used to be repeated on each payload and read in each branch. `timestamp`
+ * has implicit presence, so 0 and "absent" are the same bytes: read as 0 it
+ * would claim the epoch, read as null it says the time is unknown, which is
+ * the only honest reading of a chunk that never carried one.
+ *
  * One event per chunk. Deliberately still a list: a chunk that ever expands to
  * several events costs nothing to add here and everything to add at each call
  * site.
@@ -204,9 +210,10 @@ export function toRecordingEvents(chunk: RecordingChunk): RecordingEvent[] {
         ];
     }
 
-    if (chunk.resize) {
-        const stamp = fromLong(chunk.resize.timestamp);
+    const stamp = fromLong(chunk.timestamp);
+    const at = stamp ? Number(stamp) : null;
 
+    if (chunk.resize) {
         return [
             {
                 type: "resize",
@@ -214,37 +221,17 @@ export function toRecordingEvents(chunk: RecordingChunk): RecordingEvent[] {
                 height: chunk.resize.height ?? 0,
                 minX: chunk.resize.minX ?? 0,
                 minY: chunk.resize.minY ?? 0,
-                at: stamp ? Number(stamp) : null,
+                at,
             },
         ];
     }
 
     if (chunk.keyframe) {
-        const stamp = fromLong(chunk.keyframe.timestamp);
-
-        return [
-            {
-                type: "keyframe",
-                pixels: chunk.keyframe.pixels ?? [],
-                at: stamp ? Number(stamp) : null,
-            },
-        ];
+        return [{ type: "keyframe", pixels: chunk.keyframe.pixels ?? [], at }];
     }
 
     if (chunk.delta) {
-        const at = fromLong(chunk.delta.timestamp);
-
-        return [
-            {
-                type: "delta",
-                changes: chunk.delta.changes ?? [],
-                /* `timestamp` has implicit presence, so 0 and "absent" are
-                 * the same bytes. Read as 0 it would claim the epoch; read as
-                 * null it says the time is unknown, which is the only honest
-                 * reading of a chunk that never carried one. */
-                at: at ? Number(at) : null,
-            },
-        ];
+        return [{ type: "delta", changes: chunk.delta.changes ?? [], at }];
     }
 
     return [];

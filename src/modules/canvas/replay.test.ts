@@ -44,11 +44,8 @@ async function write(name: string, chunks: RecordingChunk[]): Promise<string> {
 
 const header = () =>
     RecordingChunk.create({
-        header: {
-            version: 3,
-            name: "Season",
-            startedAt: Long.fromNumber(NOW),
-        },
+        timestamp: Long.fromNumber(NOW),
+        header: { version: 3, name: "Season", startedAt: Long.fromNumber(NOW) },
     });
 
 /* `at` defaults to the season start, which is right for the opening one. A
@@ -65,13 +62,8 @@ const sized = (
     minY = 0,
 ) =>
     RecordingChunk.create({
-        resize: {
-            timestamp: Long.fromNumber(at),
-            width,
-            height,
-            minX,
-            minY,
-        },
+        timestamp: Long.fromNumber(at),
+        resize: { width, height, minX, minY },
     });
 
 /* Pixels carrying an offset back from the delta's own timestamp - what
@@ -85,10 +77,8 @@ const timed = (x: number, y: number, color: number, offset: number) => ({
 
 const delta = (at: number, changes: object[]) =>
     RecordingChunk.create({
-        delta: {
-            timestamp: Long.fromNumber(at),
-            changes: changes as never,
-        },
+        timestamp: Long.fromNumber(at),
+        delta: { changes: changes as never },
     });
 
 /** Reads one pixel's RGB back out of a rendered PNG. */

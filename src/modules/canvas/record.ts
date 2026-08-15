@@ -19,7 +19,8 @@ import { unpackX, unpackY } from "./coordinates";
  * when record.v1's size-on-header was retired and the spec was frozen, 5 -> 6
  * when a pixel started naming a coordinate instead of an offset into the
  * canvas, 6 -> 7 when a resize stopped restating the canvas and became a chunk
- * of its own.
+ * of its own, 7 -> 8 when the timestamp moved off each payload and onto the
+ * chunk that carries it.
  *
  * That last one is why this is load-bearing now rather than a diagnostic.
  * Every earlier break was refused structurally - a pre-v5 file has no sized
@@ -28,7 +29,7 @@ import { unpackX, unpackY } from "./coordinates";
  * `PixelData` mean. Nothing about the bytes gives that away, so a reader that
  * does not check this lays out a whole season wrong and renders it without
  * complaint. `molten`'s ReadHeader refuses a version it does not know. */
-const FORMAT_VERSION = 7;
+const FORMAT_VERSION = 8;
 
 const EXTENSION = ".mltn";
 
@@ -285,6 +286,12 @@ export class RecordingService {
 
         await this.writeChunk(
             RecordingChunk.encode({
+                /* The header's own chunk timestamp: when this recording was
+                 * opened, which `started_at` below is not - that is when the
+                 * *season* started, and a recording rolled mid-season has the
+                 * two days apart. Until the timestamp moved onto the chunk
+                 * there was nowhere to say so. */
+                timestamp: Long.fromNumber(Date.now()),
                 header: {
                     version: FORMAT_VERSION,
                     name: meta.name,
@@ -505,7 +512,7 @@ export class RecordingService {
                  * upper bound (negative, see PixelMeta.placedAt) rather than
                  * nothing. Pixels that do carry an offset get an exact time
                  * back out of it; see placedAtFrom. */
-                const bound = fromLong(chunk.keyframe.timestamp);
+                const bound = fromLong(chunk.timestamp);
 
                 this.applyPixels(pixels, bound ? -Number(bound) : null);
                 continue;
@@ -524,7 +531,7 @@ export class RecordingService {
                  * counts back from it to when it was really painted. Deltas
                  * replayed after a keyframe are what put exact times back onto
                  * the pixels it could only bound. */
-                const at = fromLong(chunk.delta.timestamp);
+                const at = fromLong(chunk.timestamp);
 
                 /* `timestamp` has implicit presence, so 0 and "absent" are
                  * the same bytes and nothing can tell them apart. Read as 0 it
@@ -744,10 +751,8 @@ export class RecordingService {
 
         await this.writeChunk(
             RecordingChunk.encode({
-                delta: {
-                    timestamp: Long.fromNumber(timestamp),
-                    changes,
-                },
+                timestamp: Long.fromNumber(timestamp),
+                delta: { changes },
             }).finish(),
         );
 
@@ -878,12 +883,7 @@ export class RecordingService {
                         totalPixelsPlaced: Long.fromNumber(placed),
                     },
                 }).finish(),
-                RecoverChunk.encode({
-                    resize: {
-                        timestamp: Long.fromNumber(timestamp),
-                        ...window,
-                    },
-                }).finish(),
+                RecoverChunk.encode({ resize: window }).finish(),
             ];
 
             /* Split rather than refused: one chunk is capped at 64 MiB by
@@ -893,7 +893,6 @@ export class RecordingService {
                 chunks.push(
                     RecoverChunk.encode({
                         keyframe: {
-                            timestamp: Long.fromNumber(timestamp),
                             pixels: pixels.slice(at, at + SNAPSHOT_PIXELS),
                         },
                     }).finish(),
@@ -1140,8 +1139,8 @@ export class RecordingService {
 
         await this.writeChunk(
             RecordingChunk.encode({
+                timestamp: Long.fromNumber(Date.now()),
                 resize: {
-                    timestamp: Long.fromNumber(Date.now()),
                     width: this.canvas.width,
                     height: this.canvas.height,
                     minX: this.canvas.minX,
@@ -1213,8 +1212,8 @@ export class RecordingService {
 
         await this.writeChunk(
             RecordingChunk.encode({
+                timestamp: Long.fromNumber(timestamp),
                 footer: {
-                    timestamp: Long.fromNumber(timestamp),
                     totalPixelsPlaced: Long.fromNumber(this.totalPixelsPlaced),
                     /* Unsigned: xxHash64 fills all 64 bits, and a signed Long
                      * would round-trip half of them as a negative. */

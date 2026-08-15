@@ -34,6 +34,7 @@ async function writeRecording(
 ) {
     const chunks: RecordingChunk[] = [
         RecordingChunk.create({
+            timestamp: Long.fromNumber(NOW),
             header: {
                 version: 3,
                 name: "Season",
@@ -42,20 +43,13 @@ async function writeRecording(
         }),
         // The window, which every recording declares as its second chunk.
         RecordingChunk.create({
-            resize: {
-                timestamp: Long.fromNumber(NOW),
-                width: 4,
-                height: 4,
-                minX: 0,
-                minY: 0,
-            },
+            timestamp: Long.fromNumber(NOW),
+            resize: { width: 4, height: 4, minX: 0, minY: 0 },
         }),
         ...deltas.map((delta) =>
             RecordingChunk.create({
-                delta: {
-                    timestamp: Long.fromNumber(delta.at),
-                    changes: delta.changes as never,
-                },
+                timestamp: Long.fromNumber(delta.at),
+                delta: { changes: delta.changes as never },
             }),
         ),
     ];

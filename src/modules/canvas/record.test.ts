@@ -125,7 +125,7 @@ describe("RecordingService.roll", () => {
          * differ only in what the numbers in a PixelData mean, so this is the
          * only thing standing between an old reader and a season laid out
          * wrong without a single complaint. */
-        expect(header!.header!.version).toBe(7);
+        expect(header!.header!.version).toBe(8);
         /* The size lives on the keyframe and nowhere else. Header.width and
          * Header.height are reserved field numbers now, so there is not even a
          * property to assert against - which is the point of retiring them. */
@@ -137,6 +137,12 @@ describe("RecordingService.roll", () => {
         // A season starts on its own origin, so the corner is zero.
         expect(opening!.resize!.minX).toBe(0);
         expect(opening!.resize!.minY).toBe(0);
+
+        /* The timestamp lives on the chunk now, so the header chunk has one
+         * too: when the recording was opened, which `started_at` is not. */
+        expect(Number(header!.timestamp)).toBeGreaterThan(0);
+        expect(Number(opening!.timestamp)).toBeGreaterThan(0);
+
         expect(rest).toHaveLength(0);
     });
 
@@ -202,8 +208,8 @@ describe("RecordingService.recover", () => {
      * only the meaning of the two numbers inside a PixelData changed - so it
      * replays without erroring, into a canvas laid out wrong, and `attach()`
      * writes that canvas' size and corner into the game document afterwards.
-     * A v6 file read as v7 is worse still: field 2 of a RecordingChunk was
-     * free then and is a Resize now.
+     * Each break since has been quieter still: v7 put a Resize on a field that
+     * was free, v8 moved every payload's timestamp onto the chunk.
      */
     test("refuses a recording written by a version it does not read", async () => {
         const first = makeCanvas(4, 3);
@@ -217,10 +223,10 @@ describe("RecordingService.recover", () => {
         const filename = (await only(dir))[0]!;
         const path = join(dir, filename);
         const bytes = await readFile(path);
-        const at = bytes.indexOf(Buffer.from([0x08, 7]));
+        const at = bytes.indexOf(Buffer.from([0x08, 8]));
 
         expect(at).toBeGreaterThan(-1);
-        bytes[at + 1] = 6;
+        bytes[at + 1] = 7;
         await writeFile(path, bytes);
 
         const second = makeCanvas(2, 2);
