@@ -141,14 +141,15 @@ describe("decay", () => {
     });
 
     /**
-     * A negative `placedAt` is a bound - "no later than" - which a pixel picks
-     * up from an expansion or a rollback. Ageing something out from under a
-     * player on a time the server only half knows is the wrong direction to
-     * guess in.
+     * A null `placedAt` is a pixel nobody can date - what a rollback restores,
+     * whose original paint time is long gone. Ageing something out from under
+     * a player on a time the server does not have is the wrong direction to
+     * guess in. (This used to be a *negative* time, the bound an expansion
+     * keyframe handed down; nothing produces one now.)
      */
-    test("leaves a pixel whose time is only a bound", () => {
+    test("leaves a pixel whose time is unknown", () => {
         const { ctx, colors, paint } = harness({ ageMs: 1000, scanTicks: 1 });
-        paint(0, 0x000000, -(NOW - 5000));
+        paint(0, 0x000000, null);
 
         at(NOW, () => decay.onTick!(ctx));
 

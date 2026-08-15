@@ -2,10 +2,10 @@ syntax = "proto3";
 
 package pixelbattle.recover;
 
-// The payload types are the recording's own, imported rather than restated. A
-// snapshot's Keyframe *is* a recording's Keyframe: two declarations that had to
-// stay identical would eventually not, and the failure would be a canvas that
-// recovers into something subtly other than what was recorded.
+// The window is the recording's own chunk, imported rather than restated: two
+// declarations that had to stay identical would eventually not, and the failure
+// would be a canvas that recovers into something subtly other than what was
+// recorded.
 import "record.proto";
 
 /**
@@ -64,17 +64,16 @@ message Contents {
  * is the right encoding inside a recording, where a delta spans one flush
  * window and a relative varint costs 2-3 bytes against 7 for an absolute one.
  *
- * A snapshot is not a delta. It restates the whole canvas, so its offsets span
- * the season so far, and `offset` is a `uint32`: ~49.7 days. Past that a pixel
- * lost its exact time and came back bounded by the moment the snapshot was
- * written. Borrowing an encoding tuned for seconds to express months is what
- * that ceiling actually was.
+ * A snapshot is not a delta. It restates the whole canvas, so its times span
+ * the season so far, and `offset` is a `uint32`: ~49.7 days. Borrowing an
+ * encoding tuned for seconds to express months is what that ceiling actually
+ * was.
  *
- * So this carries the time absolutely, and signed, which makes the snapshot
- * **lossless with respect to the canvas**: exact, bound and unknown all
- * round-trip as themselves, with nothing to reconstruct and no base to apply
- * them against. It costs a few bytes per pixel in a file that is overwritten
- * every few minutes and read once per restart.
+ * So this carries the time absolutely, which makes the snapshot **lossless with
+ * respect to the canvas**: what the canvas held is what comes back, with
+ * nothing to reconstruct and no base to apply it against. It costs a few bytes
+ * per pixel in a file that is overwritten every few minutes and read once per
+ * restart.
  */
 message SnapshotPixel {
     sint32 x = 1;
@@ -85,11 +84,14 @@ message SnapshotPixel {
     uint64 tag = 5;
 
     /**
-     * `PixelMeta.placedAt` exactly as the canvas holds it, sign and all:
-     * positive is an exact time, negative an upper bound, zero is nothing
-     * known. See the canvas' own note on the encoding.
+     * `PixelMeta.placedAt` as the canvas holds it, in epoch ms - zero for a
+     * pixel whose time nobody knows, which is the canvas' null.
+     *
+     * It was `sint64` while a negative value meant an upper bound. Nothing
+     * produces one now (see molten's README on `PixelData.offset`), so a
+     * signed encoding would only zigzag a value that is never negative.
      */
-    sint64 placed_at = 6;
+    uint64 placed_at = 6;
 }
 
 // Where in the recording this snapshot was taken, and what the writer knew

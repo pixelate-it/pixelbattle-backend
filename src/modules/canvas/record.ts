@@ -24,7 +24,9 @@ import { unpackX, unpackY } from "./coordinates";
  * chunk that carries it, 8 -> 9 when Keyframe went and a recording became four
  * kinds of chunk: who this file is, where the canvas is, what changed, and
  * that the season is over, 9 -> 10 when the chunk timestamp moved to field 10
- * to leave the payload room to grow into 5-9.
+ * to leave the payload room to grow into 5-9, and 10 -> 11 when
+ * `PixelData.offset` lost its presence bit - with keyframes gone nothing
+ * produces an upper bound any more, so unset and zero named the same instant.
  *
  * That last one is why this is load-bearing now rather than a diagnostic.
  * Every earlier break was refused structurally - a pre-v5 file has no sized
@@ -32,8 +34,10 @@ import { unpackX, unpackY } from "./coordinates";
  * structurally identical and differ only in what the numbers inside a
  * `PixelData` mean. Nothing about the bytes gives that away, so a reader that
  * does not check this lays out a whole season wrong and renders it without
- * complaint. `molten`'s ReadHeader refuses a version it does not know. */
-const FORMAT_VERSION = 10;
+ * complaint. `molten`'s ReadHeader refuses a version it does not know, and
+ * v10 -> v11 is the same shape of break: an older file's absent offset decodes
+ * as a valid 0, so every undated pixel would claim the flush as its own. */
+const FORMAT_VERSION = 11;
 
 const EXTENSION = ".mltn";
 
@@ -46,7 +50,7 @@ const EXTENSION = ".mltn";
  * number would make a format bump silently throw away every cache, and a cache
  * bump impossible to express.
  */
-const RECOVER_VERSION = 2;
+const RECOVER_VERSION = 3;
 
 // Written beside `<name>.mltn`, so which recording a snapshot belongs to is a
 // fact about its name rather than a field anyone can get wrong.
@@ -76,11 +80,8 @@ const fromLong = (value: Long | number | null | undefined): bigint | null => {
 /**
  * Resolves one pixel's `PixelMeta.placedAt` from its chunk and its offset.
  *
- * `base` is sign-encoded: positive is a delta's flush time, negative is a
- * keyframe's bound, null is nothing known. The offset is measured from the
- * chunk's timestamp either way, so `Math.abs` is what lets a keyframe hand
- * down an *exact* time for the pixels it does know one for - the bound is only
- * the fallback for pixels it does not.
+ * `base` is the chunk's own timestamp - a delta's flush - or null when the
+ * chunk carried none. The offset counts back from it.
  */
 const placedAtFrom = (
     base: number | null,
@@ -88,13 +89,11 @@ const placedAtFrom = (
 ): number | null => {
     if (base === null) return base;
 
-    /* `== null`, not falsy: an offset of **zero** is a claim - "exactly at the
-     * chunk's timestamp" - and it is the only way a bound-carrying chunk can
-     * hand back an exact time for a pixel painted in the same millisecond it
-     * was written. Read as absent it would downgrade that pixel to a bound. */
-    if (offset == null) return base;
-
-    const placed = Math.abs(base) - offset;
+    /* Typed optional by the generated $Properties, never absent on the wire:
+     * `PixelData.offset` lost its presence bit at format v11 (see
+     * molten/ore/pixel.proto), so zero is what an undated pixel writes and
+     * zero is what it means - the chunk's own timestamp. */
+    const placed = base - (offset ?? 0);
 
     // A corrupt or absurd offset must not push a placement before the epoch.
     return placed > 0 ? placed : base;
@@ -104,53 +103,22 @@ const placedAtFrom = (
  * Milliseconds back from `timestamp` that a pixel was actually placed, for
  * `PixelData.offset`.
  *
- * Undefined - which encodes as nothing at all - whenever there is no better
- * answer than the chunk's own timestamp: an unknown time, a bound rather than
- * an exact one (negative, see `PixelMeta.placedAt`), or a clock that moved
- * backwards between the placement and the flush.
+ * Zero whenever there is no better answer than the chunk's own timestamp: a
+ * time nobody recorded, or a clock that moved backwards between the placement
+ * and the flush. That is not a hedge - a delta's timestamp is a real instant,
+ * and the pixel was on the canvas by then.
  *
- * Zero is written rather than dropped. It costs a byte to say "exactly at the
- * chunk's timestamp", and against a delta - whose own timestamp is already an
- * exact time - that byte buys nothing. Against a snapshot it buys the
- * difference between an exact time and a bound, because a snapshot hands its
- * timestamp down as "no later than", and only an offset can sharpen that. A
- * pixel painted inside the same millisecond as its flush is rare enough that
- * the byte is not worth a second encoding rule.
+ * The `uint32` ceiling is ~49.7 days, which a delta cannot reach honestly: it
+ * spans one flush window, so an offset past it is a clock jump rather than a
+ * real gap. Deltas are the only caller - a snapshot carries absolute times
+ * (`SnapshotPixel.placed_at`) precisely so it never has to answer this.
  */
-const offsetFrom = (
-    timestamp: number,
-    placedAt: number | null,
-): number | undefined => {
-    if (placedAt === null || placedAt <= 0) return undefined;
+const offsetFrom = (timestamp: number, placedAt: number | null): number => {
+    if (placedAt === null) return 0;
 
     const offset = timestamp - placedAt;
 
-    /**
-     * uint32 on the wire, so ~49.7 days. What that means depends on who is
-     * asking, and the two callers are very different:
-     *
-     * - a **delta** spans one flush window, seconds. An offset past the
-     *   ceiling there is a clock jump, not a real gap, and dropping it is the
-     *   only honest answer.
-     * - a **snapshot** restates the whole canvas, so its offsets span the
-     *   season so far. Past 49.7 days they are ordinary old pixels, and
-     *   dropping the offset costs them their exact time: they come back
-     *   bounded by the moment the snapshot was written.
-     *
-     * That second case is the only thing still producing a bound - a keyframe
-     * hands down an exact time for every pixel it *can* offset, which is every
-     * pixel the writer knows one for. It is left as it is because the
-     * degradation is honest and the seasons that reach it are hypothetical;
-     * the fix, if one is ever wanted, is for the snapshot to carry absolute
-     * times rather than borrowing the delta's relative encoding. It is our own
-     * cache, so it can afford the bytes.
-     *
-     * A *negative* offset is the clock having gone backwards between the
-     * placement and the flush, which is equally not a time this can express.
-     */
-    if (offset < 0 || offset > 0xffffffff) return undefined;
-
-    return offset;
+    return offset >= 0 && offset <= 0xffffffff ? offset : 0;
 };
 
 /**
@@ -528,9 +496,7 @@ export class RecordingService {
 
             if (chunk.delta) {
                 /* The chunk timestamp is the flush; each pixel's own offset
-                 * counts back from it to when it was really painted. Deltas
-                 * replayed after a keyframe are what put exact times back onto
-                 * the pixels it could only bound. */
+                 * counts back from it to when it was really painted. */
                 const at = fromLong(chunk.timestamp);
 
                 /* `timestamp` has implicit presence, so 0 and "absent" are
@@ -646,14 +612,13 @@ export class RecordingService {
     }
 
     /**
-     * @param at the chunk's own timestamp, sign-encoded the way
-     * `PixelMeta.placedAt` is - positive for a delta's flush time, negative
-     * for the bound a keyframe can offer, null when it can offer nothing.
+     * @param at the chunk's own timestamp - a delta's flush - or null when it
+     * carried none.
      *
      * A delta's pixels each carry an offset back from that flush, so they end
-     * up with their real placement time rather than sharing the flush's.
-     * Keyframe pixels have no offset: their contents were painted at arbitrary
-     * points in the past, and the keyframe only proves they existed by then.
+     * up with their real placement time rather than sharing the flush's. A
+     * zero offset is the flush itself, which is a time like any other now that
+     * nothing in the format hands down a bound.
      */
     private applyPixels(
         pixels: PixelData[] | null | undefined,
@@ -792,11 +757,11 @@ export class RecordingService {
      * already have. A reader fills a fresh canvas with white, so white pixels
      * nobody has touched are pure padding.
      *
-     * Times go in absolutely and signed, so this is **lossless with respect to
-     * the canvas** - an exact time, a bound and an unknown all come back as
-     * themselves. Nothing to reconstruct, no base to apply them against, and
-     * no ~49.7-day ceiling from borrowing an encoding meant for the seconds a
-     * delta spans. See SnapshotPixel in recover.proto.
+     * Times go in absolutely, so this is **lossless with respect to the
+     * canvas**: what the canvas held is what comes back. Nothing to
+     * reconstruct, no base to apply them against, and no ~49.7-day ceiling
+     * from borrowing an encoding meant for the seconds a delta spans. See
+     * SnapshotPixel in recover.proto.
      */
     private snapshotPixels() {
         const pixels: SnapshotPixel[] = [];
@@ -817,7 +782,7 @@ export class RecordingService {
                 color,
                 author: toLong(pixel.author),
                 tag: toLong(pixel.tag),
-                // Sign and all - see PixelMeta.placedAt.
+                // Zero is the canvas' null - see SnapshotPixel in recover.proto.
                 placedAt: Long.fromNumber(pixel.placedAt ?? 0),
             });
         }
@@ -1095,7 +1060,7 @@ export class RecordingService {
         /* Straight back onto the canvas, with no base and no arithmetic: a
          * snapshot stores times absolutely, so what it holds is what the canvas
          * held. This used to go through `applyPixels` against the snapshot's
-         * timestamp, and every pixel it could not offset came back bounded. */
+         * timestamp, which moved every placement by the cache's own age. */
         for (const pixel of pixels) {
             const at = Number(pixel.placedAt ?? 0);
 

@@ -1,6 +1,8 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
+import { MODE_MANIFESTS, type ModeId } from "@shared";
+import { isSystemAuthor, SYSTEM_AUTHORS } from "@modules/modes";
 
 /* What an unpainted pixel answers with. Frozen and shared: it is read and
  * never kept, and one object is cheaper than one per request for a canvas that
@@ -10,9 +12,6 @@ const BLANK = Object.freeze({
     tag: null,
     placedAt: null,
 });
-import { MODE_MANIFESTS, type ModeId } from "@shared";
-import { isSystemAuthor, SYSTEM_AUTHORS } from "@modules/modes";
-import { placementTime } from "../types";
 
 /** The manifest behind a reserved author id, if this build still has one. */
 function modeFor(author: bigint | null) {
@@ -69,8 +68,6 @@ export const getOne: RouteOptions<
 
         const pixel = canvas.getPixel(x, y) ?? BLANK;
 
-        const placed = placementTime(pixel.placedAt);
-
         /* A mode's pixels carry a reserved author that is not a user, so the
          * lookup would come back empty and the pixel would read as having no
          * author at all - which is what a moderator fill looks like, and a
@@ -113,13 +110,15 @@ export const getOne: RouteOptions<
              * pixel lookup. */
             tag: tag && { _id: tag._id, name: tag.name, color: tag.color },
             color: request.server.canvas.getColor(x, y),
-            /* Numbers, not Dates: the preSerialization hook turns Dates into
-             * epoch ms anyway, so the two are wire-identical. `placedAtExact`
-             * is false when the time is only an upper bound - a pixel that came
-             * back from a canvas-expansion keyframe is known to predate it but
-             * not when it was actually painted. */
-            placedAt: placed?.at ?? null,
-            placedAtExact: placed?.exact ?? false,
+            /* A number, not a Date: the preSerialization hook turns Dates into
+             * epoch ms anyway, so the two are wire-identical.
+             *
+             * There used to be a `placedAtExact` beside it, false when the time
+             * was only an upper bound - what a pixel restated by an expansion
+             * keyframe came back with. Keyframes are gone and nothing produces
+             * a bound now, so a time is a time and null is all that is left to
+             * say. */
+            placedAt: pixel.placedAt,
         });
     },
 };

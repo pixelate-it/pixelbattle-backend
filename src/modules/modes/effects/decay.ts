@@ -1,4 +1,3 @@
-import { placementTime } from "@modules/canvas";
 import type { GameMode, ModeContext } from "../types";
 
 export interface DecayConfig {
@@ -98,13 +97,11 @@ export const decay: GameMode<DecayConfig> = {
             const color = canvas.getColor(x, y);
             if (nearlyWhite(color)) continue;
 
-            /* A bound rather than an instant means the pixel predates an
-             * expansion or came back from a rollback, and the only honest
-             * reading is "no later than" - not enough to start ageing
-             * something out from under a player. Left alone; one touch gives
-             * it a real time. */
-            const time = placementTime(meta.placedAt);
-            if (!time?.exact || time.at > cutoff) continue;
+            /* No time at all means the pixel came back from a rollback,
+             * whose original paint time is long gone - not enough to start
+             * ageing something out from under a player. Left alone; one touch
+             * gives it a real time. */
+            if (meta.placedAt === null || meta.placedAt > cutoff) continue;
 
             changes.push({
                 x: meta.x,

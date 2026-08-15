@@ -21,7 +21,6 @@ import { RecordingChunk } from "@proto";
 import { config } from "@core/config";
 import { CanvasService } from "./service";
 import { RecordingService, type RecordingMeta } from "./record";
-import { placementTime } from "./types";
 
 /* Same trick as canvas.test.ts: CanvasService.create() arms two intervals and
  * renders a PNG, none of which the recording format needs. */
@@ -125,7 +124,7 @@ describe("RecordingService.roll", () => {
          * differ only in what the numbers in a PixelData mean, so this is the
          * only thing standing between an old reader and a season laid out
          * wrong without a single complaint. */
-        expect(header!.header!.version).toBe(10);
+        expect(header!.header!.version).toBe(11);
         /* The size lives on the keyframe and nowhere else. Header.width and
          * Header.height are reserved field numbers now, so there is not even a
          * property to assert against - which is the point of retiring them. */
@@ -226,10 +225,10 @@ describe("RecordingService.recover", () => {
         const filename = (await only(dir))[0]!;
         const path = join(dir, filename);
         const bytes = await readFile(path);
-        const at = bytes.indexOf(Buffer.from([0x08, 10]));
+        const at = bytes.indexOf(Buffer.from([0x08, 11]));
 
         expect(at).toBeGreaterThan(-1);
-        bytes[at + 1] = 9;
+        bytes[at + 1] = 10;
         await writeFile(path, bytes);
 
         const second = makeCanvas(2, 2);
@@ -407,15 +406,14 @@ describe("RecordingService per-pixel offsets", () => {
     });
 
     /**
-     * Zero is a claim, not an absence: "exactly at the chunk's timestamp".
+     * Zero is the flush instant, and the only thing an undated pixel can say.
      *
-     * Against a delta it says nothing the delta's own timestamp does not
-     * already say, and it used to be dropped for that reason. It is written
-     * now because a *snapshot* hands its timestamp down as a bound - "no later
-     * than" - and an offset is the only thing that can sharpen that back to an
-     * exact time for a pixel painted in the same millisecond.
+     * The field lost its presence bit at format v11, so there is no longer an
+     * "absent" to tell it apart from - which is the point: with keyframes gone
+     * nothing hands a timestamp down as a bound, so the two named the same
+     * moment anyway.
      */
-    test("writes a zero offset rather than dropping it", async () => {
+    test("reads a zero offset as the chunk's own timestamp", async () => {
         const canvas = makeCanvas(4, 4);
         const recording = await attach(canvas);
 
@@ -432,8 +430,10 @@ describe("RecordingService per-pixel offsets", () => {
     });
 
     /* A clock that went backwards between the placement and the flush. An
-     * offset counts back from the chunk, so there is no such offset to write. */
-    test("omits the offset when the clock moved backwards", async () => {
+     * offset counts back from the chunk, so there is no such offset to write -
+     * the pixel falls back to the flush, which it was certainly on the canvas
+     * by. */
+    test("falls back to the flush when the clock moved backwards", async () => {
         const canvas = makeCanvas(4, 4);
         const recording = await attach(canvas);
 
@@ -448,7 +448,7 @@ describe("RecordingService per-pixel offsets", () => {
 
         const [delta] = (await chunks(dir, filename)).filter((c) => c.delta);
 
-        expect(delta!.delta!.changes![0]!.offset).toBeNull();
+        expect(delta!.delta!.changes![0]!.offset).toBe(0);
     });
 });
 
@@ -478,7 +478,7 @@ describe("RecordingService.recover placement times", () => {
         expect(second.getPixel(1, 1)!.placedAt).toBe(PAINTED.getTime());
     });
 
-    test("carries an exact placement time through a resize keyframe", async () => {
+    test("carries a placement time through a resize", async () => {
         setSystemTime(PAINTED);
 
         const first = makeCanvas(4, 3);
@@ -503,15 +503,10 @@ describe("RecordingService.recover placement times", () => {
         expect(second.width).toBe(8);
         expect(second.getPixel(1, 1)!.author).toBe(9n);
 
-        /* A keyframe restates the whole canvas, so without per-pixel offsets
-         * on it every pixel of a season came back bounded by whenever the
-         * expansion happened - a whole season's history flattened onto one
-         * instant. The offset it now carries counts back to the real one. */
+        /* A resize used to restate the whole canvas, which flattened a
+         * season's history onto the moment of the expansion. It carries no
+         * pixels at all now, so there is nothing to flatten. */
         expect(second.getPixel(1, 1)!.placedAt).toBe(PAINTED.getTime());
-        expect(placementTime(second.getPixel(1, 1)!.placedAt)).toEqual({
-            at: PAINTED.getTime(),
-            exact: true,
-        });
     });
 
     /**
@@ -519,10 +514,10 @@ describe("RecordingService.recover placement times", () => {
      * pixels.
      *
      * It used to. A resize keyframe restated the whole canvas, and every pixel
-     * it could not give an exact time to came back bounded by the moment of
-     * the expansion instead - so an expansion quietly rewrote part of the
-     * season's history as "no later than now". Offsets on keyframe pixels were
-     * added to reduce that; carrying no pixels removes it.
+     * it could not date came back bounded by the moment of the expansion
+     * instead - so an expansion quietly rewrote part of the season's history
+     * as "no later than now". Offsets on keyframe pixels reduced that;
+     * carrying no pixels removed it, and with it the last bound in the format.
      */
     test("an expansion leaves every placement time exactly as it was", async () => {
         setSystemTime(PAINTED);
@@ -544,10 +539,7 @@ describe("RecordingService.recover placement times", () => {
         await attach(second);
 
         expect(second.getPixel(1, 1)!.author).toBe(9n);
-        expect(placementTime(second.getPixel(1, 1)!.placedAt)).toEqual({
-            at: PAINTED.getTime(),
-            exact: true,
-        });
+        expect(second.getPixel(1, 1)!.placedAt).toBe(PAINTED.getTime());
     });
 
     test("a delta after an expansion puts the time back", async () => {
@@ -740,10 +732,10 @@ describe("RecordingService snapshots", () => {
      * A snapshot used to borrow the delta's encoding - an offset back from the
      * chunk, `uint32`, so ~49.7 days. A delta spans one flush window and never
      * comes close; a snapshot restates the whole canvas, so its offsets span
-     * the season, and anything older than that lost its exact time. It stores
+     * the season, and anything older than that came back bounded. It stores
      * times absolutely now, which has no ceiling and nothing to reconstruct.
      */
-    test("keeps an exact time past the old offset ceiling", async () => {
+    test("keeps a real time past the old offset ceiling", async () => {
         await withSnapshots(1, async () => {
             const DAY = 86_400_000;
             const ancient = AT.getTime() - 80 * DAY;
@@ -771,10 +763,7 @@ describe("RecordingService snapshots", () => {
             const second = makeCanvas(1, 1);
             await attach(second);
 
-            expect(placementTime(second.getPixel(1, 1)!.placedAt)).toEqual({
-                at: ancient,
-                exact: true,
-            });
+            expect(second.getPixel(1, 1)!.placedAt).toBe(ancient);
         });
     });
 
