@@ -16,7 +16,7 @@ import { readRecording, type RecordingDefect } from "./reader";
  * pre-v5 file is refused structurally, by having no sized opening keyframe, not
  * by a version comparison. This is a diagnostic for `molten info` and for
  * anyone asking why a file has no footer. */
-const FORMAT_VERSION = 5;
+const FORMAT_VERSION = 6;
 
 const EXTENSION = ".mltn";
 
