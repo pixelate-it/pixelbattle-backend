@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import type { FastifyInstance } from "fastify";
 import { GameStatus, type MongoGame } from "@modules/game/entity";
 import type { CanvasService } from "@modules/canvas/service";
+import { pack } from "@modules/canvas/coordinates";
 import type { PixelMeta } from "@modules/canvas/types";
 import { SYSTEM_AUTHORS } from "./authors";
 import { MODES, MODE_ORDER } from "./registry";
@@ -34,11 +35,13 @@ function fakeApp(
     modes: { id: string; disabledAt?: Date | null }[],
     owners: (bigint | null)[] = [],
 ) {
+    // A single row at the origin, so a cell index is an x and y is 0.
     const pixels = new Map<number, PixelMeta>();
-    for (let id = 0; id < 8; id++)
-        pixels.set(id, {
-            id,
-            author: owners[id] ?? null,
+    for (let x = 0; x < 8; x++)
+        pixels.set(pack(x, 0), {
+            x,
+            y: 0,
+            author: owners[x] ?? null,
             tag: null,
             placedAt: null,
         });
@@ -46,12 +49,16 @@ function fakeApp(
     const canvas = {
         width: 8,
         height: 1,
+        minX: 0,
+        minY: 0,
         pixels,
-        getPixel: (id: number) => pixels.get(id),
+        contains: (x: number, y: number) => x >= 0 && x < 8 && y === 0,
+        getPixel: (x: number, y: number) => pixels.get(pack(x, y)),
         getColor: () => 0x4b2d5e,
-        setPixel: (pixel: { id: number; author: bigint | null }) =>
-            pixels.set(pixel.id, {
-                id: pixel.id,
+        setPixel: (pixel: { x: number; y: number; author: bigint | null }) =>
+            pixels.set(pack(pixel.x, pixel.y), {
+                x: pixel.x,
+                y: pixel.y,
                 author: pixel.author,
                 tag: null,
                 placedAt: 0,
@@ -110,12 +117,12 @@ describe("stopping and resuming a mode", () => {
         );
 
         expect(await service.stop("infection" as never, "freeze")).toBe(0);
-        expect(pixels.get(0)!.author).toBe(SYSTEM_AUTHORS.infection);
+        expect(pixels.get(pack(0, 0))!.author).toBe(SYSTEM_AUTHORS.infection);
 
         app.game.modes[0]!.disabledAt = null;
         service.resume("infection" as never);
 
-        expect(seen).toEqual([0, 1]);
+        expect(seen).toEqual([pack(0, 0), pack(1, 0)]);
         service.destroy();
     });
 
@@ -139,7 +146,7 @@ describe("stopping and resuming a mode", () => {
         );
 
         expect(await service.stop("infection" as never, "release")).toBe(2);
-        expect(pixels.get(0)!.author).toBeNull();
+        expect(pixels.get(pack(0, 0))!.author).toBeNull();
 
         app.game.modes[0]!.disabledAt = null;
         service.resume("infection" as never);
@@ -160,7 +167,10 @@ describe("stopping and resuming a mode", () => {
 
         await service.stop("infection" as never, "release");
 
-        expect(pixels.get(0)).toMatchObject({ author: null, tag: null });
+        expect(pixels.get(pack(0, 0))).toMatchObject({
+            author: null,
+            tag: null,
+        });
         service.destroy();
     });
 

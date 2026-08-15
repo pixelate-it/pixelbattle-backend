@@ -9,33 +9,34 @@ const defaults = MODE_MANIFESTS.decay.defaults as unknown as DecayConfig;
 const PLAYER = 900_000_000_000_000_001n;
 const NOW = 1_800_000_000_000;
 
+/* A single row at the origin, so a cell index is an x and y is always 0. */
 function harness(config: Partial<DecayConfig> = {}, size = 16) {
     const pixels = new Map<number, PixelMeta>();
     const colors = new Map<number, number>();
 
-    for (let id = 0; id < size; id++) {
-        pixels.set(id, { id, author: null, tag: null, placedAt: null });
-        colors.set(id, 0xffffff);
-    }
+    for (let x = 0; x < size; x++) colors.set(x, 0xffffff);
 
     const ctx = {
         config: { ...defaults, ...config },
         canvas: {
             width: size,
             height: 1,
-            getPixel: (id: number) => pixels.get(id),
-            getColor: (id: number) => colors.get(id) ?? 0xffffff,
+            minX: 0,
+            minY: 0,
+            getPixel: (x: number) => pixels.get(x),
+            getColor: (x: number) => colors.get(x) ?? 0xffffff,
         },
         log: { info: () => {}, warn: () => {}, error: () => {} },
         online: 5,
         author: SYSTEM_AUTHORS.decay,
         scratch: new Map(),
-        paint: (batch: Iterable<{ id: number; color: number }>) => {
+        paint: (batch: Iterable<{ x: number; y: number; color: number }>) => {
             let painted = 0;
             for (const pixel of batch) {
-                colors.set(pixel.id, pixel.color);
-                pixels.set(pixel.id, {
-                    id: pixel.id,
+                colors.set(pixel.x, pixel.color);
+                pixels.set(pixel.x, {
+                    x: pixel.x,
+                    y: pixel.y,
                     author: SYSTEM_AUTHORS.decay,
                     tag: null,
                     // As the real Painter does: a write restamps the pixel.
@@ -50,9 +51,9 @@ function harness(config: Partial<DecayConfig> = {}, size = 16) {
     return {
         ctx,
         colors,
-        paint: (id: number, color: number, placedAt: number | null) => {
-            colors.set(id, color);
-            pixels.set(id, { id, author: PLAYER, tag: null, placedAt });
+        paint: (x: number, color: number, placedAt: number | null) => {
+            colors.set(x, color);
+            pixels.set(x, { x, y: 0, author: PLAYER, tag: null, placedAt });
         },
     };
 }

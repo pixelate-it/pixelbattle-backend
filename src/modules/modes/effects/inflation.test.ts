@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { setSystemTime } from "bun:test";
 import { MODE_MANIFESTS } from "@shared";
+import { pack } from "@modules/canvas/coordinates";
 import type { PixelMeta } from "@modules/canvas/types";
 import { SYSTEM_AUTHORS } from "../authors";
 import type { ModeContext } from "../types";
@@ -22,11 +23,9 @@ afterEach(() => setSystemTime());
  */
 function harness({
     side = 12,
-    origin = 1000,
     config = {},
 }: {
     side?: number;
-    origin?: number;
     config?: Partial<InflationConfig>;
 } = {}) {
     const pixels = new Map<number, PixelMeta>();
@@ -35,12 +34,10 @@ function harness({
     const canvas = {
         width: side,
         height: side,
+        minX: 0,
+        minY: 0,
         pixels,
-        getPixel: (id: number) => pixels.get(id),
-        /* Room the canvas has to give back. A season that started smaller than
-         * it is now has some; one at its original size has none. */
-        originX: origin,
-        originY: origin,
+        getPixel: (x: number, y: number) => pixels.get(pack(x, y)),
     };
 
     const ctx = {
@@ -61,15 +58,21 @@ function harness({
     return {
         ctx,
         resizes,
-        /** Gives `author` `count` pixels, from id 0 up. */
+        /** Gives `author` `count` pixels, filling the canvas row by row. */
         hold: (author: bigint | null, count: number, from = 0) => {
-            for (let i = 0; i < count; i++)
-                pixels.set(from + i, {
-                    id: from + i,
+            for (let i = 0; i < count; i++) {
+                const cell = from + i;
+                const x = cell % side;
+                const y = Math.floor(cell / side);
+
+                pixels.set(pack(x, y), {
+                    x,
+                    y,
                     author,
                     tag: null,
                     placedAt: 0,
                 });
+            }
         },
     };
 }
@@ -171,27 +174,12 @@ describe("inflation", () => {
         expect(resizes).toEqual([[12, 12, "center"]]);
     });
 
-    /* The floor is the size the season opened at - and it is not decoration:
-     * `CanvasService.contract` refuses to cut into the space the season's
-     * canonical coordinates started in, because the origin on the wire is a
-     * uint32. */
+    /* The floor is the mode's own `startSide`, and now that is all it is: the
+     * canvas will happily cut past where the season began, since a coordinate
+     * is signed and a canvas that has moved can say so. */
     test("never falls below the size it started at", () => {
         setSystemTime(new Date(NOW));
         const { ctx, resizes } = harness({ side: 8 });
-
-        inflation.onTick!(ctx);
-        setSystemTime(new Date(NOW + 10 * 60_000));
-        inflation.onTick!(ctx);
-
-        expect(resizes).toEqual([]);
-    });
-
-    /* The canvas has a floor of its own, below the configured one: it cannot
-     * cut into the space the season started in, because the origin on the wire
-     * is a uint32. Asking anyway is an error in the log every tick. */
-    test("stops cutting when the canvas has no origin left to give back", () => {
-        setSystemTime(new Date(NOW));
-        const { ctx, resizes } = harness({ side: 200, origin: 0 });
 
         inflation.onTick!(ctx);
         setSystemTime(new Date(NOW + 10 * 60_000));

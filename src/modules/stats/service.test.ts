@@ -79,8 +79,8 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     cooldown: 500,
     width: 4,
     height: 4,
-    originX: 0,
-    originY: 0,
+    minX: 0,
+    minY: 0,
     startsAt: new Date(NOW),
     endsAt: null,
     startedAt: new Date(NOW),
@@ -239,8 +239,10 @@ const makeService = (app: FastifyInstance) =>
 const PLAYER = 900_000_000_000_000_000n;
 const who = (n: bigint) => PLAYER + n;
 
-const px = (id: number, author: bigint, tag: bigint | null = null) => ({
-    id,
+const px = (x: number, author: bigint, tag: bigint | null = null) => ({
+    // Every fixture here paints along row 0; only the counts matter.
+    x,
+    y: 0,
     color: 0x112233,
     author: Long.fromBigInt(author),
     ...(tag === null ? {} : { tag: Long.fromBigInt(tag) }),

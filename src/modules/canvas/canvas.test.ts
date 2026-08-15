@@ -333,7 +333,13 @@ describe("CanvasService.contract", () => {
      */
     test("allows a cut that takes the corner past the season's origin", () => {
         const canvas = makeCanvas(8, 8);
-        canvas.setPixel({ x: 5, y: 5, color: 0x00ff00, author: null, tag: null });
+        canvas.setPixel({
+            x: 5,
+            y: 5,
+            color: 0x00ff00,
+            author: null,
+            tag: null,
+        });
 
         canvas.contract(4, 4, "bottom-right");
 
@@ -438,7 +444,13 @@ describe("CanvasService corner", () => {
     test("keeps a coordinate on the same artwork across a resize", () => {
         const canvas = makeCanvas(10, 10);
 
-        canvas.setPixel({ x: 2, y: 3, color: 0x00ff00, author: null, tag: null });
+        canvas.setPixel({
+            x: 2,
+            y: 3,
+            color: 0x00ff00,
+            author: null,
+            tag: null,
+        });
 
         canvas.resize(20, 20, "bottom-right");
 
@@ -506,8 +518,7 @@ describe("CanvasService.checksum", () => {
         x: number,
         y: number,
         color: number,
-    ) =>
-        canvas.setPixel({ x, y, color, author: null, tag: null });
+    ) => canvas.setPixel({ x, y, color, author: null, tag: null });
 
     test("is blind to a resize that only moves the artwork", () => {
         const canvas = makeCanvas(10, 10);

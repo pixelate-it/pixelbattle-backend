@@ -18,12 +18,14 @@ async function* stream(events: RecordingEvent[]) {
 }
 
 const px = (
-    id: number,
+    x: number,
+    y: number,
     author: bigint | null,
     tag: bigint | null = null,
     color = 0x112233,
 ) => ({
-    id,
+    x,
+    y,
     color,
     author: author === null ? undefined : (author as never),
     tag: tag === null ? undefined : (tag as never),
@@ -31,8 +33,8 @@ const px = (
 
 const sized = (width: number, height: number): RecordingEvent => ({
     type: "resize",
-    originX: 0,
-    originY: 0,
+    minX: 0,
+    minY: 0,
     width,
     height,
     pixels: [],
@@ -50,9 +52,9 @@ describe("aggregateSeason", () => {
         const result = await aggregateSeason(
             stream([
                 sized(4, 4),
-                delta(AT, [px(0, ALICE)]),
+                delta(AT, [px(0, 0, ALICE)]),
                 // Same pixel taken over by someone else.
-                delta(AT + 15_000, [px(0, BOB)]),
+                delta(AT + 15_000, [px(0, 0, BOB)]),
             ]),
         );
 
@@ -73,9 +75,9 @@ describe("aggregateSeason", () => {
         const result = await aggregateSeason(
             stream([
                 sized(4, 4),
-                delta(AT, [px(0, ALICE)]),
-                delta(AT + 60_000, [px(1, ALICE)]),
-                delta(AT + 120_000, [px(2, ALICE)]),
+                delta(AT, [px(0, 0, ALICE)]),
+                delta(AT + 60_000, [px(1, 0, ALICE)]),
+                delta(AT + 120_000, [px(2, 0, ALICE)]),
             ]),
         );
 
@@ -86,24 +88,25 @@ describe("aggregateSeason", () => {
         });
     });
 
-    test("a resize keyframe re-addresses ownership without double counting", async () => {
+    test("a resize keyframe carries ownership across without double counting", async () => {
         const result = await aggregateSeason(
             stream([
                 sized(2, 2),
-                delta(AT, [px(3, ALICE)]),
-                /* The expansion carries the whole canvas forward at the new
-                 * addressing. It must not count as a placement, and the old
-                 * ids must not survive alongside the new ones. */
+                delta(AT, [px(1, 1, ALICE)]),
+                /* The expansion carries the whole canvas forward. It must not
+                 * count as a placement - and the pixel it restates is the one
+                 * already counted, at the coordinate it was already at, which
+                 * is what used to need saying and no longer does. */
                 {
                     type: "resize",
-                    originX: 0,
-                    originY: 0,
+                    minX: 0,
+                    minY: 0,
                     width: 4,
                     height: 4,
-                    pixels: [px(5, ALICE)] as never,
+                    pixels: [px(1, 1, ALICE)] as never,
                     at: AT,
                 },
-                delta(AT + 15_000, [px(6, BOB)]),
+                delta(AT + 15_000, [px(2, 1, BOB)]),
             ]),
         );
 
@@ -121,9 +124,9 @@ describe("aggregateSeason", () => {
         const result = await aggregateSeason(
             stream([
                 sized(4, 4),
-                delta(AT, [px(0, ALICE, 10n), px(1, BOB, 20n)]),
+                delta(AT, [px(0, 0, ALICE, 10n), px(1, 0, BOB, 20n)]),
                 // Author 1 switches tags mid-season.
-                delta(AT + 15_000, [px(2, ALICE, 20n)]),
+                delta(AT + 15_000, [px(2, 0, ALICE, 20n)]),
             ]),
         );
 
@@ -141,14 +144,14 @@ describe("aggregateSeason", () => {
             stream([
                 {
                     type: "resize",
-                    originX: 0,
-                    originY: 0,
+                    minX: 0,
+                    minY: 0,
                     width: 2,
                     height: 2,
-                    pixels: [px(0, ALICE)] as never,
+                    pixels: [px(0, 0, ALICE)] as never,
                     at: AT,
                 },
-                delta(AT, [px(1, BOB)]),
+                delta(AT, [px(1, 0, BOB)]),
             ]),
         );
 
@@ -161,7 +164,7 @@ describe("aggregateSeason", () => {
 
     test("ignores unauthored changes, which are moderator fills", async () => {
         const result = await aggregateSeason(
-            stream([sized(4, 4), delta(AT, [px(0, null), px(1, ALICE)])]),
+            stream([sized(4, 4), delta(AT, [px(0, 0, null), px(1, 0, ALICE)])]),
         );
 
         expect(result.totalPlaced).toBe(1);
@@ -172,7 +175,7 @@ describe("aggregateSeason", () => {
 
     test("survives a legacy delta carrying no timestamp", async () => {
         const result = await aggregateSeason(
-            stream([sized(4, 4), delta(null, [px(0, ALICE)])]),
+            stream([sized(4, 4), delta(null, [px(0, 0, ALICE)])]),
         );
 
         expect(result.authors.get(ALICE)).toMatchObject({
@@ -184,7 +187,7 @@ describe("aggregateSeason", () => {
 
     test("drops changes addressed outside the canvas", async () => {
         const result = await aggregateSeason(
-            stream([sized(2, 2), delta(AT, [px(99, ALICE)])]),
+            stream([sized(2, 2), delta(AT, [px(99, 0, ALICE)])]),
         );
 
         // Counted as a placement, but it owns nothing - same as the canvas'

@@ -119,12 +119,7 @@ const plan = (
 ) => {
     const full = events[0]?.type === "resize" ? events : [OPENING, ...events];
 
-    return planRollback(
-        stream(full),
-        offender,
-        CUTOFF,
-        live ?? liveFrom(full),
-    );
+    return planRollback(stream(full), offender, CUTOFF, live ?? liveFrom(full));
 };
 
 describe("planRollback", () => {

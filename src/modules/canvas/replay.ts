@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import type { PixelData } from "@proto";
 import {
     pixelPlacedAt,
     readRecording,
@@ -34,6 +35,8 @@ interface Checkpoint {
     offset: number;
     width: number;
     height: number;
+    minX: number;
+    minY: number;
     colors: Uint8ClampedArray;
 }
 
@@ -54,6 +57,12 @@ export class ReplaySession {
     private colors = new Uint8ClampedArray(0);
     private width = 0;
     private height = 0;
+
+    /* Where the canvas' top-left corner sits, in the coordinates the pixels
+     * are named by. A rendered frame is a rectangle and has to be indexed by
+     * row and column, so this is what turns one into the other. */
+    private minX = 0;
+    private minY = 0;
 
     /** Timestamp the cursor currently represents. */
     private at = 0;
@@ -174,6 +183,8 @@ export class ReplaySession {
                  * that survives, so the old buffer is simply replaced. */
                 this.width = event.width;
                 this.height = event.height;
+                this.minX = event.minX;
+                this.minY = event.minY;
                 this.colors = new Uint8ClampedArray(
                     this.width * this.height * 3,
                 ).fill(255);
@@ -244,6 +255,8 @@ export class ReplaySession {
             this.colors = new Uint8ClampedArray(0);
             this.width = 0;
             this.height = 0;
+            this.minX = 0;
+            this.minY = 0;
             this.at = 0;
             this.offset = 0;
             return;
@@ -251,6 +264,8 @@ export class ReplaySession {
 
         this.width = chosen.width;
         this.height = chosen.height;
+        this.minX = chosen.minX;
+        this.minY = chosen.minY;
         this.colors = new Uint8ClampedArray(chosen.colors);
         this.at = chosen.at;
         this.offset = chosen.offset;
@@ -262,6 +277,8 @@ export class ReplaySession {
             offset: this.offset,
             width: this.width,
             height: this.height,
+            minX: this.minX,
+            minY: this.minY,
             colors: new Uint8ClampedArray(this.colors),
         });
 
@@ -276,12 +293,22 @@ export class ReplaySession {
         }
     }
 
-    private apply(pixels: { id?: number | null; color?: number | null }[]) {
+    private apply(pixels: PixelData[]) {
         for (const pixel of pixels) {
-            if (pixel.id == null || pixel.color == null) continue;
+            if (pixel.x == null || pixel.y == null || pixel.color == null)
+                continue;
 
-            const index = pixel.id * 3;
-            if (index < 0 || index + 2 >= this.colors.length) continue;
+            const column = pixel.x - this.minX;
+            const row = pixel.y - this.minY;
+
+            /* Per axis, not against the buffer length: an x past the right
+             * edge still lands inside the array, one row down, so a single
+             * bounds check would smear it along the left edge rather than
+             * drop it. */
+            if (column < 0 || row < 0) continue;
+            if (column >= this.width || row >= this.height) continue;
+
+            const index = (row * this.width + column) * 3;
 
             const [r, g, b] = translate.number(pixel.color);
 

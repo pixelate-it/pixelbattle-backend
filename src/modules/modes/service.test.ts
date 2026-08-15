@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { config } from "@core/config";
 import { GameStatus, type MongoGame } from "@modules/game/entity";
 import type { CanvasService } from "@modules/canvas/service";
+import { pack } from "@modules/canvas/coordinates";
 import type { PixelMeta } from "@modules/canvas/types";
 import { SYSTEM_AUTHORS } from "./authors";
 import { MODES, MODE_ORDER } from "./registry";
@@ -52,19 +53,34 @@ function fakeApp(
     modes: { id: string; config?: Record<string, unknown> }[],
     { status = GameStatus.Running, online = 5, resizeThrows = false } = {},
 ) {
+    // 8x2 at the origin, so a cell index is a row-major coordinate on it.
+    const at = (cell: number) => ({ x: cell % 8, y: Math.floor(cell / 8) });
+
     const pixels = new Map<number, PixelMeta>();
-    for (let id = 0; id < 16; id++)
-        pixels.set(id, { id, author: null, tag: null, placedAt: null });
+    for (let cell = 0; cell < 16; cell++) {
+        const { x, y } = at(cell);
+        pixels.set(pack(x, y), {
+            x,
+            y,
+            author: null,
+            tag: null,
+            placedAt: null,
+        });
+    }
 
     const canvas = {
         width: 8,
         height: 2,
-        getPixel: (id: number) => pixels.get(id),
-        contains: (id: number) => id >= 0 && id < 16,
+        minX: 0,
+        minY: 0,
+        pixels,
+        getPixel: (x: number, y: number) => pixels.get(pack(x, y)),
+        contains: (x: number, y: number) => x >= 0 && y >= 0 && x < 8 && y < 2,
         getColor: () => 0x4b2d5e,
-        setPixel: (pixel: { id: number; author: bigint | null }) =>
-            pixels.set(pixel.id, {
-                id: pixel.id,
+        setPixel: (pixel: { x: number; y: number; author: bigint | null }) =>
+            pixels.set(pack(pixel.x, pixel.y), {
+                x: pixel.x,
+                y: pixel.y,
                 author: pixel.author,
                 tag: null,
                 placedAt: 0,
@@ -140,13 +156,13 @@ describe("ModeService", () => {
 
     test("a tick paints under that author", async () => {
         install("infection", {
-            onTick: (ctx) => void ctx.paint([{ id: 3, color: 0x4b2d5e }]),
+            onTick: (ctx) => void ctx.paint([{ x: 3, y: 0, color: 0x4b2d5e }]),
         });
 
         const { service, pixels } = fakeApp([{ id: "infection" }]);
         await sweep(service);
 
-        expect(pixels.get(3)!.author).toBe(SYSTEM_AUTHORS.infection);
+        expect(pixels.get(pack(3, 0))!.author).toBe(SYSTEM_AUTHORS.infection);
         service.destroy();
     });
 
@@ -178,7 +194,7 @@ describe("ModeService", () => {
         install("decay", {
             onTick: (ctx) => {
                 painted();
-                ctx.paint([{ id: 1, color: 0xffffff }]);
+                ctx.paint([{ x: 1, y: 0, color: 0xffffff }]);
             },
         });
 
@@ -189,7 +205,7 @@ describe("ModeService", () => {
         await sweep(service);
 
         expect(painted).toHaveBeenCalled();
-        expect(pixels.get(1)!.author).toBe(SYSTEM_AUTHORS.decay);
+        expect(pixels.get(pack(1, 0))!.author).toBe(SYSTEM_AUTHORS.decay);
         service.destroy();
     });
 
@@ -204,7 +220,7 @@ describe("ModeService", () => {
         const { service } = fakeApp([{ id: "infection" }]);
         service.start();
 
-        expect(() => escaped!.paint([{ id: 0, color: 0x000000 }])).toThrow(
+        expect(() => escaped!.paint([{ x: 0, y: 0, color: 0x000000 }])).toThrow(
             /only available inside onTick/,
         );
         service.destroy();

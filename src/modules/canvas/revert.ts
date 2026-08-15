@@ -88,7 +88,11 @@ export async function revertPixels(
                 timestamp: Date.now(),
                 server: {
                     batch: {
-                        pixels: pixels.map(({ x, y, color }) => ({ x, y, color })),
+                        pixels: pixels.map(({ x, y, color }) => ({
+                            x,
+                            y,
+                            color,
+                        })),
                     },
                 },
             }).finish(),

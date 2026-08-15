@@ -199,7 +199,13 @@ describe("RecordingService.recover", () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ x: 1, y: 0, color: 0x123456, author: null, tag: null });
+        first.setPixel({
+            x: 1,
+            y: 0,
+            color: 0x123456,
+            author: null,
+            tag: null,
+        });
         await first.flush();
         await one.close();
 
@@ -218,7 +224,13 @@ describe("RecordingService.recover", () => {
         expect(second.getColor(1, 0)).toBe(0x123456);
 
         // And the file is still a valid recording once appended to.
-        second.setPixel({ x: 2, y: 0, color: 0x654321, author: null, tag: null });
+        second.setPixel({
+            x: 2,
+            y: 0,
+            color: 0x654321,
+            author: null,
+            tag: null,
+        });
         await second.flush();
         await two.close();
 
@@ -537,7 +549,13 @@ describe("RecordingService.recover sealed recordings", () => {
         expect(await only(dir)).toEqual([filename]);
         expect(two.filename).toBeNull();
 
-        second.setPixel({ x: 2, y: 1, color: 0x123456, author: null, tag: null });
+        second.setPixel({
+            x: 2,
+            y: 1,
+            color: 0x123456,
+            author: null,
+            tag: null,
+        });
         await second.flush();
 
         expect((await stat(join(dir, filename))).size).toBe(sealed);
@@ -563,7 +581,13 @@ describe("RecordingService canvas corner", () => {
         const first = makeCanvas(4, 4);
         const one = await attach(first);
 
-        first.setPixel({ x: 0, y: 0, color: 0x00ff00, author: null, tag: null });
+        first.setPixel({
+            x: 0,
+            y: 0,
+            color: 0x00ff00,
+            author: null,
+            tag: null,
+        });
         await first.flush();
 
         /* Grows away from the artwork, so the canvas now reaches four pixels
@@ -592,7 +616,13 @@ describe("RecordingService canvas corner", () => {
         const first = makeCanvas(4, 4);
         const one = await attach(first);
 
-        first.setPixel({ x: 3, y: 0, color: 0x00ff00, author: null, tag: null });
+        first.setPixel({
+            x: 3,
+            y: 0,
+            color: 0x00ff00,
+            author: null,
+            tag: null,
+        });
         await first.flush();
         await one.close();
 
@@ -607,7 +637,13 @@ describe("RecordingService canvas corner", () => {
         const first = makeCanvas(8, 8);
         const one = await attach(first);
 
-        first.setPixel({ x: 4, y: 4, color: 0x00ff00, author: null, tag: null });
+        first.setPixel({
+            x: 4,
+            y: 4,
+            color: 0x00ff00,
+            author: null,
+            tag: null,
+        });
         await first.flush();
 
         /* Keeping the bottom-right quadrant throws away the origin itself.

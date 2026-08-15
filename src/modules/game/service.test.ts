@@ -18,8 +18,8 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     cooldown: 500,
     width: 100,
     height: 100,
-    originX: 0,
-    originY: 0,
+    minX: 0,
+    minY: 0,
     startsAt: new Date(NOW + MINUTE),
     endsAt: null,
     startedAt: null,
@@ -131,8 +131,8 @@ function makeCanvas(width = 100, height = 100) {
         /* Modelled, not omitted: attach() reconciles the document against
          * these, so a stub without them makes the service write `undefined`
          * over a real column and nothing notices. */
-        originX: 0,
-        originY: 0,
+        minX: 0,
+        minY: 0,
         calls,
         exclusive: <T>(task: () => Promise<T>) => task(),
         flush: async () => {
@@ -145,13 +145,13 @@ function makeCanvas(width = 100, height = 100) {
             calls.push(`reset:${w}x${h}`);
             canvas.width = w;
             canvas.height = h;
-            canvas.originX = 0;
-            canvas.originY = 0;
+            canvas.minX = 0;
+            canvas.minY = 0;
         },
         resize(w: number, h: number, anchor: string) {
             calls.push(`resize:${w}x${h}:${anchor}`);
 
-            /* Only "center" is exercised below, and only to prove the origin
+            /* Only "center" is exercised below, and only to prove the corner
              * reaches the document - the real anchor maths has its own tests
              * in canvas.test.ts. */
             const offset =
@@ -164,8 +164,8 @@ function makeCanvas(width = 100, height = 100) {
 
             canvas.width = w;
             canvas.height = h;
-            canvas.originX += offset.x;
-            canvas.originY += offset.y;
+            canvas.minX -= offset.x;
+            canvas.minY -= offset.y;
 
             return offset;
         },
@@ -182,8 +182,8 @@ function makeCanvas(width = 100, height = 100) {
 
             canvas.width = w;
             canvas.height = h;
-            canvas.originX -= cut.x;
-            canvas.originY -= cut.y;
+            canvas.minX += cut.x;
+            canvas.minY += cut.y;
 
             return { offset: { x: -cut.x, y: -cut.y }, destroyed: 0 };
         },
@@ -736,7 +736,7 @@ describe("GameService.expand", () => {
         service.destroy();
     });
 
-    test("mirrors the canvas' origin onto the document", async () => {
+    test("mirrors the canvas' corner onto the document", async () => {
         const { app, store } = makeApp([
             makeGame({ _id: 1n, status: GameStatus.Running }),
         ]);
@@ -745,26 +745,27 @@ describe("GameService.expand", () => {
         const canvas = makeCanvas();
         await service.attach(canvas);
 
-        // 100x100 -> 200x150 anchored centre: the art moves by (50, 25).
+        /* 100x100 -> 200x150 anchored centre: the artwork stays put and the
+         * canvas reaches (50, 25) further up and to the left than it did. */
         await service.expand(200, 150, "center");
 
-        expect(store.get(1n)!.originX).toBe(50);
-        expect(store.get(1n)!.originY).toBe(25);
+        expect(store.get(1n)!.minX).toBe(-50);
+        expect(store.get(1n)!.minY).toBe(-25);
         // GET /game and the state broadcast read the document, not the canvas.
-        expect(service.state().canvas.originX).toBe(50);
+        expect(service.state().canvas.minX).toBe(-50);
 
         // Cumulative: a second expansion stacks on the first.
         await service.expand(300, 250, "center");
 
-        expect(store.get(1n)!.originX).toBe(100);
-        expect(store.get(1n)!.originY).toBe(75);
+        expect(store.get(1n)!.minX).toBe(-100);
+        expect(store.get(1n)!.minY).toBe(-75);
 
         service.destroy();
     });
 });
 
-describe("GameService.attach origin reconcile", () => {
-    test("takes the origin from the canvas the recording rebuilt", async () => {
+describe("GameService.attach corner reconcile", () => {
+    test("takes the corner from the canvas the recording rebuilt", async () => {
         /* The database missed an expansion the recording has - an unclean
          * shutdown between the keyframe and the write. */
         const { app, store } = makeApp([
@@ -773,29 +774,29 @@ describe("GameService.attach origin reconcile", () => {
 
         const service = await GameService.create(app);
         const canvas = makeCanvas(200, 100);
-        canvas.originX = 50;
+        canvas.minX = -50;
 
         await service.attach(canvas);
 
-        expect(store.get(1n)!.originX).toBe(50);
-        expect(service.current.originX).toBe(50);
+        expect(store.get(1n)!.minX).toBe(-50);
+        expect(service.current.minX).toBe(-50);
 
         service.destroy();
     });
 
-    test("follows the canvas down, size and origin together", async () => {
+    test("follows the canvas down, size and corner together", async () => {
         /* The document claims an expansion the recording does not have. Both
          * numbers describe the buffer that actually exists, so both follow it:
-         * a stale origin would put every canonical coordinate - every shared
-         * link, every stencil - out by the difference. */
+         * a stale corner describes a canvas nobody has, and every client laying
+         * the served image against it would be out by the difference. */
         const { app, store } = makeApp([
             makeGame({
                 _id: 1n,
                 status: GameStatus.Running,
                 width: 200,
                 height: 200,
-                originX: 50,
-                originY: 50,
+                minX: -50,
+                minY: -50,
             }),
         ]);
 
@@ -807,7 +808,7 @@ describe("GameService.attach origin reconcile", () => {
         // The canvas is left alone; the document is corrected to match it.
         expect(canvas.calls).toEqual([]);
         expect(store.get(1n)!.width).toBe(100);
-        expect(store.get(1n)!.originX).toBe(0);
+        expect(store.get(1n)!.minX).toBe(0);
 
         service.destroy();
     });

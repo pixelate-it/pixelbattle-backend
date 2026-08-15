@@ -193,7 +193,10 @@ export class GameService {
          * the stored one would describe a canvas nobody has. The database is
          * the mirror here; it has its own copy only so GET /game can answer
          * for a season that is no longer loaded. */
-        if (canvas.minX !== this.current.minX || canvas.minY !== this.current.minY) {
+        if (
+            canvas.minX !== this.current.minX ||
+            canvas.minY !== this.current.minY
+        ) {
             this.app.log.warn(
                 {
                     game: this.current._id.toString(),

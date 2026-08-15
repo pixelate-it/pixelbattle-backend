@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from "bun:test";
 import { clients } from "@core/websocket";
 import { Envelope } from "@proto";
+import { pack } from "./coordinates";
 import { BROADCAST_CHUNK } from "./types";
 import { PlacementPublisher } from "./publisher";
 import type { CanvasService } from "./service";
@@ -22,23 +23,28 @@ function listener() {
     clients.all.add(socket as never);
 
     return {
-        /** Every batch received, as arrays of `[id, color]`. */
+        /** Every batch received, as arrays of `[x, color]` - see `key`. */
         batches: () =>
             sent.map((message) =>
                 (Envelope.decode(message).server?.batch?.pixels ?? []).map(
-                    (pixel) => [pixel.id, pixel.color],
+                    (pixel) => [pixel.x, pixel.color],
                 ),
             ),
         frames: () => sent.length,
     };
 }
 
+/* Every pixel in this suite sits on row 0, so one number names it throughout -
+ * what the publisher actually holds is the packed key, which is private to the
+ * process and nothing here is asserting about. */
+const key = (x: number) => pack(x, 0);
+
 /** Stands in for CanvasService: the publisher only ever asks it for colours. */
 function canvas(colors = new Map<number, number>()) {
     return {
-        set: (id: number, color: number) => colors.set(id, color),
+        set: (x: number, color: number) => colors.set(x, color),
         service: {
-            getColor: (id: number) => colors.get(id) ?? 0xffffff,
+            getColor: (x: number) => colors.get(x) ?? 0xffffff,
         } as unknown as CanvasService,
     };
 }
@@ -52,8 +58,8 @@ describe("PlacementPublisher", () => {
         board.set(7, 0xff0000);
 
         const publisher = new PlacementPublisher(board.service, 1000);
-        publisher.add(7);
-        publisher.add(7);
+        publisher.add(key(7));
+        publisher.add(key(7));
         publisher.flush();
 
         expect(client.batches().at(-1)).toEqual([[7, 0xff0000]]);
@@ -69,9 +75,9 @@ describe("PlacementPublisher", () => {
         const publisher = new PlacementPublisher(board.service, 1000);
 
         board.set(7, 0xff0000);
-        publisher.add(7);
+        publisher.add(key(7));
         board.set(7, 0x0000ff); // someone painted over it inside the same tick
-        publisher.add(7);
+        publisher.add(key(7));
 
         publisher.flush();
 
@@ -92,7 +98,7 @@ describe("PlacementPublisher", () => {
         const client = listener();
         const publisher = new PlacementPublisher(canvas().service, 1000);
 
-        publisher.add(1);
+        publisher.add(key(1));
         publisher.flush();
         publisher.flush();
 
@@ -103,7 +109,7 @@ describe("PlacementPublisher", () => {
         const client = listener();
         const publisher = new PlacementPublisher(canvas().service, 1000);
 
-        for (let id = 0; id < BROADCAST_CHUNK + 2; id++) publisher.add(id);
+        for (let x = 0; x < BROADCAST_CHUNK + 2; x++) publisher.add(key(x));
         publisher.flush();
 
         const batches = client.batches();
@@ -114,14 +120,14 @@ describe("PlacementPublisher", () => {
         expect(batches[2]).toHaveLength(1);
     });
 
-    /* What a resize needs: ids numbered against the old width must not reach
-     * anybody once the width has changed. */
+    /* What a new season needs: pixels queued for artwork that has just been
+     * blanked must not reach anybody. */
     it("clear() drops the queue without sending it", () => {
         const client = listener();
         const publisher = new PlacementPublisher(canvas().service, 1000);
 
-        publisher.add(1); // leading edge, already gone
-        publisher.add(2);
+        publisher.add(key(1)); // leading edge, already gone
+        publisher.add(key(2));
         publisher.clear();
         publisher.flush();
 
@@ -146,7 +152,7 @@ describe("PlacementPublisher", () => {
             warn: (_: unknown, message: string) => warned.push(message),
         } as never;
 
-        publisher.add(1);
+        publisher.add(key(1));
         publisher.flush();
 
         expect(warned).toContain("canvas.fanout_behind");
@@ -161,7 +167,7 @@ describe("PlacementPublisher throttling", () => {
         const client = listener();
         const publisher = new PlacementPublisher(canvas().service, 50);
 
-        publisher.add(1);
+        publisher.add(key(1));
 
         expect(client.batches()).toEqual([[[1, 0xffffff]]]);
     });
@@ -170,9 +176,9 @@ describe("PlacementPublisher throttling", () => {
         const client = listener();
         const publisher = new PlacementPublisher(canvas().service, 30);
 
-        publisher.add(1); // leading edge, goes out at once
-        publisher.add(2);
-        publisher.add(3);
+        publisher.add(key(1)); // leading edge, goes out at once
+        publisher.add(key(2));
+        publisher.add(key(3));
 
         expect(client.frames()).toBe(1);
 
@@ -190,8 +196,8 @@ describe("PlacementPublisher throttling", () => {
         const client = listener();
         const publisher = new PlacementPublisher(canvas().service, 30);
 
-        publisher.add(1);
-        publisher.add(2);
+        publisher.add(key(1));
+        publisher.add(key(2));
         publisher.clear();
 
         await sleep(60);

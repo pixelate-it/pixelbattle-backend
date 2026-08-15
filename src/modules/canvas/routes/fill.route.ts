@@ -83,8 +83,7 @@ export const fill: RouteOptions<
          * be told about. */
         const filled = new Set<number>();
         for (let y = startY; y < endY; y++)
-            for (let x = startX; x < endX; x++)
-                filled.add(pack(x, y));
+            for (let x = startX; x < endX; x++) filled.add(pack(x, y));
 
         request.server.modes?.notify(filled);
 
