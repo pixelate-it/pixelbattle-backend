@@ -1,5 +1,5 @@
 import { Envelope } from "@proto";
-import type { WebSocketOperation } from "@core/app";
+import type { WebSocketOperation } from "@core/websocket";
 
 export const ping: WebSocketOperation = {
     payload: "ping",

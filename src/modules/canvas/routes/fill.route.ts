@@ -5,7 +5,8 @@ import { EndedError } from "@modules/game/errors";
 // Leaf import - see the note in operations/pixel.op.ts.
 import { GameStatus } from "@modules/game/entity";
 import { Envelope } from "@proto";
-import { broadcast, getIpAddress, translate, webhook } from "@utils";
+import { getIpAddress, translate, webhook } from "@utils";
+import { broadcast } from "@core/websocket";
 
 const MAX_FILL_AREA = 4096;
 

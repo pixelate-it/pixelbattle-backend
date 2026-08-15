@@ -3,6 +3,11 @@ import { readFileSync } from "fs";
 const splitAt = 60;
 
 export default (function () {
+    /* Only where someone can see it. In production the logger is JSON, and a
+     * banner printed straight to stdout is a handful of unparseable lines in
+     * front of every log stream that ever ingests this service. */
+    if (!process.stdout.isTTY) return;
+
     const art = readFileSync(import.meta.dirname + "/hello.txt", {
         encoding: "utf-8",
     }).toString();

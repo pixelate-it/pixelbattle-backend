@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "bun:test";
-import { clients } from "@core/app";
+import { clients } from "@core/websocket";
 import { Envelope } from "@proto";
 import { BROADCAST_CHUNK } from "./types";
 import { PlacementPublisher } from "./publisher";

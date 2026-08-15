@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { maxBy } from "es-toolkit";
 import { config } from "@core/config";
-import { broadcast, LagMonitor, snowflake } from "@utils";
+import { LagMonitor, snowflake } from "@utils";
+import { broadcast } from "@core/websocket";
 import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
 import {
     revertPixels,

@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { chunk } from "es-toolkit";
 import { config } from "@core/config";
 import { Envelope } from "@proto";
-import { broadcast } from "@utils";
+import { broadcast } from "@core/websocket";
 import { RollbackTooLargeError } from "./errors";
 import { planRollback } from "./rollback";
 import { readRecordingEvents, recordingPath } from "./reader";

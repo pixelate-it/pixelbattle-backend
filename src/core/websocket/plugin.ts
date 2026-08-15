@@ -1,0 +1,346 @@
+import fp from "fastify-plugin";
+import fastifyCookie from "@fastify/cookie";
+import { throttle } from "es-toolkit";
+import { Envelope } from "@proto";
+import { ipFromHeaders, metrics, pow } from "@utils";
+import { broadcast, setFanout } from "./broadcast";
+import { SocketCloseCode } from "@protocol";
+import { config } from "@core/config";
+import type { FastifyInstance } from "fastify";
+import type { ServerWebSocket } from "bun";
+
+import { ping } from "@modules/root";
+import { cooldownUntil, pixel } from "@modules/canvas";
+
+import { clients, onlineCount } from "./clients";
+import {
+    admit,
+    createSocketState,
+    disposeSocketState,
+    handleEnvelope,
+    handleHandshake,
+    openSocket,
+    releaseIpSlot,
+    violation,
+    type SocketState,
+} from "./lifecycle";
+import { SOCKET_OPEN } from "./types";
+import type {
+    AuthPayload,
+    WebSocketOperation,
+    WebSocketOperationsMap,
+} from "./types";
+
+const list: WebSocketOperation[] = [ping, pixel];
+const operations: WebSocketOperationsMap = new Map(
+    list.map(({ payload, handler }) => [payload, handler]),
+);
+
+type Socket = ServerWebSocket<SocketState>;
+
+/** The topic every connected socket is subscribed to. */
+export const CANVAS_TOPIC = "canvas";
+
+/**
+ * Resolves the player behind an upgrade request.
+ *
+ * This is `bindUser` by hand, and it has to be: the socket no longer arrives as
+ * a Fastify request, so there is no request lifecycle to hang a hook on. The
+ * crypto is not reimplemented though - `app.jwt.verify` is the same decorator
+ * the HTTP side uses, and it is perfectly callable outside a request.
+ *
+ * Both halves stay nullable, and for the reason they always were: a connection
+ * that opens with an expired cookie is unauthenticated for its whole life,
+ * which is what `CLIENT_REAUTH` exists to let the client fix.
+ */
+async function resolveUser(app: FastifyInstance, cookieHeader: string | null) {
+    if (!cookieHeader) return { user: null, auth: null };
+
+    const token = fastifyCookie.parse(cookieHeader)["access_token"];
+    if (!token) return { user: null, auth: null };
+
+    try {
+        const auth = app.jwt.verify<AuthPayload>(token);
+        const user = await app.repository.users.findById(BigInt(auth.sub));
+
+        return { user: user ?? null, auth };
+    } catch {
+        /* Swallowed exactly as the hook swallows it: no cookie, an expired one
+         * and a forged one all arrive here as "not signed in". */
+        return { user: null, auth: null };
+    }
+}
+
+export const websocket = fp(
+    async function websocket(app) {
+        if (
+            pow.tierThresholdIsUnconditional(
+                config.security.pow.lockoutTierThreshold,
+            )
+        ) {
+            app.log.warn(
+                { threshold: config.security.pow.lockoutTierThreshold },
+                "pow.lockout_tier_threshold_unconditional",
+            );
+        }
+
+        const server = Bun.serve<SocketState, never>({
+            port: config.socketPort,
+
+            async fetch(request, server) {
+                const url = new URL(request.url);
+                if (url.pathname !== "/socket")
+                    return new Response(null, { status: 404 });
+
+                const ip = ipFromHeaders(
+                    request.headers,
+                    server.requestIP(request)?.address ?? "unknown",
+                );
+
+                const origin = request.headers.get("origin");
+                if (origin !== config.frontend.origin) {
+                    /* A *missing* Origin is a script: every browser sends one
+                     * on an upgrade, so that one still costs a strike. A
+                     * *mismatched* one is a real browser pointed at the wrong
+                     * host - a preview deploy, a stale bookmark, www vs apex -
+                     * and striking it was a trap: the upgrade is refused at
+                     * HTTP, so the browser reports only close code 1006 and the
+                     * frontend retries it like any other dropped connection,
+                     * walking the address up the escalation curve to the
+                     * half-hour cap over a URL the player cannot see is wrong.
+                     * The 403 alone already costs the caller everything the
+                     * strike was buying. */
+                    if (!origin) violation(ip, "origin_missing", app.log);
+                    else app.log.warn({ ip, origin }, "ws.origin_mismatch");
+
+                    return new Response(null, { status: 403 });
+                }
+
+                const { user, auth } = await resolveUser(
+                    app,
+                    request.headers.get("cookie"),
+                );
+
+                const state = createSocketState({
+                    app,
+                    user,
+                    auth,
+                    ip,
+                    log: app.log,
+                });
+
+                if (server.upgrade(request, { data: state })) return undefined;
+
+                return new Response(null, { status: 400 });
+            },
+
+            websocket: {
+                maxPayloadLength: 512,
+                // Compression on 20-byte frames is CPU spent to save nothing.
+                perMessageDeflate: false,
+                /* The client pings every 5 seconds, so this is two dozen missed
+                 * pings before a socket is reaped. `ws` had no idle timeout at
+                 * all, and a connection whose owner walked into a tunnel sat
+                 * there until TCP noticed. */
+                idleTimeout: 120,
+                /* What the fanout used to check by hand on every frame,
+                 * enforced by the server itself at the moment of the write. */
+                backpressureLimit: config.security.websocket.maxBufferedBytes,
+                closeOnBackpressureLimit: true,
+
+                open(ws: Socket) {
+                    const state = ws.data;
+
+                    /* Checked here rather than before the upgrade because the
+                     * refusal has to be a *close code*: the lockout's remaining
+                     * milliseconds ride in the close reason so the client can
+                     * come back exactly when it expires, and an HTTP 403 would
+                     * reach the browser as a bare 1006. */
+                    const admitted = admit(state.connection.ip);
+                    if (!admitted.ok) {
+                        ws.close(admitted.code, admitted.reason);
+                        return;
+                    }
+
+                    state.slotHeld = true;
+                    openSocket(ws, state);
+                },
+
+                message(ws: Socket, message) {
+                    const state = ws.data;
+                    const binary = typeof message !== "string";
+                    const bytes = binary
+                        ? new Uint8Array(message)
+                        : new TextEncoder().encode(message);
+
+                    if (!state.solved) {
+                        if (!handleHandshake(ws, state, bytes)) return;
+                        register(ws, state);
+                        return;
+                    }
+
+                    handleEnvelope(ws, state, operations, bytes, binary);
+                },
+
+                close(ws: Socket, code, reason) {
+                    const state = ws.data;
+                    const { ip, user } = state.connection;
+
+                    /* Backpressure is the server's own doing now
+                     * (`closeOnBackpressureLimit` above), so it arrives here as
+                     * a close nobody asked for, with the queue still on the
+                     * socket. Counted and logged rather than left silent: a
+                     * player dropped for a slow link deserves an entry that
+                     * says so, and it is *not* a violation - being on a bad
+                     * connection is not something they control. */
+                    const buffered = ws.getBufferedAmount();
+                    if (
+                        buffered >= config.security.websocket.maxBufferedBytes
+                    ) {
+                        metrics.ws.backpressureDrops.inc();
+                        app.log.warn(
+                            { ip, bufferedAmount: buffered, code, reason },
+                            "ws.backpressure_drop",
+                        );
+                    }
+
+                    clients.all.delete(ws);
+                    // Only if the map still points at *this* socket: a
+                    // duplicate-session kick closes the old socket after the
+                    // new one has already claimed the slot, and an
+                    // unconditional delete here would drop the live
+                    // connection's entry on the kicked one's way out.
+                    if (user && clients.auth.get(user._id) === ws)
+                        clients.auth.delete(user._id);
+
+                    if (state.slotHeld) releaseIpSlot(ip);
+
+                    broadcastOnline();
+                    disposeSocketState(state);
+                },
+            },
+        });
+
+        app.log.info({ port: config.socketPort }, "ws.listening");
+
+        setFanout({
+            /* One frame, framed once, fanned out in native code. The loop this
+             * replaces cost ~11.5 µs per client per frame and was the ceiling
+             * everything else ran into - BENCHMARKS.md §8 and §9. */
+            publish(frame) {
+                const startedAt = performance.now();
+                const sent = server.publish(CANVAS_TOPIC, frame);
+
+                metrics.ws.framesSent.inc(clients.all.size);
+                if (sent > 0) metrics.ws.bytesSent.inc(sent);
+                metrics.ws.fanoutSeconds.observe(
+                    (performance.now() - startedAt) / 1000,
+                );
+            },
+        });
+
+        metrics.ws.clients.bind(() => clients.all.size);
+        metrics.ws.authenticated.bind(() => clients.auth.size);
+        /* The one gauge that walks every socket. It is a call each, no writes,
+         * and it happens once per scrape rather than per frame. */
+        metrics.ws.bufferedMax.bind(() => {
+            let most = 0;
+            for (const client of clients.all) {
+                const buffered = (client as Socket).getBufferedAmount();
+                if (buffered > most) most = buffered;
+            }
+            return most;
+        });
+
+        app.addHook("onClose", async () => {
+            server.stop(true);
+        });
+    },
+    { name: "websocket", dependencies: [] },
+);
+
+/**
+ * Puts a solved connection on the books, kicking whatever the same player had
+ * open before it.
+ */
+function register(socket: Socket, state: SocketState) {
+    socket.subscribe(CANVAS_TOPIC);
+    clients.all.add(socket);
+
+    const user = state.connection.user;
+
+    if (user) {
+        const existing = clients.auth.get(user._id);
+        if (existing && existing.readyState === SOCKET_OPEN)
+            existing.close(SocketCloseCode.DUPLICATE_SESSION);
+
+        clients.auth.set(user._id, socket);
+
+        /* A reload empties the client's countdown - it is held in memory - so
+         * without this the only way it learns it still owes a wait is by
+         * placing a pixel and being refused. One wasted click after every
+         * refresh. Sent only when something is actually owed: absent means
+         * "nothing", not "unknown".
+         *
+         * `timestamp` rides along for the same reason the ack's does: the
+         * deadline is in our clock, and the client re-anchors it against ours
+         * rather than trusting the two to agree. */
+        const until = cooldownUntil(user._id);
+        if (until !== undefined)
+            socket.send(
+                Envelope.encode({
+                    id: state.tid.nextId,
+                    timestamp: Date.now(),
+                    server: { user: { cooldownUntil: until } },
+                }).finish(),
+            );
+    }
+
+    broadcastOnline();
+}
+
+/**
+ * Shortest gap between two online-count broadcasts.
+ *
+ * The figure is a number in the header, so a second of lag in it is not
+ * something anyone can see - and what it buys is a bound on the one message
+ * here that is sent to *everybody*.
+ */
+const ONLINE_BROADCAST_MS = 1000;
+
+/* The last figure actually sent, so a connect or disconnect that does not move
+ * it - every anonymous socket, and the second tab of a signed-in player - stays
+ * off the wire instead of waking every client to tell it nothing changed. */
+let lastBroadcastOnline: number | null = null;
+
+/**
+ * Publishes the online count, at most once per `ONLINE_BROADCAST_MS`.
+ *
+ * Every other message this server sends goes to one socket. This one goes to
+ * all of them, and a burst of changes costs one fan-out per change - the shape
+ * that hurts precisely when there are most people to hurt. The realistic burst
+ * is not an attack but a season starting, a deploy, or a network blip
+ * reconnecting a stadium at once.
+ *
+ * Leading and trailing, which is es-toolkit's default: the first change on a
+ * quiet server still lands immediately, and the value the churn settles on is
+ * always the one clients are left holding.
+ *
+ * The de-duplication above runs *inside* the throttle rather than in front of
+ * it, so the trailing call reads the count as it is when it fires and stays
+ * silent if the burst came back to where it started.
+ */
+const broadcastOnline = throttle(() => {
+    const online = onlineCount();
+    if (online === lastBroadcastOnline) return;
+
+    lastBroadcastOnline = online;
+
+    broadcast(
+        Envelope.encode({
+            id: 0,
+            timestamp: Date.now(),
+            server: { state: { online } },
+        }).finish(),
+    );
+}, ONLINE_BROADCAST_MS);

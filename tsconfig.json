@@ -23,7 +23,7 @@
         "noUnusedParameters": false,
         "noPropertyAccessFromIndexSignature": false,
 
-        "types": ["bun", "ws", "uuid"],
+        "types": ["bun", "uuid"],
 
         "paths": {
             "@core/*": ["./src/core/*"],

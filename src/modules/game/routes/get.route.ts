@@ -1,5 +1,5 @@
 import type { RouteOptions } from "fastify";
-import { onlineCount } from "@core/app";
+import { onlineCount } from "@core/websocket";
 import { serializeGame } from "./serialize";
 
 export const get: RouteOptions = {

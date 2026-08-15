@@ -1,10 +1,11 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { clients } from "@core/app";
+import { clients } from "@core/websocket";
 import { NotAllowedError } from "../errors";
 import { EntityNotFoundError } from "@core/errors/api";
 import { Envelope } from "@proto";
 import { webhook } from "@utils";
+import { SOCKET_OPEN } from "@core/websocket/types";
 
 export const remove: RouteOptions<
     Server,
@@ -53,7 +54,7 @@ export const remove: RouteOptions<
         );
 
         const ws = clients.auth.get(player._id);
-        if (ws && ws.readyState === ws.OPEN) {
+        if (ws && ws.readyState === SOCKET_OPEN) {
             const message = Envelope.encode({
                 id: 0,
                 timestamp: Date.now(),

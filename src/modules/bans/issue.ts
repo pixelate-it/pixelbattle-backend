@@ -1,10 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import Long from "long";
-import { clients } from "@core/app";
+import { clients } from "@core/websocket";
 import { Envelope } from "@proto";
 import type { MongoUser } from "@modules/users";
 import { webhook } from "@utils";
 import type { MongoBan } from "./entity";
+import { SOCKET_OPEN } from "@core/websocket/types";
 
 /**
  * Records a ban, marks the player, tells them if they are connected, and posts
@@ -43,7 +44,7 @@ export async function issueBan(
     );
 
     const ws = clients.auth.get(player._id);
-    if (ws && ws.readyState === ws.OPEN) {
+    if (ws && ws.readyState === SOCKET_OPEN) {
         ws.send(
             Envelope.encode({
                 id: 0,

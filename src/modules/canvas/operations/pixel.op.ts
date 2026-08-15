@@ -1,4 +1,10 @@
-import { type WebSocketOperation } from "@core/app";
+import type {
+    AppSocket,
+    SocketConnection,
+    WebSocketOperation,
+} from "@core/websocket";
+// Leaf import: the barrel re-exports `./types` as types only, and this is a value.
+import { SOCKET_OPEN } from "@core/websocket/types";
 import { EntityNotFoundError } from "@core/errors/api";
 import { UserCooldownError, UserNotFoundError } from "@modules/users/errors.ws";
 import { PixelOutOfBoundsError } from "../errors.ws";
@@ -8,10 +14,8 @@ import { GameNotRunningError } from "@modules/game/errors.ws";
 import { GameStatus } from "@modules/game/entity";
 import { UserRole, type MongoUser } from "@modules/users";
 import { Envelope } from "@proto";
-import { getIpAddress, metrics, translate } from "@utils";
+import { metrics, translate } from "@utils";
 import type { PlacementPublisher } from "../publisher";
-import type { FastifyRequest } from "fastify";
-import type { WebSocket } from "@fastify/websocket";
 import type { TemporaryId } from "@utils";
 // Leaf import: the barrel pulls in the route tree, and this file is loaded from
 // the websocket plugin.
@@ -27,7 +31,7 @@ import { expectCooldown, timingPenalty } from "./timing";
  * business learning the season's state from which error it gets back, and a
  * closed season should cost no database round-trip.
  */
-async function authorize(request: FastifyRequest): Promise<MongoUser> {
+async function authorize(connection: SocketConnection): Promise<MongoUser> {
     /* Read once and guarded: `auth` is null whenever the token did not
      * verify at connect time, which an authenticated-looking client
      * reaches all on its own - the access token expires while the tab is
@@ -38,19 +42,28 @@ async function authorize(request: FastifyRequest): Promise<MongoUser> {
      * the ack the client was waiting on simply never came: five seconds
      * later it declared the connection dead and reconnected, into exactly
      * the same state. */
-    const auth = request.auth;
-    if (!auth?.sid || !request.user) throw new UserNotFoundError();
+    const auth = connection.auth;
+    if (!auth?.sid || !connection.user) throw new UserNotFoundError();
 
-    if (request.server.game.status !== GameStatus.Running)
+    if (connection.app.game.status !== GameStatus.Running)
         throw new GameNotRunningError();
 
-    const session = await request.server.repository.sessions.findById(
+    const session = await connection.app.repository.sessions.findById(
         BigInt(auth.sid),
     );
-    if (!session) throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
 
-    const user = await request.server.repository.users.findById(
-        request.user._id,
+    /* Both halves, not just existence. A token names a user *and* a session,
+     * and until this checked the pair, "your session was revoked" only meant
+     * "some session, belonging to anybody, is gone" - so a token pairing one
+     * account's `sub` with another's live `sid` was accepted as that account.
+     * Forging one needs the signing key, so this was never reachable from
+     * outside; it is checked because "this session is yours" is the invariant
+     * the revocation path is built on, not because an attacker had a way in. */
+    if (!session || session.userId !== connection.user._id)
+        throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
+
+    const user = await connection.app.repository.users.findById(
+        connection.user._id,
     );
     if (!user) throw new UserNotFoundError();
 
@@ -66,11 +79,11 @@ async function authorize(request: FastifyRequest): Promise<MongoUser> {
  */
 function charge(
     user: MongoUser,
-    request: FastifyRequest,
+    connection: SocketConnection,
     base: number,
 ): number | undefined {
     if (user.role < UserRole.Academy) {
-        const penalty = timingPenalty(user, request);
+        const penalty = timingPenalty(user, connection);
         const effective = base + penalty;
 
         cooldown.set(user._id, effective);
@@ -116,7 +129,7 @@ function announce({
     cooldownUntil: number | undefined;
     /** The envelope this answers. Nullable exactly as the wire type is. */
     correlationId: number | null | undefined;
-    socket: WebSocket;
+    socket: AppSocket;
     tid: TemporaryId;
     publisher: PlacementPublisher;
 }) {
@@ -124,7 +137,7 @@ function announce({
      * the database twice before getting here, which is time enough for the
      * player to have closed the tab, and there is no `error` listener on these
      * sockets to catch a write to a socket that has gone. */
-    if (socket.readyState === socket.OPEN)
+    if (socket.readyState === SOCKET_OPEN)
         socket.send(
             Envelope.encode({
                 id: tid.nextId,
@@ -147,8 +160,8 @@ function announce({
 
 export const pixel: WebSocketOperation = {
     payload: "pixel",
-    async handler({ message, socket, request, tid }) {
-        const user = await authorize(request);
+    async handler({ message, socket, connection, tid }) {
+        const user = await authorize(connection);
         if (user.banned) return;
 
         if (cooldown.has(user._id))
@@ -163,10 +176,10 @@ export const pixel: WebSocketOperation = {
             return console.error("Invalid pixel data");
         if (
             id < 0 ||
-            id >= request.server.canvas.width * request.server.canvas.height
+            id >= connection.app.canvas.width * connection.app.canvas.height
         )
             throw new PixelOutOfBoundsError(
-                request.server.canvas.width * request.server.canvas.height - 1,
+                connection.app.canvas.width * connection.app.canvas.height - 1,
             );
 
         /* No second existence check here. The bounds test above is the whole
@@ -179,17 +192,17 @@ export const pixel: WebSocketOperation = {
          * color to write, any pixels to write with it, and what to charge. A
          * season without modes returns the placement untouched. */
         const composed = composePlacement(
-            request.server.modes?.active() ?? [],
-            request.server.game.cooldown,
+            connection.app.modes?.active() ?? [],
+            connection.app.game.cooldown,
             { id, color, user },
         );
 
-        const cooldownUntil = charge(user, request, composed.cooldown);
+        const cooldownUntil = charge(user, connection, composed.cooldown);
 
         /* A season with the tag war off attributes nothing, so no tag can gain
          * ground on the canvas. Defensive `!== false`: a game document written
          * before the field existed is an enabled season. */
-        const tagsEnabled = request.server.game.tagsEnabled !== false;
+        const tagsEnabled = connection.app.game.tagsEnabled !== false;
 
         /* Staff carry their tag like anyone else. They already bypass the
          * cooldown, which is the advantage that actually matters; excluding
@@ -199,7 +212,7 @@ export const pixel: WebSocketOperation = {
          * routes/fill.route.ts). */
         const tag = tagsEnabled ? user.tag : null;
 
-        request.server.canvas.setPixel({
+        connection.app.canvas.setPixel({
             id,
             color: composed.color,
             tag,
@@ -209,7 +222,7 @@ export const pixel: WebSocketOperation = {
         /* Attributed to the player exactly as the pixel they aimed at is: an
          * extra is their placement too, just somewhere a mode decided. */
         for (const extra of composed.extra) {
-            request.server.canvas.setPixel({
+            connection.app.canvas.setPixel({
                 id: extra.id,
                 color: extra.color,
                 tag,
@@ -220,7 +233,7 @@ export const pixel: WebSocketOperation = {
         /* Modes that track what is on the canvas hear about it here. Optional
          * chaining for the same reason stats is: the operation has to keep
          * working without the plugin. */
-        request.server.modes?.notify(
+        connection.app.modes?.notify(
             new Set([id, ...composed.extra.map((extra) => extra.id)]),
         );
 
@@ -229,11 +242,11 @@ export const pixel: WebSocketOperation = {
          * heat map is deliberately *not* counted here - it follows flushes, so
          * that it matches a replay of the recording (see LiveStats). Optional
          * chaining: the operation must keep working without the stats plugin. */
-        request.server.stats?.live.record(user._id);
+        connection.app.stats?.live.record(user._id);
 
-        const { x, y } = request.server.canvas.startPointXY(id);
+        const { x, y } = connection.app.canvas.startPointXY(id);
 
-        request.server.log.info(
+        connection.log.info(
             {
                 x,
                 y,
@@ -241,7 +254,7 @@ export const pixel: WebSocketOperation = {
                 nickname: user.username,
                 tag: tag?.toString() ?? "-",
                 color: translate.string(composed.color),
-                ip: getIpAddress(request),
+                ip: connection.ip,
             },
             "pixel.place",
         );
@@ -253,7 +266,7 @@ export const pixel: WebSocketOperation = {
             correlationId: message.id,
             socket,
             tid,
-            publisher: request.server.publisher,
+            publisher: connection.app.publisher,
         });
     },
 };

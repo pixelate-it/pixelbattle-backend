@@ -367,7 +367,7 @@ above, but a real season is the only way to know.
 ## 8. What a broadcast costs
 
 Everything above measures one canvas. This section measures the other side of a
-placement: `broadcast()` (`src/utils/broadcast.ts`) walking `clients.all` and
+placement: `broadcast()` (then `src/utils/broadcast.ts`, now `src/core/websocket/broadcast.ts`) walking `clients.all` and
 calling `send()` once per socket, which is what `pixel.op.ts` does on **every**
 pixel.
 
@@ -510,12 +510,12 @@ the placing socket goes to every subscriber **except** the sender — checked
 directly, three subscribers, and the publisher receives nothing — which is the
 ack/copy split the closure exists to express.
 
-The cost is that it is not a drop-in. The upgrade path, the origin hook,
-`bindUser`, the PoW handshake and the close-code contract all live in a Fastify
-route today; moving to `Bun.serve` moves all of it. `publish()` is the larger
-factor of the two, but the two are independent and compose, so coalescing is
-still what to do first: it is a change inside `announce()`, it needs no new
-transport, and it is what removes the ceiling a season is actually hitting.
+**This shipped.** The socket is served by `Bun.serve` on its own port, every
+connection subscribes to one topic, and `broadcast()` publishes to it. What it
+cost is what the estimate said: the upgrade path, the origin check, `bindUser`,
+the PoW handshake and the close-code contract all moved out of the Fastify
+route, and `@fastify/websocket` and `ws` left the dependency list with them.
+What it bought is in §9.
 
 ### Caveats
 
@@ -586,6 +586,29 @@ protection against the second one**, and its symptom is silence.
   takes suspiciously long. Its sibling mistake was sampling the queue every Nth
   step, which past saturation samples about nine times and reports "no queue"
   when it means "never looked".
+
+### After the transport moved
+
+The fanout is `server.publish` on a `Bun.serve` listener now, not a loop over
+sockets. Same harness, same cooldown, same 15 s:
+
+| clients | offered | served before | served after | CPU after |
+| ------- | ------: | ------------: | -----------: | --------: |
+| 3,000   | 3,000/s |       2,994/s |      2,989/s |      104% |
+| 5,000   | 5,004/s |      **15/s** |  **4,987/s** |      101% |
+| 8,000   | 8,000/s |             — |      6,040/s |      100% |
+
+**The knee moved from ~3,000 to ~6,000**, and what happens past it changed
+shape: 8,000 players get 75% of their placements through, where 5,000 used to
+get 0.3%. Still no queue anywhere, still nothing dropped, still everybody
+connected.
+
+Twofold rather than the fifteenfold §8 measured per frame, and the reason is
+the one §8's last paragraph predicted: **the fanout is no longer what runs
+out.** The per-placement path is — one unicast ack encoded and written per
+placement, which at 6,000 placements a second is what now fills the core. That
+is an ordinary throughput problem in a handler rather than a quadratic one in
+the fanout, and it wants measuring on its own terms.
 
 ### What moves it
 

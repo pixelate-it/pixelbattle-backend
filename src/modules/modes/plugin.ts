@@ -1,7 +1,8 @@
 import fp from "fastify-plugin";
 import { ModeService } from "./service";
 // Leaf import, not the @core/app barrel - see the note on the cycle below.
-import { onlineCount } from "@core/app/websocket";
+// Leaf import: the barrel would close a cycle back through pixel.op.ts.
+import { onlineCount } from "@core/websocket/clients";
 
 declare module "fastify" {
     interface FastifyInstance {

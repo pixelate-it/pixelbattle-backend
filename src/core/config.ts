@@ -273,6 +273,15 @@ export const config = {
             ? parseInt(import.meta.env.MODES_STATE_PUSH_MS)
             : 15000,
     },
+    /* The WebSocket listens on its own port, served by Bun rather than by
+     * Fastify: `Bun.serve` can only upgrade a request that arrived at its own
+     * fetch handler, and its native topic publish is 15x cheaper per client
+     * than writing to sockets one at a time (BENCHMARKS.md §8). The ingress
+     * routes socket.<domain> here and everything else to LISTEN_PORT. */
+    socketPort: import.meta.env.SOCKET_PORT
+        ? parseInt(import.meta.env.SOCKET_PORT)
+        : 4080,
+
     expiresIn: 30000,
     syncTime: 15000,
 
