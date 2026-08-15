@@ -763,9 +763,9 @@ export class GameService {
      *
      * Throws rather than degrading: the caller asked to undo, and doing
      * something else instead is worse than doing nothing. A resize in the
-     * window is no longer one of the reasons - `planRollback` follows art
-     * through those by canonical coordinate - so what is left is a season with
-     * no recording to read.
+     * window is no longer one of the reasons - a pixel names a coordinate and
+     * a coordinate survives a resize - so what is left is a season with no
+     * recording to read.
      */
     private async revertMode(id: ModeId): Promise<number> {
         const canvas = this.canvas;

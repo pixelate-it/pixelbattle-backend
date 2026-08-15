@@ -164,8 +164,8 @@ export type RecordingEvent =
  * When a pixel in a delta was actually painted.
  *
  * `PixelData.offset` counts milliseconds back from the delta's own timestamp,
- * which is the flush rather than the placement. Absent - every recording
- * written before the field - the flush is the best answer available.
+ * which is the flush rather than the placement. Zero means the flush itself,
+ * and the flush is a real instant - the pixel was on the canvas by then.
  */
 export function pixelPlacedAt(
     deltaAt: number | null,
@@ -173,10 +173,10 @@ export function pixelPlacedAt(
 ): number | null {
     if (deltaAt === null) return null;
 
-    const offset = pixel.offset;
-    if (!offset) return deltaAt;
-
-    const placed = deltaAt - offset;
+    /* Zero is the delta's own timestamp, and since format v11 it is the only
+     * thing an undated pixel can say - `PixelData.offset` has no presence bit
+     * to distinguish "none recorded" with. */
+    const placed = deltaAt - (pixel.offset ?? 0);
 
     return placed > 0 ? placed : deltaAt;
 }

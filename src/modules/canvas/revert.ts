@@ -24,8 +24,8 @@ export interface RevertOutcome {
  * canvas lock, announce it - and the parts that differ (whether to ban, what to
  * log) stay with the caller.
  *
- * Throws rather than returning a failure: an expansion inside the window makes
- * the whole operation meaningless, not partially possible.
+ * Throws rather than returning a failure when the plan is too large to be a
+ * moderation action: a partial revert is a worse outcome than none.
  */
 export async function revertPixels(
     app: FastifyInstance,

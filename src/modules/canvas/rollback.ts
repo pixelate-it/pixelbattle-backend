@@ -17,10 +17,10 @@ export interface RestoredPixel {
     /**
      * The restored art's own placement time, exactly as the recording has it.
      *
-     * Real rather than a bound, which is the quiet dividend of replaying: the
-     * old plan reconstructed "the state at the cutoff" and could only ever say
-     * "no later than", where this one watches the placement happen and keeps
-     * the time it happened at.
+     * The dividend of replaying rather than reconstructing: this watches the
+     * placement happen and keeps the moment it happened at, where asking "what
+     * was the state at the cutoff" could only ever answer "no later than".
+     * Null for a pixel the replay never saw painted.
      */
     placedAt: number | null;
 }
@@ -31,8 +31,6 @@ export interface RollbackPlan {
 
 /** What the rollback compares its replay against. `CanvasService` satisfies it. */
 export interface LiveCanvas {
-    width: number;
-    height: number;
     contains(x: number, y: number): boolean;
     getColor(x: number, y: number): number;
     getPixel(x: number, y: number): PixelMeta | undefined;
@@ -47,20 +45,13 @@ const toBig = (value: Long | number | null | undefined): bigint | null => {
     return big === 0n ? null : big;
 };
 
-/**
- * The canvas as it is being rebuilt, in flat arrays.
- *
- * Flat rather than a `Map` of `PixelMeta` for the same reason the stats job
- * uses them: this holds one entry per addressable pixel for the length of a
- * replay, and objects would cost ~190 B each against 28 B here. See
- * BENCHMARKS.md §6.
- */
+/** One pixel as the replay last saw it. */
 interface Recorded {
     color: number;
-    author: bigint;
-    tag: bigint;
-    /** Epoch ms, or 0 for "never painted". */
-    at: number;
+    author: bigint | null;
+    tag: bigint | null;
+    /** Epoch ms, or null when the recording carried no time for it. */
+    at: number | null;
 }
 
 /**
@@ -95,9 +86,9 @@ type Frame = Map<number, Recorded>;
  * because the replay is following the same events the canvas itself followed.
  *
  * The cost is a full pass over the recording (~2.4 s at a million deltas, see
- * BENCHMARKS.md §1) and a canvas-sized set of flat arrays. Both are affordable
- * for something a moderator does once in a while, and neither grows with how
- * much damage there is to undo.
+ * BENCHMARKS.md §1) and a map holding whatever the file mentioned. Both are
+ * affordable for something a moderator does once in a while, and neither grows
+ * with how much damage there is to undo.
  *
  * The recording has to be flushed first: anything placed since the last delta
  * is on the live canvas but not in the file, and would read as a difference to
@@ -139,9 +130,9 @@ export async function planRollback(
 
         frame.set(key, {
             color: pixel.color ?? BLANK_COLOR,
-            author: toBig(pixel.author) ?? 0n,
-            tag: toBig(pixel.tag) ?? 0n,
-            at: at ?? 0,
+            author: toBig(pixel.author),
+            tag: toBig(pixel.tag),
+            at,
         });
     };
 
@@ -187,7 +178,12 @@ export async function planRollback(
     const restore: RestoredPixel[] = [];
 
     /** What a coordinate the replay never painted should end up as. */
-    const BLANK: Recorded = { color: BLANK_COLOR, author: 0n, tag: 0n, at: 0 };
+    const BLANK: Recorded = {
+        color: BLANK_COLOR,
+        author: null,
+        tag: null,
+        at: null,
+    };
 
     /* Walks what the recording mentioned rather than every addressable pixel:
      * the frame is sparse, and a pixel the file never mentions is one nobody
@@ -206,13 +202,11 @@ export async function planRollback(
         if (!live.contains(x, y)) continue;
 
         const meta = live.getPixel(x, y);
-        const wantAuthor = want.author || null;
-        const wantTag = want.tag || null;
 
         if (
             live.getColor(x, y) === want.color &&
-            (meta?.author ?? null) === wantAuthor &&
-            (meta?.tag ?? null) === wantTag
+            (meta?.author ?? null) === want.author &&
+            (meta?.tag ?? null) === want.tag
         )
             continue;
 
@@ -220,9 +214,9 @@ export async function planRollback(
             x,
             y,
             color: want.color,
-            author: wantAuthor,
-            tag: wantTag,
-            placedAt: want.at || null,
+            author: want.author,
+            tag: want.tag,
+            placedAt: want.at,
         });
     }
 

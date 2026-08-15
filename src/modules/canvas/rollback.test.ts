@@ -104,12 +104,6 @@ function liveFrom(events: RecordingEvent[]): LiveCanvas {
     }
 
     return {
-        get width() {
-            return width;
-        },
-        get height() {
-            return height;
-        },
         contains: (x, y) =>
             x >= minX && y >= minY && x < minX + width && y < minY + height,
         getColor: (x, y) => colors.get(pack(x, y)) ?? BLANK_COLOR,
