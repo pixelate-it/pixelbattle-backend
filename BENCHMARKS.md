@@ -19,24 +19,71 @@ resizes the canvas before the run starts.
 
 ## 1. Season loading (`RecordingService.recover`)
 
-Replaying the delta log on boot, onto a 1000×1000 canvas.
+Replaying the delta log on boot. Re-measured on the coordinate format, where a
+recording is a pure log of placements and there is nothing in the file to seek
+to - see §4.
 
-| deltas        | px/delta | total px |        file |      recover |
-| ------------- | -------: | -------: | ----------: | -----------: |
-| 1,000         |        1 |       1K |      0.0 MB |       396 ms |
-| 10,000        |        1 |      10K |      0.3 MB |       368 ms |
-| 100,000       |        1 |     100K |      2.6 MB |       534 ms |
-| **1,000,000** |    **1** |   **1M** | **25.6 MB** | **2,395 ms** |
-| 10,000        |      100 |       1M |     13.3 MB |     1,265 ms |
-| 1,000         |    1,000 |       1M |     13.2 MB |     1,176 ms |
+| canvas    | deltas | px/delta | total px |     file |      recover |
+| --------- | -----: | -------: | -------: | -------: | -----------: |
+| 200×200   |  1,000 |       20 |      20K |   0.5 MB |        76 ms |
+| 200×200   |  5,760 |       20 |     115K |   2.9 MB |       199 ms |
+| 500×500   |  5,760 |      100 |     576K |  14.4 MB |       995 ms |
+| 1000×1000 |  6,000 |      500 |       3M |  77.0 MB |     4,948 ms |
+| 1000×1000 |  6,000 |    1,000 |   **6M** | 156.9 MB | **9,606 ms** |
 
-A million deltas recovers in **~2.4 s**. Subtracting the ~375 ms canvas
-allocation, replay runs at roughly **500K chunks/s** or **1.1M pixels/s**.
+**Placements are what costs, not chunks.** The two 5,760-delta rows differ only
+in pixels per delta, and time tracks pixels almost exactly. The old measurement
+had framing dominating because it was taken at one pixel per delta, which no
+real season looks like.
 
-Chunk framing dominates at one pixel per delta: the same million pixels packed
-into realistically-sized ticks costs about half as much. For scale, one delta
-per `config.syncTime` means 1M deltas is ~173 days of continuous play — this is
-far past any real season, and loading is not a concern at any plausible size.
+The whole range is one line:
+
+```
+boot ≈ total placements / 620,000 per second
+```
+
+Independent of canvas size, delta count and file size - a pixel costs a decode,
+a `pack`, a Map entry and three array writes, and nothing else in the loop
+scales.
+
+### When this stops being free
+
+| season                             | placements |     boot |
+| ---------------------------------- | ---------: | -------: |
+| a real test season here (measured) |        29K |   ~50 ms |
+| 10 players, 1s cooldown, 7 days    |       6.0M |    ~10 s |
+| 50 players, 1s cooldown, 7 days    |        30M |    ~48 s |
+| r/place 2022, for scale            |       160M | ~4.3 min |
+
+A boot is a window with no server in it: a redeploy, and every crash. Five
+seconds nobody notices; a minute makes every deploy an outage.
+
+**At the scale this game actually runs at, loading is free** - two orders of
+magnitude short of mattering. It becomes worth fixing somewhere north of a
+sustained ten concurrent painters for a week.
+
+### The fix, when it is needed
+
+A **snapshot beside the file** - never in it. The recording keeps being a pure
+log; a sidecar holds a full canvas plus the byte offset it corresponds to, and
+boot loads the snapshot and replays only the deltas after it. Written every few
+minutes, boot becomes constant no matter how long the season has run.
+
+It is safe precisely because it is derived: missing, stale or corrupt, the
+reader falls back to replaying from byte 0 and is merely slow. Nothing in the
+format changes, and no reader that does not know about it is affected.
+
+Note what that is: the full-canvas keyframe, moved out of the format and into
+a file that gets overwritten. Removing it from the recording was right - inside
+the file it cost 91% of every season, forever, to buy nothing (§4). Beside the
+file it costs one snapshot at a time and buys the whole of this section.
+
+> **Sections 2 and 4-7 predate the coordinate change and the `Resize` chunk,
+> and some of what they measure no longer exists.** §4 measures a resize
+> keyframe, which is gone; §6.5 and §7 measure recording costs that moved with
+> it; §2's per-pixel memory changed when `PixelMeta` started carrying a
+> coordinate. Treat their numbers as history until they are re-run. §1, §3, §8
+> and §9 are current.
 
 ## 2. Canvas allocation and memory
 
