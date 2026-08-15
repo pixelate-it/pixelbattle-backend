@@ -1,0 +1,87 @@
+syntax = "proto3";
+
+package pixelbattle.recover;
+
+// The payload types are the recording's own, imported rather than restated. A
+// snapshot's Keyframe *is* a recording's Keyframe: two declarations that had to
+// stay identical would eventually not, and the failure would be a canvas that
+// recovers into something subtly other than what was recorded.
+import "record.proto";
+
+/**
+ * A canvas snapshot, written beside a recording so a restart does not have to
+ * replay it from byte 0.
+ *
+ * **Deliberately not part of the recording format.** molten never reads this
+ * and no second implementation ever will - it is a cache belonging to one
+ * writer's restart path, not a record of what a season was. Putting it in
+ * `molten/ore` would have meant every future reader carrying a message it must
+ * never produce, and a coordinated three-repo release to change a cache.
+ *
+ * The file is `<recording>.recover`, so which recording it belongs to is a fact
+ * about its name rather than a field anyone can get wrong.
+ *
+ * Everything about it is disposable. Missing, stale, from another build, or
+ * simply not parsing - a reader throws it away and replays, and is merely
+ * slower. Nothing here can make a recovery *wrong*, only fast, which is what
+ * makes it safe to add to a path that already works.
+ *
+ * Chunk order, in the same length-prefixed framing a recording uses:
+ *
+ *     RecoverPoint   (the bookmark; also what makes this not a recording)
+ *     Resize         (the window)
+ *     Keyframe       (the contents; may repeat)
+ */
+message RecoverChunk {
+    oneof payload {
+        RecoverPoint point = 1;
+
+        /* The window and the contents, in the order a reader applies them -
+         * the same two chunks, meaning the same two things, as in a recording.
+         *
+         * Keyframe may repeat, because a canvas larger than one chunk can hold
+         * is split rather than refused. Inside the recording that could not be
+         * done, which is why the chunk ceiling used to bound how large a canvas
+         * could ever be. */
+        molten.ore.Resize resize = 2;
+        molten.ore.Keyframe keyframe = 3;
+    }
+}
+
+// Where in the recording this snapshot was taken, and what the writer knew
+// there. Always the first chunk.
+message RecoverPoint {
+    /**
+     * Bumped whenever anything here changes meaning; a reader discards a
+     * snapshot it does not match.
+     *
+     * The same lesson as the recording's own version gate, with a different
+     * answer: a recording that cannot be read is an error, a cache that cannot
+     * be read is a cache miss. Without it, a schema change would decode an old
+     * file *successfully* into the new shape, with fields silently defaulted -
+     * which for a byte offset means resuming in the middle of a chunk.
+     */
+    uint32 version = 1;
+
+    uint64 timestamp = 2;
+
+    /**
+     * Bytes into the recording, past the last chunk this snapshot accounts for.
+     * A reader seeks here and replays only what follows.
+     *
+     * Checked against the recording's real length before it is trusted: a crash
+     * leaves a half-written tail that `init()` truncates away, and truncation
+     * moves the end of the file *backwards* past an offset already recorded.
+     */
+    uint64 byte_offset = 3;
+
+    /**
+     * What `Footer.total_pixels_placed` would say if the recording ended here.
+     *
+     * Not a convenience. The writer accumulates that counter and a reader
+     * rebuilds it by replaying every delta - so a reader that skips deltas
+     * loses it, and the season's footer would under-report by however much the
+     * snapshot covered.
+     */
+    uint64 total_pixels_placed = 4;
+}

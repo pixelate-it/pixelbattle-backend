@@ -9,8 +9,8 @@
     "scripts": {
         "prod": "bun run src/core/index.ts",
         "dev": "bun --watch run src/core/index.ts",
-        "proto:generate": "pbjs --no-convert -t static-module -w es6 -p proto -p molten/ore -o src/proto/proto.js molten/ore/*.proto proto/common/v1/*.proto && pbts -o src/proto/proto.d.ts src/proto/proto.js",
-        "proto:generate:build": "pbjs --no-convert -t static-module -w es6 -p proto -p molten/ore -o src/proto/proto.js molten/ore/*.proto proto/common/v1/*.proto",
+        "proto:generate": "pbjs --no-convert -t static-module -w es6 -p proto -p molten/ore -p schema -o src/proto/proto.js molten/ore/*.proto proto/common/v1/*.proto schema/*.proto && pbts -o src/proto/proto.d.ts src/proto/proto.js",
+        "proto:generate:build": "pbjs --no-convert -t static-module -w es6 -p proto -p molten/ore -p schema -o src/proto/proto.js molten/ore/*.proto proto/common/v1/*.proto schema/*.proto",
         "typecheck": "tsc --noEmit",
         "test": "bun test"
     },

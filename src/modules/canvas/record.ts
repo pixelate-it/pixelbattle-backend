@@ -1,12 +1,17 @@
-import { mkdir, open, opendir, stat, truncate } from "fs/promises";
+import { mkdir, open, opendir, rename, stat, truncate } from "fs/promises";
 import type { FileHandle } from "fs/promises";
 import { basename, join } from "path";
 import Long from "long";
 import type { FastifyBaseLogger } from "fastify";
-import { RecordingChunk, type Footer, type PixelData } from "@proto";
+import {
+    RecordingChunk,
+    RecoverChunk,
+    type Footer,
+    type PixelData,
+} from "@proto";
 import type { CanvasService } from "./service";
 import { config } from "@core/config";
-import { readRecording, type RecordingDefect } from "./reader";
+import { MAX_CHUNK_SIZE, readRecording, type RecordingDefect } from "./reader";
 import { unpackX, unpackY } from "./coordinates";
 
 /* molten.ore. 2 -> 3 when the header gained the game parameters, 3 -> 4 when
@@ -26,6 +31,27 @@ import { unpackX, unpackY } from "./coordinates";
 const FORMAT_VERSION = 7;
 
 const EXTENSION = ".mltn";
+
+/**
+ * Schema version of the snapshot beside a recording - see schema/recover.proto.
+ *
+ * Deliberately its own number, not FORMAT_VERSION. They mean different things:
+ * a recording this build cannot read is an error and stops the boot, a
+ * snapshot it cannot read is a cache miss and costs a full replay. Sharing one
+ * number would make a format bump silently throw away every cache, and a cache
+ * bump impossible to express.
+ */
+const RECOVER_VERSION = 1;
+
+// Written beside `<name>.mltn`, so which recording a snapshot belongs to is a
+// fact about its name rather than a field anyone can get wrong.
+const RECOVER_SUFFIX = ".recover";
+
+/* Pixels per keyframe chunk in a snapshot. A PixelData runs to ~34 bytes, so
+ * this is a comfortable fraction of the 64 MiB every reader here caps a chunk
+ * at - the point being that a canvas is split rather than refused, so the
+ * ceiling never becomes a bound on how large a canvas may be. */
+const SNAPSHOT_PIXELS = 500_000;
 
 // Only the "newest recording file" filename shape - epoch-ms timestamp plus the
 // extension. Anything else in the recordings directory (stray files, partial
@@ -56,7 +82,12 @@ const placedAtFrom = (
     offset: number | null | undefined,
 ): number | null => {
     if (base === null) return base;
-    if (!offset) return base;
+
+    /* `== null`, not falsy: an offset of **zero** is a claim - "exactly at the
+     * chunk's timestamp" - and it is the only way a bound-carrying chunk can
+     * hand back an exact time for a pixel painted in the same millisecond it
+     * was written. Read as absent it would downgrade that pixel to a bound. */
+    if (offset == null) return base;
 
     const placed = Math.abs(base) - offset;
 
@@ -73,8 +104,13 @@ const placedAtFrom = (
  * an exact one (negative, see `PixelMeta.placedAt`), or a clock that moved
  * backwards between the placement and the flush.
  *
- * Also undefined for zero, since an offset of zero *is* the chunk timestamp
- * and spending a byte to say so is waste.
+ * Zero is written rather than dropped. It costs a byte to say "exactly at the
+ * chunk's timestamp", and against a delta - whose own timestamp is already an
+ * exact time - that byte buys nothing. Against a snapshot it buys the
+ * difference between an exact time and a bound, because a snapshot hands its
+ * timestamp down as "no later than", and only an offset can sharpen that. A
+ * pixel painted inside the same millisecond as its flush is rare enough that
+ * the byte is not worth a second encoding rule.
  */
 const offsetFrom = (
     timestamp: number,
@@ -86,8 +122,10 @@ const offsetFrom = (
 
     /* uint32 on the wire. A flush is seconds apart, so anything beyond a few
      * days is a clock jump rather than a real gap - drop it instead of
-     * encoding a wrapped value. */
-    if (offset <= 0 || offset > 0xffffffff) return undefined;
+     * encoding a wrapped value. A *negative* offset is the clock having gone
+     * backwards between the placement and the flush, which is equally not a
+     * time this can express. */
+    if (offset < 0 || offset > 0xffffffff) return undefined;
 
     return offset;
 };
@@ -127,6 +165,15 @@ export class RecordingService {
     /* Byte offset just past the last chunk that parsed cleanly, so a corrupt
      * or half-written tail can be cut off before the file is appended to. */
     private recoveredBytes = 0;
+
+    /* Bytes written to the current recording. Tracked rather than stat'd,
+     * because a snapshot has to name an offset that is exactly a chunk
+     * boundary and only the writer knows where those are. */
+    private writtenBytes = 0;
+
+    /* When the last snapshot was taken, so `snapshotMs` means what it says
+     * regardless of how often a flush happens to land. */
+    private snapshotAt = 0;
 
     /**
      * Pixel changes written across this recording's deltas, for the footer.
@@ -174,6 +221,12 @@ export class RecordingService {
 
             this.file = await open(lastFile!, "a");
             this.filename = basename(lastFile!);
+
+            /* Where the file actually ends after the truncate above - the
+             * offset a snapshot names has to be a real chunk boundary in the
+             * file as it stands, not as it was before the tail came off. */
+            this.writtenBytes = this.recoveredBytes;
+            this.snapshotAt = Date.now();
 
             return;
         }
@@ -223,6 +276,13 @@ export class RecordingService {
         // Per file, not per process - this one starts empty.
         this.totalPixelsPlaced = 0;
 
+        /* Before the first chunk goes in, not after: a snapshot names a byte
+         * offset, and a counter reset once the header and the opening window
+         * were already written would name one short by exactly those two
+         * chunks - an offset landing inside a chunk rather than on a boundary. */
+        this.writtenBytes = 0;
+        this.snapshotAt = Date.now();
+
         await this.writeChunk(
             RecordingChunk.encode({
                 header: {
@@ -242,6 +302,13 @@ export class RecordingService {
          * the opening Resize establishes the window instead. molten requires it
          * to be chunk #2 and refuses to read a file without it. */
         await this.writeWindow();
+
+        /* A fresh recording starts at zero on both counters, and any snapshot
+         * beside the *old* file is now describing a season that is over. It is
+         * named after that file, so it cannot be mistaken for this one - it is
+         * dropped because leaving it costs disk for nothing. */
+        this.writtenBytes = 0;
+        this.snapshotAt = Date.now();
 
         this.logger.info(
             { file: filename, game: meta.gameId.toString() },
@@ -308,8 +375,18 @@ export class RecordingService {
         let resizes = 0;
         let footer: Footer | null = null;
 
+        /* Where the delta replay picks up. Zero means "from the top", which is
+         * every boot without a usable snapshot beside the file. */
+        let resumeAt = 0;
+        let consulted = false;
+
         this.recoveredBytes = 0;
 
+        /* Two passes over the same reader. The first stops at the header,
+         * because nothing about a file should be acted on before it has said
+         * who it is; the second replays from wherever that left the cursor -
+         * byte 0 without a snapshot, or past everything the snapshot already
+         * accounts for with one. */
         for await (const chunk of this.readChunks(filepath)) {
             if (chunk.header) {
                 version = chunk.header.version ?? undefined;
@@ -366,8 +443,37 @@ export class RecordingService {
                     return "rejected";
                 }
 
+                /* Only now, with the file's identity and version vouched
+                 * for, is a snapshot beside it worth reading: it describes
+                 * *this* recording, and trusting it before knowing that would
+                 * be trusting a cache to say who its own file is.
+                 *
+                 * Consulted once. The replay below starts over from byte 0
+                 * when there is nothing to resume from, and would otherwise
+                 * meet this header a second time. */
+                if (!consulted) {
+                    consulted = true;
+
+                    const snapshot = await this.applySnapshot(filepath);
+
+                    if (snapshot) {
+                        resumeAt = snapshot.offset;
+                        placed = snapshot.placed;
+                        sized = true;
+                    }
+
+                    break;
+                }
+
                 continue;
             }
+
+            break;
+        }
+
+        for await (const chunk of this.readChunks(filepath, resumeAt)) {
+            // Already vouched for above; the replay only cares about state.
+            if (chunk.header) continue;
 
             if (chunk.resize) {
                 const { width, height } = chunk.resize;
@@ -453,7 +559,8 @@ export class RecordingService {
         }
 
         /* Free after a crash: the counter the footer needs is the sum of every
-         * delta, and this walk just visited all of them. */
+         * delta, and this walk just visited all of them - or, with a snapshot,
+         * the ones after it plus what the snapshot carried. */
         this.totalPixelsPlaced = placed;
 
         this.logger.info(
@@ -580,8 +687,8 @@ export class RecordingService {
      * recovery state. `recoveredBytes` is the one thing that stays here:
      * `truncateTail` cuts the file at exactly the point this stops.
      */
-    private async *readChunks(filepath: string) {
-        this.recoveredBytes = 0;
+    private async *readChunks(filepath: string, start = 0) {
+        this.recoveredBytes = start;
 
         const defects: Record<RecordingDefect, string> = {
             length: "recording.corrupt_chunk_length",
@@ -590,6 +697,7 @@ export class RecordingService {
         };
 
         for await (const entry of readRecording(filepath, {
+            start,
             onDefect: (defect, detail) =>
                 this.logger.warn(detail, defects[defect]),
         })) {
@@ -649,6 +757,16 @@ export class RecordingService {
          * apart. Deltas are written once per config.syncTime, so syncing here
          * costs one flush every 15s and bounds crash loss to a single tick. */
         await this.file.datasync();
+
+        /* After the fsync, so the offset the snapshot names is one the
+         * recording is already durable up to - a snapshot pointing past what
+         * survived a crash would be discarded on the next boot, which is safe
+         * but wastes the thing it exists for. */
+        if (
+            config.recording.snapshotMs &&
+            timestamp - this.snapshotAt >= config.recording.snapshotMs
+        )
+            await this.writeSnapshot();
     }
 
     /**
@@ -662,6 +780,344 @@ export class RecordingService {
      */
     public async writeResize() {
         await this.writeWindow();
+    }
+
+    /**
+     * Pixels worth writing into a snapshot: everything a blank canvas would
+     * not already have. A reader fills a fresh canvas with white, so white
+     * pixels nobody has touched are pure padding.
+     *
+     * @param timestamp the enclosing chunk's own timestamp, which every offset
+     * below counts back from - so it has to be the value the chunk is actually
+     * written with, not a second `Date.now()`.
+     *
+     * The offsets are what keep a snapshot from flattening the season's
+     * history: it restates the whole canvas, and without them every pixel in
+     * it comes back from a recovery bounded by the moment the snapshot was
+     * taken rather than stamped with when it was really painted.
+     */
+    private sparsePixels(timestamp: number) {
+        const pixels: PixelData[] = [];
+
+        for (const [, pixel] of this.canvas.pixels) {
+            const color = this.canvas.getColor(pixel.x, pixel.y);
+
+            if (
+                pixel.author === null &&
+                pixel.tag === null &&
+                color === 0xffffff
+            )
+                continue;
+
+            pixels.push({
+                x: pixel.x,
+                y: pixel.y,
+                color,
+                author: toLong(pixel.author),
+                tag: toLong(pixel.tag),
+                /* Undefined for a pixel whose own time is only a bound - see
+                 * offsetFrom. An offset says "exactly this long ago", and
+                 * there is no way to write a bound as one. */
+                offset: offsetFrom(timestamp, pixel.placedAt),
+            });
+        }
+
+        return pixels;
+    }
+
+    /** Path of the snapshot beside a recording. */
+    private recoverPath(filepath: string) {
+        return filepath + RECOVER_SUFFIX;
+    }
+
+    /**
+     * Writes the canvas beside the recording, so the next boot replays only
+     * what came after it.
+     *
+     * Called from the flush path once `snapshotMs` has elapsed. Everything it
+     * reads off the canvas is read synchronously, under the caller's
+     * `exclusive()` hold, because a canvas half-written into a snapshot is a
+     * canvas that recovers wrong - and the encode and the write, which are the
+     * slow parts, happen after.
+     *
+     * Written to a temporary path and renamed over the old one. A snapshot
+     * interrupted halfway is not a shorter snapshot, it is a plausible file
+     * describing a canvas that never existed; rename is what makes the
+     * replacement atomic to a reader.
+     *
+     * Every failure here is swallowed and logged. A missing snapshot costs a
+     * slower boot and nothing else, which is the whole reason this is safe to
+     * put on the flush path at all.
+     */
+    private async writeSnapshot() {
+        if (!this.filename || !config.recording.snapshotMs) return;
+
+        const path = join(config.recording.dir, this.filename);
+        const offset = this.writtenBytes;
+        const placed = this.totalPixelsPlaced;
+        const timestamp = Date.now();
+
+        // Under the caller's lock; see above.
+        const pixels = this.sparsePixels(timestamp);
+        const window = {
+            width: this.canvas.width,
+            height: this.canvas.height,
+            minX: this.canvas.minX,
+            minY: this.canvas.minY,
+        };
+
+        this.snapshotAt = timestamp;
+
+        try {
+            const chunks: Uint8Array[] = [
+                RecoverChunk.encode({
+                    point: {
+                        version: RECOVER_VERSION,
+                        timestamp: Long.fromNumber(timestamp),
+                        byteOffset: Long.fromNumber(offset),
+                        totalPixelsPlaced: Long.fromNumber(placed),
+                    },
+                }).finish(),
+                RecoverChunk.encode({
+                    resize: {
+                        timestamp: Long.fromNumber(timestamp),
+                        ...window,
+                    },
+                }).finish(),
+            ];
+
+            /* Split rather than refused: one chunk is capped at 64 MiB by
+             * every reader here, and a keyframe carries contents only, so
+             * applying several in a row is exactly applying one. */
+            for (let at = 0; at < pixels.length; at += SNAPSHOT_PIXELS) {
+                chunks.push(
+                    RecoverChunk.encode({
+                        keyframe: {
+                            timestamp: Long.fromNumber(timestamp),
+                            pixels: pixels.slice(at, at + SNAPSHOT_PIXELS),
+                        },
+                    }).finish(),
+                );
+            }
+
+            const framed = chunks.map((chunk) => {
+                const buf = Buffer.allocUnsafe(4 + chunk.byteLength);
+
+                buf.writeUInt32BE(chunk.byteLength);
+                buf.set(chunk, 4);
+
+                return buf;
+            });
+
+            const temporary = `${this.recoverPath(path)}.${timestamp}`;
+
+            await Bun.write(temporary, new Blob(framed));
+            await rename(temporary, this.recoverPath(path));
+
+            this.logger.debug(
+                { file: this.filename, offset, pixels: pixels.length },
+                "recording.snapshot_written",
+            );
+        } catch (err) {
+            this.logger.warn(
+                { err, file: this.filename },
+                "recording.snapshot_failed",
+            );
+        }
+    }
+
+    /**
+     * Reads the snapshot beside a recording, if there is one worth trusting.
+     *
+     * Returns null for every kind of doubt - absent, from another build, or
+     * naming an offset the recording does not reach - and null costs a full
+     * replay and nothing else. That asymmetry is the whole design: a snapshot
+     * can only ever make a boot faster, never make it wrong.
+     */
+    private async readSnapshot(filepath: string, size: number) {
+        if (!config.recording.snapshotMs) return null;
+
+        let bytes: Buffer;
+
+        try {
+            bytes = await Bun.file(this.recoverPath(filepath))
+                .bytes()
+                .then(Buffer.from);
+        } catch {
+            // No snapshot, which is the ordinary state of a fresh recording.
+            return null;
+        }
+
+        const pixels: PixelData[] = [];
+        let point: { offset: number; placed: number; at: number } | null = null;
+        let window: {
+            width: number;
+            height: number;
+            minX: number;
+            minY: number;
+        } | null = null;
+
+        let at = 0;
+
+        while (at + 4 <= bytes.length) {
+            const length = bytes.readUInt32BE(at);
+            at += 4;
+
+            if (!length || at + length > bytes.length) break;
+
+            let chunk;
+            try {
+                chunk = RecoverChunk.decode(bytes.subarray(at, at + length));
+            } catch {
+                break;
+            }
+            at += length;
+
+            if (chunk.point) {
+                /* A cache from a build that meant something else by these
+                 * bytes. Discarded rather than refused - see RECOVER_VERSION. */
+                if (chunk.point.version !== RECOVER_VERSION) return null;
+
+                point = {
+                    offset: Number(chunk.point.byteOffset ?? 0),
+                    placed: Number(chunk.point.totalPixelsPlaced ?? 0),
+                    /* Every pixel's `offset` was measured back from this, so
+                     * applying the snapshot against any other instant silently
+                     * relocates the whole season's placement times. */
+                    at: Number(fromLong(chunk.point.timestamp) ?? 0n),
+                };
+            }
+
+            if (chunk.resize)
+                window = {
+                    width: chunk.resize.width ?? 0,
+                    height: chunk.resize.height ?? 0,
+                    minX: chunk.resize.minX ?? 0,
+                    minY: chunk.resize.minY ?? 0,
+                };
+
+            if (chunk.keyframe) pixels.push(...(chunk.keyframe.pixels ?? []));
+        }
+
+        if (!point || !window || !window.width) return null;
+
+        /**
+         * The offset has to be a chunk boundary, and nothing but the file can
+         * confirm that.
+         *
+         * Past the end is the obvious way to be wrong: a crash leaves a
+         * half-written tail, `init()` truncates it away, and truncation moves
+         * the end of the file backwards past an offset already recorded. The
+         * quieter way is an offset that is merely *not a boundary* - the
+         * framing is self-delimiting forwards only, so resuming inside a chunk
+         * reads its body as a length prefix and gets a plausible enormous
+         * number rather than an error.
+         *
+         * That mattered more than it sounds: a resumed replay that fell over
+         * left `recoveredBytes` short, and `init()` truncates the recording to
+         * `recoveredBytes`. A bad offset did not cost a slow boot, it cost the
+         * end of the season. Probed here so that it costs neither.
+         */
+        if (!(await this.isChunkBoundary(filepath, point.offset, size))) {
+            this.logger.warn(
+                { file: basename(filepath), offset: point.offset, size },
+                "recording.snapshot_offset_unusable",
+            );
+
+            return null;
+        }
+
+        return { ...point, window, pixels };
+    }
+
+    /**
+     * Whether a chunk starts exactly at `offset`.
+     *
+     * The end of the file counts: a snapshot taken after the last delta names
+     * the end, and there is simply nothing left to replay.
+     */
+    private async isChunkBoundary(
+        filepath: string,
+        offset: number,
+        size: number,
+    ) {
+        if (offset > size) return false;
+        if (offset === size) return true;
+        if (offset + 4 > size) return false;
+
+        const handle = await open(filepath, "r").catch(() => null);
+        if (!handle) return false;
+
+        try {
+            const prefix = Buffer.allocUnsafe(4);
+            await handle.read(prefix, 0, 4, offset);
+
+            const length = prefix.readUInt32BE(0);
+
+            // The same bounds every reader here treats as corruption.
+            if (!length || length > MAX_CHUNK_SIZE) return false;
+            if (offset + 4 + length > size) return false;
+
+            /* Length alone can be plausible by accident, so the body has to
+             * decode as well. Together those are enough: a mid-chunk offset
+             * that survives both is not something a real file produces. */
+            const body = Buffer.allocUnsafe(length);
+            await handle.read(body, 0, length, offset + 4);
+
+            RecordingChunk.decode(body);
+
+            return true;
+        } catch {
+            return false;
+        } finally {
+            await handle.close();
+        }
+    }
+
+    /**
+     * Puts the canvas into the state a snapshot describes, if one is worth
+     * trusting, and says where the recording should be picked up from.
+     *
+     * Null for every kind of doubt, and null costs a full replay - which is
+     * the property that makes this safe to have at all. A snapshot can make a
+     * boot faster; it has no way to make one wrong.
+     */
+    private async applySnapshot(filepath: string) {
+        const size = await stat(filepath).then(
+            (info) => info.size,
+            () => 0,
+        );
+
+        const snapshot = await this.readSnapshot(filepath, size);
+        if (!snapshot) return null;
+
+        const { window, pixels, offset, placed, at } = snapshot;
+
+        this.canvas.reset(window.width, window.height, {
+            x: window.minX,
+            y: window.minY,
+        });
+
+        /* The same call the replay makes for a keyframe, with the same bound,
+         * and against the snapshot's *own* timestamp rather than now: a pixel's
+         * `offset` counts back from the moment the snapshot was written, so any
+         * other base moves the whole season's placement times by the age of the
+         * cache. A snapshot proves a pixel existed by then, and says when it
+         * was really painted only where it carried an offset. */
+        this.applyPixels(pixels, at ? -at : null);
+
+        this.logger.info(
+            {
+                file: basename(filepath),
+                offset,
+                of: size,
+                pixels: pixels.length,
+                skipped: `${((offset / (size || 1)) * 100) | 0}%`,
+            },
+            "recording.snapshot_applied",
+        );
+
+        return { offset, placed };
     }
 
     /**
@@ -712,6 +1168,12 @@ export class RecordingService {
         buf.set(data, 4);
 
         await this.file.write(buf);
+
+        /* Counted here and nowhere else: a snapshot names a byte offset, and
+         * it has to be a chunk boundary. The framing is self-delimiting
+         * forwards only, so an offset landing mid-chunk decodes garbage rather
+         * than failing. */
+        this.writtenBytes += buf.byteLength;
     }
 
     /**

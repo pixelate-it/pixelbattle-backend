@@ -83,9 +83,9 @@ async function chunks(dir: string, filename: string) {
     return decoded;
 }
 
-async function only(dir: string) {
+async function only(dir: string, suffix = ".mltn") {
     const { readdir } = await import("fs/promises");
-    return (await readdir(dir)).filter((name) => name.endsWith(".mltn")).sort();
+    return (await readdir(dir)).filter((name) => name.endsWith(suffix)).sort();
 }
 
 let dir: string;
@@ -397,13 +397,41 @@ describe("RecordingService per-pixel offsets", () => {
         );
     });
 
-    test("omits the offset when it would say nothing", async () => {
+    /**
+     * Zero is a claim, not an absence: "exactly at the chunk's timestamp".
+     *
+     * Against a delta it says nothing the delta's own timestamp does not
+     * already say, and it used to be dropped for that reason. It is written
+     * now because a *snapshot* hands its timestamp down as a bound - "no later
+     * than" - and an offset is the only thing that can sharpen that back to an
+     * exact time for a pixel painted in the same millisecond.
+     */
+    test("writes a zero offset rather than dropping it", async () => {
         const canvas = makeCanvas(4, 4);
         const recording = await attach(canvas);
 
         setSystemTime(PAINTED);
-        // Placed and flushed at the same instant - the chunk timestamp says it.
         canvas.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
+        await canvas.flush();
+
+        const filename = recording.filename!;
+        await recording.close();
+
+        const [delta] = (await chunks(dir, filename)).filter((c) => c.delta);
+
+        expect(delta!.delta!.changes![0]!.offset).toBe(0);
+    });
+
+    /* A clock that went backwards between the placement and the flush. An
+     * offset counts back from the chunk, so there is no such offset to write. */
+    test("omits the offset when the clock moved backwards", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+
+        setSystemTime(new Date(PAINTED.getTime() + 5_000));
+        canvas.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
+
+        setSystemTime(PAINTED);
         await canvas.flush();
 
         const filename = recording.filename!;
@@ -537,6 +565,184 @@ describe("RecordingService.recover placement times", () => {
 
         expect(second.getPixel(1, 1)!.author).toBe(4n);
         expect(second.getPixel(1, 1)!.placedAt).toBe(REPAINTED.getTime());
+    });
+});
+
+describe("RecordingService snapshots", () => {
+    /* Non-zero on purpose: setSystemTime(new Date(0)) does not engage Bun's
+     * fake clock. */
+    const AT = new Date("2026-07-26T15:00:00.000Z");
+
+    afterEach(() => setSystemTime());
+
+    const withSnapshots = async (ms: number, run: () => Promise<void>) => {
+        const previous = config.recording.snapshotMs;
+        config.recording.snapshotMs = ms;
+        setSystemTime(AT);
+
+        try {
+            await run();
+        } finally {
+            config.recording.snapshotMs = previous;
+            setSystemTime();
+        }
+    };
+
+    /** Moves the clock on, so the next flush is past the snapshot interval. */
+    const later = (seconds: number) =>
+        setSystemTime(new Date(AT.getTime() + seconds * 1000));
+
+    /**
+     * The whole point: a restart replays what came after the snapshot instead
+     * of the season from byte 0. Boot costs about a second per 620,000
+     * placements (BENCHMARKS §1), and this is what bounds it.
+     */
+    test("recovers the canvas without replaying what came before", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await first.flush();
+
+            // Past the interval, so this flush leaves a snapshot behind.
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+
+            later(120);
+            first.setPixel({
+                x: 3,
+                y: 3,
+                color: 0x0000ff,
+                author: 7n,
+                tag: null,
+            });
+            await first.flush();
+            await one.close();
+
+            expect((await only(dir, ".mltn.recover")).length).toBe(1);
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            // Everything, whichever side of the snapshot it was written.
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0x00ff00);
+            expect(second.getColor(3, 3)).toBe(0x0000ff);
+            expect(second.getPixel(1, 1)!.author).toBe(9n);
+        });
+    });
+
+    /* A snapshot is a cache, so every doubt about it costs a full replay and
+     * nothing else. That asymmetry is what makes it safe to have at all. */
+    test("falls back to a full replay when the snapshot is unusable", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await first.flush();
+
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+            await one.close();
+
+            const [snapshot] = await only(dir, ".mltn.recover");
+            await writeFile(
+                join(dir, snapshot!),
+                Buffer.from("not a snapshot"),
+            );
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0x00ff00);
+        });
+    });
+
+    /* The counter the footer carries is rebuilt by replaying every delta, so a
+     * reader that skips some has to be handed what they came to - or the
+     * season under-reports itself by however much the snapshot covered. */
+    test("carries the placement count across the part it skipped", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            let at = 0;
+            for (const [x, y] of [
+                [0, 0],
+                [1, 0],
+                [2, 0],
+            ] as const) {
+                later((at += 60));
+                first.setPixel({
+                    x,
+                    y,
+                    color: 0x112233,
+                    author: 9n,
+                    tag: null,
+                });
+                await first.flush();
+            }
+            await one.close();
+
+            const second = makeCanvas(1, 1);
+            const two = await attach(second);
+
+            const filename = two.filename!;
+            await two.finalize();
+
+            const footer = (await chunks(dir, filename)).at(-1)!.footer!;
+
+            expect(footer.totalPixelsPlaced!.toString()).toBe("3");
+        });
+    });
+
+    test("writes none at all when the interval is zero", async () => {
+        await withSnapshots(0, async () => {
+            const canvas = makeCanvas(4, 4);
+            const recording = await attach(canvas);
+
+            later(600);
+            canvas.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await canvas.flush();
+            await recording.close();
+
+            expect(await only(dir, ".mltn.recover")).toEqual([]);
+        });
     });
 });
 

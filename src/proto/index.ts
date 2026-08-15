@@ -1,4 +1,4 @@
-import { common, molten } from "./proto";
+import { common, molten, pixelbattle } from "./proto";
 
 // common.v1
 
@@ -45,3 +45,13 @@ export type Keyframe = molten.ore.Keyframe.$Properties;
 export type Delta = molten.ore.Delta.$Properties;
 export type Footer = molten.ore.Footer.$Properties;
 export type PixelData = molten.ore.PixelData.$Properties;
+
+/* pixelbattle.recover - ours, not the format's. A snapshot beside a recording
+ * is a cache belonging to this writer's restart path; molten never reads one.
+ * See schema/recover.proto. */
+
+export const RecoverChunk = pixelbattle.recover.RecoverChunk;
+export const RecoverPoint = pixelbattle.recover.RecoverPoint;
+
+export type RecoverChunk = pixelbattle.recover.RecoverChunk.$Properties;
+export type RecoverPoint = pixelbattle.recover.RecoverPoint.$Properties;

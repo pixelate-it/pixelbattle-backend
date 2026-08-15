@@ -254,6 +254,20 @@ export const config = {
         // The season name lives on the game document now and reaches the
         // recording header through RecordingMeta, not from here.
         dir: import.meta.env.RECORDING_DIR ?? "./recordings",
+
+        /**
+         * How often a canvas snapshot is written beside the recording, so a
+         * restart replays only what came after it rather than the whole
+         * season. Zero disables it and boot goes back to a full replay.
+         *
+         * Boot costs about one second per 620,000 placements (BENCHMARKS §1),
+         * so this is what bounds it: five minutes of play, whatever the season
+         * has been doing for the last month. The cost of writing one is the
+         * canvas itself, which is why it is minutes rather than seconds.
+         */
+        snapshotMs: import.meta.env.RECORDING_SNAPSHOT_MS
+            ? parseInt(import.meta.env.RECORDING_SNAPSHOT_MS)
+            : 300_000,
     },
     avatars: {
         dir: import.meta.env.AVATARS_DIR ?? "./avatars",
