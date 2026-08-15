@@ -1,11 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { config } from "@core/config";
-import {
-    RollbackBanDurationError,
-    RollbackTooLargeError,
-    RollbackUnavailableError,
-} from "../errors";
+import { RollbackBanDurationError, RollbackUnavailableError } from "../errors";
 import { EntityNotFoundError } from "@core/errors/api";
 import { InvalidDateError, NotAllowedError } from "@modules/bans/errors";
 import { EndedError } from "@modules/game/errors";

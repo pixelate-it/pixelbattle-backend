@@ -10,7 +10,6 @@ const AT = 1_700_000_000_000;
  * same path a real season does. */
 const ALICE = 900_000_000_000_000_001n;
 const BOB = 900_000_000_000_000_002n;
-const CAROL = 900_000_000_000_000_003n;
 
 /** Feeds a hand-built event list - no filesystem, no database. */
 async function* stream(events: RecordingEvent[]) {

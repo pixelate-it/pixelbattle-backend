@@ -38,7 +38,7 @@ export class PlacementPublisher {
 
     constructor(
         private readonly canvas: CanvasService,
-        private readonly intervalMs: number,
+        intervalMs: number,
     ) {
         this.lag = new LagMonitor(intervalMs);
         this.throttled = throttle(() => this.flush(), intervalMs);

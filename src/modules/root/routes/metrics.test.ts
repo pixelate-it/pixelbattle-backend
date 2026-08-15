@@ -120,7 +120,7 @@ describe("metrics registry", () => {
 
             const [name] = line.split(/[ {]/);
             expect(body).toContain(
-                `# TYPE ${name.replace(/_(sum|count)$/, "")}`,
+                `# TYPE ${name!.replace(/_(sum|count)$/, "")}`,
             );
         }
     });

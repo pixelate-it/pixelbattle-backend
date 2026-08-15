@@ -4,7 +4,6 @@ import { TagDisbandCooldownError, TagNameTakenError } from "./errors";
 import { UserRole } from "@modules/users";
 import { post } from "./routes/post.route";
 
-const NOW = 1_800_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
 
 /**
