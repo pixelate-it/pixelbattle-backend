@@ -79,7 +79,7 @@ export const decay: GameMode<DecayConfig> = {
         const start = ((ctx.scratch.get(CURSOR) as number) ?? 0) % total;
         const cutoff = Date.now() - config.ageMs;
 
-        const changes: { id: number; color: number }[] = [];
+        const changes: { x: number; y: number; color: number }[] = [];
 
         for (let offset = 0; offset < slice; offset++) {
             if (changes.length >= config.maxPerTick) break;
@@ -88,7 +88,7 @@ export const decay: GameMode<DecayConfig> = {
             const meta = canvas.getPixel(id);
             if (!meta) continue;
 
-            const color = canvas.getColor(id);
+            const color = canvas.getColor(meta.x, meta.y);
             if (nearlyWhite(color)) continue;
 
             /* A bound rather than an instant means the pixel predates an
@@ -99,7 +99,11 @@ export const decay: GameMode<DecayConfig> = {
             const time = placementTime(meta.placedAt);
             if (!time?.exact || time.at > cutoff) continue;
 
-            changes.push({ id, color: step(color, config.stepFraction) });
+            changes.push({
+                x: meta.x,
+                y: meta.y,
+                color: step(color, config.stepFraction),
+            });
         }
 
         ctx.scratch.set(CURSOR, (start + slice) % total);

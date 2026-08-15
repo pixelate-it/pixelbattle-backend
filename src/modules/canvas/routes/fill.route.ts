@@ -7,6 +7,7 @@ import { GameStatus } from "@modules/game/entity";
 import { Envelope } from "@proto";
 import { getIpAddress, translate, webhook } from "@utils";
 import { broadcast } from "@core/websocket";
+import { pack } from "../coordinates";
 
 const MAX_FILL_AREA = 4096;
 
@@ -83,7 +84,7 @@ export const fill: RouteOptions<
         const filled = new Set<number>();
         for (let y = startY; y < endY; y++)
             for (let x = startX; x < endX; x++)
-                filled.add(canvas.startPoint({ x, y }));
+                filled.add(pack(x, y));
 
         request.server.modes?.notify(filled);
 

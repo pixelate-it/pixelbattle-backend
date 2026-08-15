@@ -7,6 +7,7 @@ import {
     type PixelMeta,
     type Point,
 } from "./types";
+import { pack, unpackX, unpackY } from "./coordinates";
 import { translate } from "@utils";
 import { config } from "@core/config";
 import type { RecordingService } from "./record";
@@ -227,32 +228,31 @@ export class CanvasService {
 
         const painted: number[] = [];
 
-        for (const [id, pixel] of this.pixels) {
+        for (const [key, pixel] of this.pixels) {
             if (
                 pixel.author === null &&
                 pixel.tag === null &&
-                this.getColor(id) === 0xffffff
+                this.getColor(pixel.x, pixel.y) === 0xffffff
             )
                 continue;
 
-            painted.push(id);
+            painted.push(key);
         }
 
-        /* Ids are y-major against one width, so ordering by id already orders
-         * by (y, x) - and subtracting a constant origin from both axes cannot
-         * reorder them. Sorting the ids is the same order as sorting the
-         * canonical pairs, for a fraction of the allocation. */
+        /* A packed key is y-major, so ordering by key already orders by
+         * (y, x) - which is what the digest is defined over. */
         painted.sort((a, b) => a - b);
 
         const buffer = Buffer.allocUnsafe(painted.length * RECORD);
 
-        for (const [index, id] of painted.entries()) {
-            const { x, y } = this.toCanonical(this.startPointXY(id));
+        for (const [index, key] of painted.entries()) {
+            const x = unpackX(key);
+            const y = unpackY(key);
             const at = index * RECORD;
 
             buffer.writeInt32LE(x, at);
             buffer.writeInt32LE(y, at + 4);
-            buffer.writeUInt32LE(this.getColor(id), at + 8);
+            buffer.writeUInt32LE(this.getColor(x, y), at + 8);
         }
 
         return Bun.hash.xxHash64(buffer);
@@ -393,56 +393,24 @@ export class CanvasService {
         const oldChanges = this.changes;
 
         const colors = new Uint8ClampedArray(width * height * bitPP).fill(255);
-        const pixels = new Map<number, PixelMeta>();
 
-        /* Undefined for anything being cut away, which is what makes the two
-         * loops below able to say "did this survive" without repeating the
-         * bounds arithmetic. */
-        const remap = (id: number): number | undefined => {
-            const x = (id % oldWidth) - cut.x;
-            const y = Math.floor(id / oldWidth) - cut.y;
-
-            if (x < 0 || y < 0 || x >= width || y >= height) return undefined;
-
-            return y * width + x;
-        };
-
-        for (let y = 0; y < height; y++) {
-            const srcRow = (y + cut.y) * oldWidth + cut.x;
-
-            // Whole surviving row of colors moves as one contiguous copy.
-            colors.set(
-                this.colors.subarray(srcRow * bitPP, (srcRow + width) * bitPP),
-                y * width * bitPP,
-            );
-        }
-
-        /* Walks what is painted rather than the surviving area: the map is
-         * sparse, so this is O(painted) either way round, and iterating it is
-         * also the only way to count what is being destroyed. */
         let destroyed = 0;
 
-        for (const [id, meta] of oldPixels) {
-            const moved = remap(id);
-
-            if (moved === undefined) {
+        /* Unlike a growth, a cut *loses* pixels - so the maps are filtered
+         * rather than left alone. What they are not is re-addressed: a
+         * coordinate that survives the cut keeps its key. */
+        const pixels = new Map<number, PixelMeta>();
+        for (const [key, meta] of oldPixels) {
+            if (!this.contains(meta.x, meta.y)) {
                 destroyed++;
                 continue;
             }
-
-            // Re-addressed in place; the old map is dropped whole below.
-            meta.id = moved;
-            pixels.set(moved, meta);
+            pixels.set(key, meta);
         }
 
         const changes = new Set<number>();
-        for (const id of oldChanges) {
-            const moved = remap(id);
-            /* A pending id that did not survive is dropped rather than
-             * remapped: there is no pixel for it to describe any more, and
-             * `writeDelta` would encode whatever now lives at that address. */
-            if (moved !== undefined) changes.add(moved);
-        }
+        for (const key of oldChanges)
+            if (this.contains(unpackX(key), unpackY(key))) changes.add(key);
 
         this.width = width;
         this.height = height;
@@ -585,10 +553,11 @@ export class CanvasService {
      */
     public setPixel(pixel: Pixel, at: number | null = Date.now()) {
         const { color, ...data } = pixel;
+        const key = pack(pixel.x, pixel.y);
 
-        this.setColor(data.id, color);
-        this.pixels.set(pixel.id, { ...data, placedAt: at });
-        this.changes.add(pixel.id);
+        this.setColor(pixel.x, pixel.y, color);
+        this.pixels.set(key, { ...data, placedAt: at });
+        this.changes.add(key);
     }
 
     public fillRegion(
@@ -607,7 +576,8 @@ export class CanvasService {
             for (let x = startX; x < endX; x++) {
                 this.setPixel(
                     {
-                        id: this.startPoint({ x, y }),
+                        x,
+                        y,
                         color,
                         author,
                         tag,
@@ -630,8 +600,18 @@ export class CanvasService {
     }
 
     /** Whether an id addresses a pixel on the canvas at its current size. */
-    public contains(id: number) {
-        return Number.isInteger(id) && id >= 0 && id < this.width * this.height;
+    public contains(x: number, y: number) {
+        const localX = x + this.originX;
+        const localY = y + this.originY;
+
+        return (
+            Number.isInteger(localX) &&
+            Number.isInteger(localY) &&
+            localX >= 0 &&
+            localY >= 0 &&
+            localX < this.width &&
+            localY < this.height
+        );
     }
 
     /**
@@ -650,12 +630,12 @@ export class CanvasService {
     public restore(pixel: Pixel, at: number | null) {
         const { color, ...data } = pixel;
 
-        this.setColor(data.id, color);
-        this.pixels.set(pixel.id, { ...data, placedAt: at });
+        this.setColor(pixel.x, pixel.y, color);
+        this.pixels.set(pack(pixel.x, pixel.y), { ...data, placedAt: at });
     }
 
-    public setColor(point: number, color: number) {
-        const index = this.startIndex(point);
+    public setColor(x: number, y: number, color: number) {
+        const index = this.startIndex(this.offsetOf(x, y));
         const [R, G, B] = translate.number(color);
 
         this.colors[index] = R;
@@ -667,8 +647,8 @@ export class CanvasService {
         this.dirty = true;
     }
 
-    public getColor(point: number) {
-        const index = this.startIndex(point);
+    public getColor(x: number, y: number) {
+        const index = this.startIndex(this.offsetOf(x, y));
 
         /* Read the channels directly instead of slicing: keyframes scan every
          * pixel on the canvas, and a copy per pixel is a lot of garbage. */
@@ -679,15 +659,15 @@ export class CanvasService {
         );
     }
 
-    public startPoint({ x, y }: Point) {
-        return x + y * this.width;
-    }
-
-    public startPointXY(point: number) {
-        return {
-            x: point % this.width,
-            y: Math.floor(point / this.width),
-        } as Point;
+    /**
+     * Where a coordinate lives in the flat colour buffer.
+     *
+     * Private on purpose: this is the one place the canvas' internal
+     * addressing exists, and the origin it folds in is nobody else's concern.
+     * Everything public speaks `(x, y)`.
+     */
+    private offsetOf(x: number, y: number) {
+        return (y + this.originY) * this.width + (x + this.originX);
     }
 
     private startIndex(point: number) {

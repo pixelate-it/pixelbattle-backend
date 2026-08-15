@@ -63,10 +63,28 @@ export async function aggregateSeason(
     let height = 0;
     let totalPlaced = 0;
 
+    /* The arrays are still flat - the memory argument above has not changed -
+     * so a coordinate has to become an index. The recording's own space is
+     * what indexes them: `minX`/`minY` track the furthest the canvas has ever
+     * reached, which is where a season expanded leftwards puts its origin. */
+    let minX = 0;
+    let minY = 0;
+
+    const index = (pixel: PixelData) => {
+        if (pixel.x == null || pixel.y == null) return null;
+
+        const x = pixel.x - minX;
+        const y = pixel.y - minY;
+
+        if (x < 0 || y < 0 || x >= width || y >= height) return null;
+
+        return y * width + x;
+    };
+
     /** Records ownership only - placements are counted separately. */
     const own = (pixel: PixelData) => {
-        const id = pixel.id;
-        if (id == null || id < 0 || id >= owner.length) return;
+        const id = index(pixel);
+        if (id == null) return;
 
         owner[id] = pixel.author == null ? NONE : toBig(pixel.author);
         ownerTag[id] = pixel.tag == null ? NONE : toBig(pixel.tag);
@@ -102,14 +120,15 @@ export async function aggregateSeason(
         if (event.type !== "delta") continue;
 
         for (const pixel of event.changes) {
-            if (pixel.id == null) continue;
+            const cell = index(pixel);
+            if (cell == null) continue;
 
             own(pixel);
 
             /* Counted for every change, authored or not: a moderator fill is
              * still activity on that pixel, and the heatmap is about where the
              * canvas is contested rather than who won it. */
-            heat.record(pixel.id);
+            heat.record(cell);
 
             /* An unauthored change is a moderator fill or a legacy record -
              * it still owns the pixel, but belongs to nobody's total. */

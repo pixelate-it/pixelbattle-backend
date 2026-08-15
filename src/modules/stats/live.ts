@@ -2,6 +2,7 @@ import { orderBy } from "es-toolkit";
 import type { CanvasService } from "@modules/canvas";
 import { readRecordingEvents, recordingPath } from "@modules/canvas/reader";
 import { Heatmap } from "./heatmap";
+import { pack } from "@modules/canvas/coordinates";
 
 export interface LiveStanding {
     user: bigint;
@@ -98,7 +99,8 @@ export class LiveStats {
                 if (event.type !== "delta") continue;
 
                 for (const pixel of event.changes) {
-                    if (pixel.id != null) this.heat.record(pixel.id);
+                    if (pixel.x != null && pixel.y != null)
+                        this.heat.record(pack(pixel.x, pixel.y));
                     if (pixel.author == null) continue;
 
                     const author =

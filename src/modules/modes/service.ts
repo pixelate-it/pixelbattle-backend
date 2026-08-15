@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { chunk } from "es-toolkit";
+import { unpackX, unpackY } from "@modules/canvas/coordinates";
 import { config } from "@core/config";
 import { Envelope, type ModeState } from "@proto";
 import { LagMonitor } from "@utils";
@@ -548,9 +549,13 @@ export class ModeService {
                     timestamp: Date.now(),
                     server: {
                         batch: {
-                            pixels: frame.map((id) => ({
-                                id,
-                                color: canvas.getColor(id),
+                            pixels: frame.map((key) => ({
+                                x: unpackX(key),
+                                y: unpackY(key),
+                                color: canvas.getColor(
+                                    unpackX(key),
+                                    unpackY(key),
+                                ),
                             })),
                         },
                     },

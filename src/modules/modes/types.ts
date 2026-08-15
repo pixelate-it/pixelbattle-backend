@@ -25,14 +25,9 @@ export type ReadonlyCanvas = Pick<
     | "pixels"
     | "getPixel"
     | "getColor"
-    | "startPoint"
-    | "startPointXY"
-    | "toCanonical"
-    | "toLocal"
+    | "contains"
     /* How far the canvas has already moved from the space the season started
-     * in. A mode that cuts the canvas needs it: the origin cannot go negative
-     * (both `Canvas.origin_x` and molten's are uint32), so this is the room
-     * left to cut. */
+     * in. A mode that cuts the canvas needs it: it is the room left to cut. */
     | "originX"
     | "originY"
 >;
@@ -121,14 +116,16 @@ export type ModeStopBehaviour = "freeze" | "release" | "revert";
 
 /** A placement a player is attempting, after bounds have been checked. */
 export interface Placement {
-    id: number;
+    x: number;
+    y: number;
     color: number;
     user: MongoUser;
 }
 
 /** One extra pixel a mode wants written alongside the player's. */
 export interface ExtraPixel {
-    id: number;
+    x: number;
+    y: number;
     color: number;
 }
 

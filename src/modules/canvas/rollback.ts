@@ -2,13 +2,15 @@ import Long from "long";
 import type { PixelData } from "@proto";
 import { pixelPlacedAt, type RecordingEvent } from "./reader";
 import type { PixelMeta } from "./types";
+import { pack, unpackX, unpackY } from "./coordinates";
 
 /** Color a pixel reverts to when nothing was ever painted there. */
 export const BLANK_COLOR = 0xffffff;
 
 /** One pixel, as it would look had the offender never painted. */
 export interface RestoredPixel {
-    id: number;
+    x: number;
+    y: number;
     color: number;
     author: bigint | null;
     tag: bigint | null;
@@ -31,8 +33,9 @@ export interface RollbackPlan {
 export interface LiveCanvas {
     width: number;
     height: number;
-    getColor(id: number): number;
-    getPixel(id: number): PixelMeta | undefined;
+    contains(x: number, y: number): boolean;
+    getColor(x: number, y: number): number;
+    getPixel(key: number): PixelMeta | undefined;
 }
 
 const toBig = (value: Long | number | null | undefined): bigint | null => {
@@ -52,82 +55,26 @@ const toBig = (value: Long | number | null | undefined): bigint | null => {
  * replay, and objects would cost ~190 B each against 28 B here. See
  * BENCHMARKS.md §6.
  */
-interface Frame {
-    width: number;
-    height: number;
-    originX: number;
-    originY: number;
-    colors: Uint32Array;
-    authors: BigUint64Array;
-    tags: BigUint64Array;
+interface Recorded {
+    color: number;
+    author: bigint;
+    tag: bigint;
     /** Epoch ms, or 0 for "never painted". */
-    times: Float64Array;
-}
-
-function blankFrame(
-    width: number,
-    height: number,
-    originX: number,
-    originY: number,
-): Frame {
-    const area = width * height;
-
-    return {
-        width,
-        height,
-        originX,
-        originY,
-        colors: new Uint32Array(area).fill(BLANK_COLOR),
-        authors: new BigUint64Array(area),
-        tags: new BigUint64Array(area),
-        times: new Float64Array(area),
-    };
+    at: number;
 }
 
 /**
- * Moves a frame into a new size, keeping every pixel where the artwork is.
+ * The canvas as the recording says it was, keyed by coordinate.
  *
- * A resize keyframe restates the whole canvas, but restating it here would
- * import the offender's pixels straight back - the keyframe is a snapshot, not
- * a diff, and there is nothing in it to subtract. So the geometry comes from
- * the keyframe and the *contents* stay ours: `canonical = local - origin`, so
- * the shift each pixel takes is exactly the change in origin, which the
- * keyframe carries.
+ * Flat typed arrays used to be worth it here - one entry per addressable pixel
+ * for the length of a replay, at 28 B against ~190 B for an object. They are
+ * gone because what they bought is gone with them: an array has to be indexed
+ * by a local offset, and a local offset moves on every resize, which is what
+ * `reframe` existed to undo. A map keyed by coordinate needs no such thing,
+ * and it is sparse - only what the recording actually mentions - so on any
+ * real season it holds far fewer entries than the canvas has pixels.
  */
-function reframe(
-    from: Frame,
-    width: number,
-    height: number,
-    originX: number,
-    originY: number,
-): Frame {
-    const to = blankFrame(width, height, originX, originY);
-
-    const dx = originX - from.originX;
-    const dy = originY - from.originY;
-
-    for (let y = 0; y < from.height; y++) {
-        const movedY = y + dy;
-        if (movedY < 0 || movedY >= height) continue;
-
-        for (let x = 0; x < from.width; x++) {
-            const movedX = x + dx;
-            if (movedX < 0 || movedX >= width) continue;
-
-            const at = y * from.width + x;
-            if (!from.times[at] && from.colors[at] === BLANK_COLOR) continue;
-
-            const moved = movedY * width + movedX;
-
-            to.colors[moved] = from.colors[at]!;
-            to.authors[moved] = from.authors[at]!;
-            to.tags[moved] = from.tags[at]!;
-            to.times[moved] = from.times[at]!;
-        }
-    }
-
-    return to;
-}
+type Frame = Map<number, Recorded>;
 
 /**
  * Rebuilds the canvas as it would be had one author never painted, and reports
@@ -165,8 +112,7 @@ export async function planRollback(
     let frame: Frame | null = null;
 
     const apply = (pixel: PixelData, at: number | null) => {
-        if (!frame || pixel.id == null) return;
-        if (pixel.id < 0 || pixel.id >= frame.colors.length) return;
+        if (!frame || pixel.x == null || pixel.y == null) return;
 
         /* The offender's own work, inside the window - left out, which is the
          * whole mechanism. A pixel with no time at all predates any window a
@@ -175,28 +121,21 @@ export async function planRollback(
         if (toBig(pixel.author) === offender && at !== null && at >= since)
             return;
 
-        frame.colors[pixel.id] = pixel.color ?? BLANK_COLOR;
-        frame.authors[pixel.id] = toBig(pixel.author) ?? 0n;
-        frame.tags[pixel.id] = toBig(pixel.tag) ?? 0n;
-        frame.times[pixel.id] = at ?? 0;
+        frame.set(pack(pixel.x, pixel.y), {
+            color: pixel.color ?? BLANK_COLOR,
+            author: toBig(pixel.author) ?? 0n,
+            tag: toBig(pixel.tag) ?? 0n,
+            at: at ?? 0,
+        });
     };
 
     for await (const event of events) {
         if (event.type === "resize") {
-            frame = frame
-                ? reframe(
-                      frame,
-                      event.width,
-                      event.height,
-                      event.originX,
-                      event.originY,
-                  )
-                : blankFrame(
-                      event.width,
-                      event.height,
-                      event.originX,
-                      event.originY,
-                  );
+            /* A resize used to mean rebuilding the whole frame at a new
+             * addressing. It now means nothing at all: a coordinate is a
+             * coordinate on either side of it, and the keyframe's pixels are
+             * applied below like any others. */
+            frame ??= new Map();
 
             /* Applied over the reframed contents rather than instead of them.
              * For everyone but the offender this is a no-op - the keyframe
@@ -223,35 +162,37 @@ export async function planRollback(
 
     if (!frame) return { restore: [] };
 
-    /* A recording always ends at the size the canvas is - every resize writes
-     * a keyframe - so a mismatch means a truncated file or one belonging to
-     * another season, and diffing two different canvases would "restore" every
-     * pixel on it to nonsense. */
-    if (frame.width !== live.width || frame.height !== live.height)
-        return { restore: [] };
-
     const restore: RestoredPixel[] = [];
 
-    for (let id = 0; id < frame.colors.length; id++) {
-        const meta = live.getPixel(id);
+    /* Walks what the recording mentioned rather than every addressable pixel:
+     * the frame is sparse now, and a pixel the file never mentions is one
+     * nobody painted, which the live canvas agrees about by definition. */
+    for (const [key, want] of frame) {
+        const x = unpackX(key);
+        const y = unpackY(key);
 
-        const wantAuthor = frame.authors[id] || null;
-        const wantTag = frame.tags[id] || null;
-        const wantColor = frame.colors[id]!;
+        /* Outside the canvas as it stands - a season that was cut, or a file
+         * belonging to somewhere else. Nothing to restore onto. */
+        if (!live.contains(x, y)) continue;
+
+        const meta = live.getPixel(key);
+        const wantAuthor = want.author || null;
+        const wantTag = want.tag || null;
 
         if (
-            live.getColor(id) === wantColor &&
+            live.getColor(x, y) === want.color &&
             (meta?.author ?? null) === wantAuthor &&
             (meta?.tag ?? null) === wantTag
         )
             continue;
 
         restore.push({
-            id,
-            color: wantColor,
+            x,
+            y,
+            color: want.color,
             author: wantAuthor,
             tag: wantTag,
-            placedAt: frame.times[id] || null,
+            placedAt: want.at || null,
         });
     }
 

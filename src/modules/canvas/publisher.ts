@@ -2,6 +2,7 @@ import { chunk, throttle, type ThrottledFunction } from "es-toolkit";
 import { Envelope } from "@proto";
 import { LagMonitor, metrics } from "@utils";
 import { broadcast } from "@core/websocket";
+import { unpackX, unpackY } from "./coordinates";
 import { BROADCAST_CHUNK } from "./types";
 import type { CanvasService } from "./service";
 import type { FastifyBaseLogger } from "fastify";
@@ -71,10 +72,16 @@ export class PlacementPublisher {
                     timestamp: Date.now(),
                     server: {
                         batch: {
-                            pixels: frame.map((id) => ({
-                                id,
-                                color: this.canvas.getColor(id),
-                            })),
+                            pixels: frame.map((key) => {
+                                const x = unpackX(key);
+                                const y = unpackY(key);
+
+                                return {
+                                    x,
+                                    y,
+                                    color: this.canvas.getColor(x, y),
+                                };
+                            }),
                         },
                     },
                 }).finish(),

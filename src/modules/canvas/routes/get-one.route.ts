@@ -13,6 +13,7 @@ const BLANK = Object.freeze({
 import { MODE_MANIFESTS, type ModeId } from "@shared";
 import { isSystemAuthor, SYSTEM_AUTHORS } from "@modules/modes/authors";
 import { placementTime } from "../types";
+import { pack } from "../coordinates";
 
 /** The manifest behind a reserved author id, if this build still has one. */
 function modeFor(author: bigint | null) {
@@ -67,28 +68,19 @@ export const getOne: RouteOptions<
     async handler(request, response) {
         const canvas = request.server.canvas;
 
-        let point;
-        if (request.query.id === undefined)
-            point = canvas.startPoint({
-                x: request.query.x!,
-                y: request.query.y!,
-            });
-        else point = request.query.id;
+        /* The id form is gone from the query: a pixel is named by its
+         * coordinates, and those are the ones a permalink carries. */
+        const x = request.query.x!;
+        const y = request.query.y!;
 
         /* Bounds first, contents second: a pixel nobody has ever painted is a
          * real pixel that happens to be white, and `pixels` no longer stores
-         * one. Only an id off the canvas is a 404. */
-        if (!canvas.contains(point)) throw new EntityNotFoundError("pixel");
+         * one. Only a coordinate off the canvas is a 404. */
+        if (!canvas.contains(x, y)) throw new EntityNotFoundError("pixel");
+
+        const point = pack(x, y);
 
         const pixel = canvas.getPixel(point) ?? BLANK;
-
-        /* The address that survives an expansion. A local (x, y) is a position
-         * in the current buffer, and an expansion anchored anywhere but
-         * top-left re-addresses every pixel on the canvas without moving any
-         * of the art - so a permalink has to be canonical. Signed: anything
-         * painted into space an expansion added on the left or top sits before
-         * the origin. */
-        const canonical = canvas.toCanonical(canvas.startPointXY(point));
 
         const placed = placementTime(pixel.placedAt);
 
@@ -113,8 +105,8 @@ export const getOne: RouteOptions<
             ...(request.query.id === undefined
                 ? { x: request.query.x, y: request.query.y }
                 : { id: request.query.id }),
-            canonicalX: canonical.x,
-            canonicalY: canonical.y,
+            canonicalX: x,
+            canonicalY: y,
             author: author && {
                 _id: author._id,
                 username: author.username,
@@ -132,7 +124,7 @@ export const getOne: RouteOptions<
              * ownership and membership fields that have no business on a public
              * pixel lookup. */
             tag: tag && { _id: tag._id, name: tag.name, color: tag.color },
-            color: request.server.canvas.getColor(point),
+            color: request.server.canvas.getColor(x, y),
             /* Numbers, not Dates: the preSerialization hook turns Dates into
              * epoch ms anyway, so the two are wire-identical. `placedAtExact`
              * is false when the time is only an upper bound - a pixel that came

@@ -7,6 +7,7 @@ import { RecordingChunk, type Footer, type PixelData } from "@proto";
 import type { CanvasService } from "./service";
 import { config } from "@core/config";
 import { readRecording, type RecordingDefect } from "./reader";
+import { unpackX, unpackY } from "./coordinates";
 
 /* molten.ore. 2 -> 3 when the header gained the game parameters, 3 -> 4 when
  * keyframes gained a canonical origin and a sealed recording gained a Footer,
@@ -345,10 +346,9 @@ export class RecordingService {
                      * Absent means zero - true of the opening keyframe, and
                      * the only answer available for a recording that predates
                      * the field, which never wrote the anchor down either. */
-                    this.canvas.setOrigin(
-                        chunk.keyframe.originX ?? 0,
-                        chunk.keyframe.originY ?? 0,
-                    );
+                    /* Nothing to restore: a coordinate in the file is
+                     * already the season's own, so a resize carries no offset
+                     * for a reader to re-apply. */
 
                     if (sized) resizes++;
                     sized = true;
@@ -510,10 +510,11 @@ export class RecordingService {
             /* Unreachable at runtime - non-optional proto3 scalars decode to 0,
              * never null - but the generated $Properties types both as
              * optional, so this is the narrowing that keeps them numbers. */
-            if (pixel.id == null || pixel.color == null) continue;
+            if (pixel.x == null || pixel.y == null || pixel.color == null)
+                continue;
 
             // Out of bounds for the size the recording itself declared.
-            if (!this.canvas.contains(pixel.id)) continue;
+            if (!this.canvas.contains(pixel.x, pixel.y)) continue;
 
             /* Through `restore` rather than by mutating what `getPixel`
              * returns: a blank pixel has nothing stored to mutate now that
@@ -521,7 +522,8 @@ export class RecordingService {
              * paint on one. */
             this.canvas.restore(
                 {
-                    id: pixel.id,
+                    x: pixel.x,
+                    y: pixel.y,
                     color: pixel.color,
                     author: fromLong(pixel.author),
                     tag: fromLong(pixel.tag),
@@ -580,10 +582,13 @@ export class RecordingService {
              * author is a smaller loss than a flush that throws and takes the
              * whole delta with it. */
             const pixel = this.canvas.getPixel(id);
+            const x = unpackX(id);
+            const y = unpackY(id);
 
             return {
-                id,
-                color: this.canvas.getColor(id),
+                x,
+                y,
+                color: this.canvas.getColor(x, y),
                 author: toLong(pixel?.author ?? null),
                 tag: toLong(pixel?.tag ?? null),
                 offset: offsetFrom(timestamp, pixel?.placedAt ?? null),
@@ -636,8 +641,8 @@ export class RecordingService {
     private sparsePixels(timestamp: number) {
         const pixels: PixelData[] = [];
 
-        for (const [id, pixel] of this.canvas.pixels) {
-            const color = this.canvas.getColor(id);
+        for (const [, pixel] of this.canvas.pixels) {
+            const color = this.canvas.getColor(pixel.x, pixel.y);
 
             if (
                 pixel.author === null &&
@@ -647,7 +652,8 @@ export class RecordingService {
                 continue;
 
             pixels.push({
-                id,
+                x: pixel.x,
+                y: pixel.y,
                 color,
                 author: toLong(pixel.author),
                 tag: toLong(pixel.tag),
@@ -685,12 +691,6 @@ export class RecordingService {
                     pixels: this.sparsePixels(timestamp),
                     width: this.canvas.width,
                     height: this.canvas.height,
-                    /* The anchor is not recoverable from the file - only its
-                     * result is - so a resize has to say where the artwork
-                     * ended up, or every canonical coordinate in the season
-                     * silently shifts at this chunk. */
-                    originX: this.canvas.originX,
-                    originY: this.canvas.originY,
                 },
             }).finish(),
         );
