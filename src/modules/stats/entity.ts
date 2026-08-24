@@ -45,6 +45,50 @@ export interface MongoUserSeasonStats {
      * just these OR'd together with the lifetime-only ones.
      */
     achievements: string;
+
+    /**
+     * Raw behavioural signals from `aggregate.ts` (plans/unsteady-hand-plan.md)
+     * - inputs to a future bot-detection pass, not a verdict of one.
+     *
+     * Absent on rows written before this shipped - never backfilled, same as
+     * `achievements` predating its own field. **Not one of these numbers means
+     * anything read alone**: every one of them needs `placed` (or `runOpportunities`
+     * for the colour signal) to judge whether there was enough data to say
+     * anything at all. Two placements of two different colours score the
+     * maximum possible entropy and zero repeats - identical to what a bot
+     * would produce - and that is not a bug in the numbers, it is why nothing
+     * in this codebase compares them to a bare threshold. Phase 5 of the plan
+     * is where that judgement gets made, against a real season's distribution,
+     * and it is a significance test (e.g. a binomial test on repeats against
+     * `runOpportunities`), not a cutoff on the value itself.
+     */
+    behavior?: {
+        /** Shannon entropy of their colour histogram, bits. See `colorEntropy`. */
+        colorEntropy: number;
+        /** Distinct colours placed - the base a proper test judges entropy against. */
+        distinctColors: number;
+
+        /** Placements whose colour repeated their immediately preceding one. */
+        sameColorRuns: number;
+        /** `placed - 1`, the number of chances a run had to happen at all. */
+        runOpportunities: number;
+
+        /** Population stddev of the gap between their own placements, ms. */
+        intervalStdDevMs: number | null;
+
+        /** Times they took back a pixel someone else had just taken from them. */
+        reclaimCount: number;
+        /** Of those, how many landed under `config.stats.reclaimFastThresholdMs`. */
+        fastReclaimCount: number;
+        /** Mean reaction time across every reclaim, ms. `null` if none happened. */
+        reclaimLatencyMeanMs: number | null;
+
+        /**
+         * max(|corr(order, x)|, |corr(order, y)|) - how strongly placement
+         * order predicts position. `null` below the two-placement floor.
+         */
+        trajectoryCorrelation: number | null;
+    };
 }
 
 /**

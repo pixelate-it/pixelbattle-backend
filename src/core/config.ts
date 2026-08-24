@@ -117,6 +117,15 @@ export const config = {
         heatmapTtlMs: import.meta.env.STATS_HEATMAP_TTL_MS
             ? parseInt(import.meta.env.STATS_HEATMAP_TTL_MS)
             : 2_000,
+        /* How soon a reclaimed pixel (taken back from whoever just took it)
+         * counts as *fast* - see AuthorTally.fastReclaimCount in
+         * aggregate.ts. A placeholder, not a measurement: nobody has looked
+         * at a real season's distribution of reclaim latency yet, so this is
+         * only meant to make the field non-empty until plans/unsteady-hand-
+         * plan.md's Phase 5 calibration replaces it with a real number. */
+        reclaimFastThresholdMs: import.meta.env.STATS_RECLAIM_FAST_THRESHOLD_MS
+            ? parseInt(import.meta.env.STATS_RECLAIM_FAST_THRESHOLD_MS)
+            : 3_000,
     },
     tags: {
         /* How long after dissolving a tag its owner must wait before founding

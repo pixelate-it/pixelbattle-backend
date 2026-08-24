@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { RecordingEvent } from "@modules/canvas";
-import { aggregateSeason } from "./aggregate";
+import {
+    aggregateSeason,
+    colorEntropy,
+    stdDev,
+    trajectoryCorrelation,
+} from "./aggregate";
 
 const AT = 1_700_000_000_000;
 
@@ -10,6 +15,9 @@ const AT = 1_700_000_000_000;
  * same path a real season does. */
 const ALICE = 900_000_000_000_000_001n;
 const BOB = 900_000_000_000_000_002n;
+const CHARLIE = 900_000_000_000_000_003n;
+/** A mode's author id, reserved 1..255 - see modes/authors.ts. */
+const INFECTION = 1n;
 
 /** Feeds a hand-built event list - no filesystem, no database. */
 async function* stream(events: RecordingEvent[]) {
@@ -164,5 +172,255 @@ describe("aggregateSeason", () => {
         // Counted as a placement, but it owns nothing - same as the canvas'
         // own replay, which silently drops out-of-bounds ids.
         expect(result.totalSurvived).toBe(0);
+    });
+
+    describe("colour entropy and run-rate (plans/unsteady-hand-plan.md Phase 1)", () => {
+        test("the same colour five times in a row: near-zero entropy, full run rate", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(AT, [px(0, 0, ALICE, null, 0xff0000)]),
+                    delta(AT + 1000, [px(1, 0, ALICE, null, 0xff0000)]),
+                    delta(AT + 2000, [px(2, 0, ALICE, null, 0xff0000)]),
+                    delta(AT + 3000, [px(3, 0, ALICE, null, 0xff0000)]),
+                    delta(AT + 4000, [px(0, 1, ALICE, null, 0xff0000)]),
+                ]),
+            );
+
+            const tally = result.authors.get(ALICE)!;
+            expect(tally.behavior.sameColorRuns).toBe(4);
+            expect(colorEntropy(tally.behavior.colorCounts)).toBeCloseTo(
+                0,
+                10,
+            );
+        });
+
+        test("five different colours: entropy is log2(5), no runs", async () => {
+            const colors = [0x100000, 0x200000, 0x300000, 0x400000, 0x500000];
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(
+                        AT,
+                        colors.map((c, i) =>
+                            px(i % 4, (i / 4) | 0, ALICE, null, c),
+                        ),
+                    ),
+                ]),
+            );
+
+            const tally = result.authors.get(ALICE)!;
+            expect(tally.behavior.sameColorRuns).toBe(0);
+            expect(colorEntropy(tally.behavior.colorCounts)).toBeCloseTo(
+                Math.log2(5),
+                10,
+            );
+        });
+    });
+
+    describe("interval standard deviation (Phase 1)", () => {
+        test("is zero for perfectly regular spacing", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(AT, [px(0, 0, ALICE)]),
+                    delta(AT + 1000, [px(1, 0, ALICE)]),
+                    delta(AT + 2000, [px(2, 0, ALICE)]),
+                ]),
+            );
+
+            const tally = result.authors.get(ALICE)!;
+            // Three placements -> two intervals, both exactly 1000ms.
+            expect(tally.behavior.intervalCount).toBe(2);
+            expect(stdDev(tally.behavior.intervalCount, tally.behavior.intervalM2)).toBeCloseTo(
+                0,
+                10,
+            );
+        });
+
+        test("reflects irregular spacing", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(AT, [px(0, 0, ALICE)]),
+                    delta(AT + 1000, [px(1, 0, ALICE)]),
+                    delta(AT + 5000, [px(2, 0, ALICE)]),
+                ]),
+            );
+
+            const tally = result.authors.get(ALICE)!;
+            // Intervals 1000 and 4000 -> mean 2500, population stddev 1500.
+            expect(stdDev(tally.behavior.intervalCount, tally.behavior.intervalM2)).toBeCloseTo(
+                1500,
+                6,
+            );
+        });
+
+        test("a placement with no timestamp doesn't count toward it", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(AT, [px(0, 0, ALICE)]),
+                    delta(null, [px(1, 0, ALICE)]),
+                    delta(AT + 1000, [px(2, 0, ALICE)]),
+                ]),
+            );
+
+            // prevAt stays at AT through the undated delta, so only one real
+            // interval (1000ms) is ever measured.
+            expect(result.authors.get(ALICE)!.behavior.intervalCount).toBe(1);
+        });
+    });
+
+    describe("reclaim (Phase 2)", () => {
+        test("reclaiming a pixel quickly after it was taken counts as fast", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(AT, [px(0, 0, ALICE)]),
+                    delta(AT + 10_000, [px(0, 0, BOB)]),
+                    // 500ms after Bob took it - default threshold is 3000ms.
+                    delta(AT + 10_500, [px(0, 0, ALICE)]),
+                ]),
+            );
+
+            const tally = result.authors.get(ALICE)!;
+            expect(tally.behavior.reclaimCount).toBe(1);
+            expect(tally.behavior.fastReclaimCount).toBe(1);
+        });
+
+        test("reclaiming a pixel slowly doesn't count as fast", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(AT, [px(0, 0, ALICE)]),
+                    delta(AT + 10_000, [px(0, 0, BOB)]),
+                    delta(AT + 10_000 + 3_600_000, [px(0, 0, ALICE)]),
+                ]),
+            );
+
+            const tally = result.authors.get(ALICE)!;
+            expect(tally.behavior.reclaimCount).toBe(1);
+            expect(tally.behavior.fastReclaimCount).toBe(0);
+        });
+
+        test("repainting your own untouched pixel is not a reclaim", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(AT, [px(0, 0, ALICE)]),
+                    delta(AT + 1000, [px(0, 0, ALICE)]),
+                ]),
+            );
+
+            expect(result.authors.get(ALICE)!.behavior.reclaimCount).toBe(0);
+        });
+
+        test("a third party taking the pixel isn't credited to anyone as a reclaim", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(AT, [px(0, 0, ALICE)]),
+                    delta(AT + 1000, [px(0, 0, BOB)]),
+                    delta(AT + 2000, [px(0, 0, CHARLIE)]),
+                ]),
+            );
+
+            expect(result.authors.get(ALICE)!.behavior.reclaimCount).toBe(0);
+            expect(result.authors.get(BOB)!.behavior.reclaimCount).toBe(0);
+            expect(result.authors.get(CHARLIE)!.behavior.reclaimCount).toBe(0);
+        });
+
+        test("a moderator fill between two of your own placements is not a reclaim", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(AT, [px(0, 0, ALICE)]),
+                    delta(AT + 1000, [px(0, 0, null)]), // unauthored fill
+                    delta(AT + 1500, [px(0, 0, ALICE)]),
+                ]),
+            );
+
+            expect(result.authors.get(ALICE)!.behavior.reclaimCount).toBe(0);
+        });
+
+        test("a mode painting over you between two of your own placements is not a reclaim", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(AT, [px(0, 0, ALICE)]),
+                    delta(AT + 1000, [px(0, 0, INFECTION)]),
+                    delta(AT + 1500, [px(0, 0, ALICE)]),
+                ]),
+            );
+
+            expect(result.authors.get(ALICE)!.behavior.reclaimCount).toBe(0);
+        });
+
+        test("survives a resize between the two halves of a reclaim", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(AT, [px(1, 1, ALICE)]),
+                    delta(AT + 1000, [px(1, 1, BOB)]),
+                    // Alice's pixel keeps its coordinate through the expansion.
+                    sized(8, 8, -2, -2),
+                    delta(AT + 1500, [px(1, 1, ALICE)]),
+                ]),
+            );
+
+            const tally = result.authors.get(ALICE)!;
+            expect(tally.behavior.reclaimCount).toBe(1);
+            expect(tally.behavior.fastReclaimCount).toBe(1);
+        });
+    });
+
+    describe("trajectory correlation (Phase 3)", () => {
+        test("a strict left-to-right scan correlates order with x", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(10, 10),
+                    delta(AT, [
+                        px(0, 0, ALICE),
+                        px(1, 0, ALICE),
+                        px(2, 0, ALICE),
+                        px(3, 0, ALICE),
+                        px(4, 0, ALICE),
+                    ]),
+                ]),
+            );
+
+            const tally = result.authors.get(ALICE)!;
+            expect(trajectoryCorrelation(tally.behavior)).toBeCloseTo(1, 6);
+        });
+
+        test("an oscillating order barely correlates with position", async () => {
+            // Deterministic, not Math.random() - alternates up and down
+            // rather than trending, which is the point.
+            const xs = [0, 9, 1, 8, 2, 7, 3, 6, 4, 5];
+            const result = await aggregateSeason(
+                stream([
+                    sized(10, 10),
+                    delta(
+                        AT,
+                        // y held constant - only x's oscillation is under test.
+                        xs.map((x) => px(x, 0, ALICE)),
+                    ),
+                ]),
+            );
+
+            const tally = result.authors.get(ALICE)!;
+            expect(trajectoryCorrelation(tally.behavior)!).toBeLessThan(0.3);
+        });
+
+        test("is null below the two-placement floor", async () => {
+            const result = await aggregateSeason(
+                stream([sized(4, 4), delta(AT, [px(0, 0, ALICE)])]),
+            );
+
+            expect(
+                trajectoryCorrelation(result.authors.get(ALICE)!.behavior),
+            ).toBe(null);
+        });
     });
 });

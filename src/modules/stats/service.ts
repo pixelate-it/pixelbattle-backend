@@ -5,7 +5,12 @@ import { readRecordingEvents, recordingPath } from "@modules/canvas";
 import type { CanvasService } from "@modules/canvas";
 import { GameStatus, type MongoGame } from "@modules/game";
 import { lifetimeAchievements, seasonAchievements } from "./achievements";
-import { aggregateSeason } from "./aggregate";
+import {
+    aggregateSeason,
+    colorEntropy,
+    stdDev,
+    trajectoryCorrelation,
+} from "./aggregate";
 import { LiveStats } from "./live";
 
 /**
@@ -191,6 +196,28 @@ export class StatsService {
                  * anything this player did. */
                 timed: tally.firstAt > 0 && tally.lastAt > 0,
             }),
+            /* Signal, not verdict - see the field's own doc comment on why
+             * none of this is compared to a threshold here. */
+            behavior: {
+                colorEntropy: colorEntropy(tally.behavior.colorCounts),
+                distinctColors: tally.behavior.colorCounts.size,
+                sameColorRuns: tally.behavior.sameColorRuns,
+                runOpportunities: Math.max(
+                    0,
+                    tally.behavior.placementCount - 1,
+                ),
+                intervalStdDevMs: stdDev(
+                    tally.behavior.intervalCount,
+                    tally.behavior.intervalM2,
+                ),
+                reclaimCount: tally.behavior.reclaimCount,
+                fastReclaimCount: tally.behavior.fastReclaimCount,
+                reclaimLatencyMeanMs:
+                    tally.behavior.reclaimLatencyCount > 0
+                        ? tally.behavior.reclaimLatencyMean
+                        : null,
+                trajectoryCorrelation: trajectoryCorrelation(tally.behavior),
+            },
         }));
 
         await this.app.repository.seasonStats.writeSeason(game._id, rows);
