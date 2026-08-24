@@ -1,0 +1,215 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
+import Long from "long";
+import { RecordingChunk } from "@proto";
+import { config } from "@core/config";
+import { LiveStats } from "./live";
+
+const AT = 1_700_000_000_000;
+
+/* Player ids are snowflakes, never small integers - the 1..255 band is
+ * reserved for game modes (see modes/authors.ts), same convention as
+ * aggregate.test.ts. */
+const ALICE = 900_000_000_000_000_001n;
+const BOB = 900_000_000_000_000_002n;
+const CHARLIE = 900_000_000_000_000_003n;
+const INFECTION = 1n;
+
+describe("LiveStats.record", () => {
+    test("behaviorFor is null for an author who has never placed", () => {
+        const stats = new LiveStats();
+        expect(stats.behaviorFor(ALICE)).toBe(null);
+    });
+
+    test("the same colour in a row: near-zero entropy, full run rate", () => {
+        const stats = new LiveStats();
+
+        for (let i = 0; i < 5; i++) {
+            stats.record(ALICE, i, 0, 0xff0000, AT + i * 1000);
+        }
+
+        const behavior = stats.behaviorFor(ALICE)!;
+        expect(behavior.sameColorRuns).toBe(4);
+        expect(behavior.colorEntropy).toBeCloseTo(0, 10);
+    });
+
+    test("five different colours: entropy is log2(5), no runs", () => {
+        const stats = new LiveStats();
+        const colors = [0x100000, 0x200000, 0x300000, 0x400000, 0x500000];
+
+        colors.forEach((color, i) => {
+            stats.record(ALICE, i, 0, color, AT + i * 1000);
+        });
+
+        const behavior = stats.behaviorFor(ALICE)!;
+        expect(behavior.sameColorRuns).toBe(0);
+        expect(behavior.colorEntropy).toBeCloseTo(Math.log2(5), 10);
+    });
+
+    test("reclaiming a pixel quickly after it was taken counts as fast", () => {
+        const stats = new LiveStats();
+
+        stats.record(ALICE, 0, 0, 0x112233, AT);
+        stats.record(BOB, 0, 0, 0x112233, AT + 10_000);
+        stats.record(ALICE, 0, 0, 0x112233, AT + 10_500);
+
+        const behavior = stats.behaviorFor(ALICE)!;
+        expect(behavior.reclaimCount).toBe(1);
+        expect(behavior.fastReclaimCount).toBe(1);
+    });
+
+    test("reclaiming a pixel slowly doesn't count as fast", () => {
+        const stats = new LiveStats();
+
+        stats.record(ALICE, 0, 0, 0x112233, AT);
+        stats.record(BOB, 0, 0, 0x112233, AT + 10_000);
+        stats.record(ALICE, 0, 0, 0x112233, AT + 10_000 + 3_600_000);
+
+        const behavior = stats.behaviorFor(ALICE)!;
+        expect(behavior.reclaimCount).toBe(1);
+        expect(behavior.fastReclaimCount).toBe(0);
+    });
+
+    test("a third party taking the pixel isn't credited to anyone as a reclaim", () => {
+        const stats = new LiveStats();
+
+        stats.record(ALICE, 0, 0, 0x112233, AT);
+        stats.record(BOB, 0, 0, 0x112233, AT + 1000);
+        stats.record(CHARLIE, 0, 0, 0x112233, AT + 2000);
+
+        expect(stats.behaviorFor(ALICE)!.reclaimCount).toBe(0);
+        expect(stats.behaviorFor(BOB)!.reclaimCount).toBe(0);
+        expect(stats.behaviorFor(CHARLIE)!.reclaimCount).toBe(0);
+    });
+
+    test("a mode painting over you between two of your own placements is not a reclaim", () => {
+        const stats = new LiveStats();
+
+        stats.record(ALICE, 0, 0, 0x112233, AT);
+        stats.record(INFECTION, 0, 0, 0x112233, AT + 1000);
+        stats.record(ALICE, 0, 0, 0x112233, AT + 1500);
+
+        expect(stats.behaviorFor(ALICE)!.reclaimCount).toBe(0);
+    });
+
+    test("reset drops the behaviour accumulators along with everything else", () => {
+        const stats = new LiveStats();
+
+        stats.record(ALICE, 0, 0, 0x112233, AT);
+        expect(stats.behaviorFor(ALICE)).not.toBe(null);
+
+        stats.reset(null);
+        expect(stats.behaviorFor(ALICE)).toBe(null);
+    });
+});
+
+describe("LiveStats.seed", () => {
+    let dir: string;
+    let previousDir: string;
+
+    beforeEach(async () => {
+        dir = await mkdtemp(join(tmpdir(), "pixelbattle-live-"));
+        previousDir = config.recording.dir;
+        config.recording.dir = dir;
+    });
+
+    afterEach(async () => {
+        config.recording.dir = previousDir;
+        await rm(dir, { recursive: true, force: true });
+    });
+
+    const px = (
+        x: number,
+        author: bigint,
+        color = 0x112233,
+    ) => ({ x, y: 0, color, author: Long.fromBigInt(author) });
+
+    /** Writes a minimal but valid recording: header, sizing keyframe, deltas. */
+    async function writeRecording(
+        name: string,
+        deltas: { at: number; changes: object[] }[],
+    ) {
+        const chunks: RecordingChunk[] = [
+            RecordingChunk.create({
+                timestamp: Long.fromNumber(AT),
+                header: {
+                    version: 3,
+                    name: "Season",
+                    startedAt: Long.fromNumber(AT),
+                },
+            }),
+            RecordingChunk.create({
+                timestamp: Long.fromNumber(AT),
+                resize: { width: 4, height: 4, minX: 0, minY: 0 },
+            }),
+            ...deltas.map((delta) =>
+                RecordingChunk.create({
+                    timestamp: Long.fromNumber(delta.at),
+                    delta: { changes: delta.changes as never },
+                }),
+            ),
+        ];
+
+        const buffer = Buffer.concat(
+            chunks.map((chunk) => {
+                const body = RecordingChunk.encode(chunk).finish();
+                const prefix = Buffer.allocUnsafe(4);
+                prefix.writeUInt32BE(body.byteLength);
+                return Buffer.concat([prefix, Buffer.from(body)]);
+            }),
+        );
+
+        await writeFile(join(dir, name), buffer);
+
+        return name;
+    }
+
+    test("rebuilds a reclaim signal that happened entirely before the restart", async () => {
+        const name = await writeRecording("1.mltn", [
+            { at: AT, changes: [px(0, ALICE)] },
+            { at: AT + 10_000, changes: [px(0, BOB)] },
+            { at: AT + 10_500, changes: [px(0, ALICE)] },
+        ]);
+
+        const stats = new LiveStats();
+        await stats.seed(1n, name, { width: 4, height: 4, minX: 0, minY: 0 });
+
+        const behavior = stats.behaviorFor(ALICE)!;
+        expect(behavior.reclaimCount).toBe(1);
+        expect(behavior.fastReclaimCount).toBe(1);
+    });
+
+    test("the replay wins over a live call landing before seeding finishes", async () => {
+        /* Deliberately just one placement in the file, so the replay's
+         * reconstruction is unambiguous - a live call to record() lands for
+         * the same author before seed() resolves, and the documented "replay
+         * wins" rule means that call's contribution to the behaviour
+         * accumulator does not survive, even though it does survive in
+         * `placed` (an ordinary counter, merged additively). */
+        const name = await writeRecording("1.mltn", [
+            { at: AT, changes: [px(0, ALICE, 0xff0000)] },
+        ]);
+
+        const stats = new LiveStats();
+        const seeding = stats.seed(1n, name, {
+            width: 4,
+            height: 4,
+            minX: 0,
+            minY: 0,
+        });
+
+        // Lands before the replay's merge step - seed()'s async body has not
+        // reached its first await yet when this synchronous call runs.
+        stats.record(ALICE, 1, 0, 0x00ff00, AT + 500);
+
+        await seeding;
+
+        /* If the live call's colour had survived, two distinct colours would
+         * push entropy to log2(2) = 1. Zero means only the replay's single
+         * colour made it through - the documented overwrite, not a merge. */
+        expect(stats.behaviorFor(ALICE)!.colorEntropy).toBeCloseTo(0, 10);
+        expect(stats.behaviorFor(ALICE)!.distinctColors).toBe(1);
+    });
+});

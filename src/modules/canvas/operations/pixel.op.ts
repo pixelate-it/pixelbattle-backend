@@ -243,12 +243,14 @@ export const pixel: WebSocketOperation = {
             ]),
         );
 
-        /* Live season totals. Counted here because an overwritten pixel leaves
-         * no trace on the canvas, so "placed" has no other live source. The
+        /* Live season totals, and the live mirror of the bot-detection
+         * signals (plans/unsteady-hand-plan.md) - both keyed off this same
+         * placement. Counted here because an overwritten pixel leaves no
+         * trace on the canvas, so neither has any other live source. The
          * heat map is deliberately *not* counted here - it follows flushes, so
          * that it matches a replay of the recording (see LiveStats). Optional
          * chaining: the operation must keep working without the stats plugin. */
-        connection.app.stats?.live.record(user._id);
+        connection.app.stats?.live.record(user._id, x, y, composed.color);
 
         connection.log.info(
             {
