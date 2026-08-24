@@ -32,7 +32,18 @@ export function serializeStanding(
     };
 }
 
-export function serializeSeasonRow(row: MongoUserSeasonStats) {
+/**
+ * @param includeBehavior Whether to carry `row.behavior` into the response.
+ * **Callers must gate this on the requester being Moderator+** - the whole
+ * point of the bot-detection signals (`plans/unsteady-hand-plan.md`) is that
+ * they are not derivable from anything a client already sees, and handing
+ * one to everybody would let an account read its own entropy score back and
+ * tune around it.
+ */
+export function serializeSeasonRow(
+    row: MongoUserSeasonStats,
+    includeBehavior = false,
+) {
     return {
         game: row.game,
         rank: row.rank,
@@ -44,6 +55,9 @@ export function serializeSeasonRow(row: MongoUserSeasonStats) {
         achievements: achievements.decode(
             normalizeAchievements(row.achievements),
         ),
+        ...(includeBehavior && row.behavior
+            ? { behavior: row.behavior }
+            : {}),
     };
 }
 

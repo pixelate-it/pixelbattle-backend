@@ -2,6 +2,7 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
 import { NotAuthorizedError } from "@modules/auth/errors";
+import { UserRole } from "@modules/users";
 import { serializeLifetime, serializeSeasonRow } from "./serialize";
 
 export const user: RouteOptions<
@@ -65,6 +66,12 @@ export const user: RouteOptions<
 
         const byId = new Map(games.map((game) => [game._id, game]));
 
+        /* The behaviour signals (plans/unsteady-hand-plan.md) are not part
+         * of what a profile shows anybody who asks - see serializeSeasonRow's
+         * own doc comment on why. */
+        const includeBehavior = (request.user?.role ?? UserRole.User) >=
+            UserRole.Moderator;
+
         return response.code(200).send({
             user: {
                 _id: player._id,
@@ -74,7 +81,7 @@ export const user: RouteOptions<
             },
             lifetime: serializeLifetime(lifetime),
             seasons: seasons.map((row) => ({
-                ...serializeSeasonRow(row),
+                ...serializeSeasonRow(row, includeBehavior),
                 name: byId.get(row.game)?.name ?? null,
                 endedAt: byId.get(row.game)?.endedAt ?? null,
             })),
