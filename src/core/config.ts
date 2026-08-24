@@ -155,6 +155,35 @@ export const config = {
         wilsonConfidenceZ: import.meta.env.STATS_WILSON_CONFIDENCE_Z
             ? parseFloat(import.meta.env.STATS_WILSON_CONFIDENCE_Z)
             : 1.96,
+        /* SPRT (behavior.ts's sprtBehavior/sprtVerdict) - the live side's
+         * equivalent of the two Wilson thresholds above, for `LiveStats`
+         * rather than a persisted season row. p0/p1 reuse the same real
+         * percentiles Phase 5 already measured rather than inventing a third
+         * pair of numbers: p0 is "ordinary but active" (reclaimRate's p75,
+         * runRate's median), p1 is the same calibrated bar the Wilson flag
+         * already uses. alpha/beta (false-positive/false-negative rate) are
+         * the standard 0.05 each - convention, not measurement, same
+         * footing as wilsonConfidenceZ above. */
+        sprt: {
+            reclaimRateP0: import.meta.env.STATS_SPRT_RECLAIM_RATE_P0
+                ? parseFloat(import.meta.env.STATS_SPRT_RECLAIM_RATE_P0)
+                : 0.046, // p75 of reclaimCount/placed
+            reclaimRateP1: import.meta.env.STATS_SPRT_RECLAIM_RATE_P1
+                ? parseFloat(import.meta.env.STATS_SPRT_RECLAIM_RATE_P1)
+                : 0.115, // same as reclaimRateFlagThreshold
+            runRateP0: import.meta.env.STATS_SPRT_RUN_RATE_P0
+                ? parseFloat(import.meta.env.STATS_SPRT_RUN_RATE_P0)
+                : 0.947, // median of sameColorRuns/runOpportunities
+            runRateP1: import.meta.env.STATS_SPRT_RUN_RATE_P1
+                ? parseFloat(import.meta.env.STATS_SPRT_RUN_RATE_P1)
+                : 0.3, // same as runRateFlagThreshold
+            alpha: import.meta.env.STATS_SPRT_ALPHA
+                ? parseFloat(import.meta.env.STATS_SPRT_ALPHA)
+                : 0.05,
+            beta: import.meta.env.STATS_SPRT_BETA
+                ? parseFloat(import.meta.env.STATS_SPRT_BETA)
+                : 0.05,
+        },
     },
     tags: {
         /* How long after dissolving a tag its owner must wait before founding

@@ -15,9 +15,11 @@ import {
     recordInterval,
     recordReclaim,
     recordTrajectory,
+    sprtBehavior,
     stdDev,
     trajectoryCorrelation,
     type BehaviorAccumulator,
+    type LiveSprtFlags,
 } from "./behavior";
 import { Heatmap } from "./heatmap";
 
@@ -41,6 +43,8 @@ export interface LiveBehavior {
     fastReclaimCount: number;
     reclaimLatencyMeanMs: number | null;
     trajectoryCorrelation: number | null;
+    /** The live side's SPRT read on this account - see `sprtBehavior`. */
+    sprt: LiveSprtFlags;
 }
 
 /* Sentinel for "no owner" in `LiveStats`' own ownership map - a real author
@@ -68,6 +72,15 @@ function finalizeBehavior(acc: BehaviorAccumulator): LiveBehavior {
         reclaimLatencyMeanMs:
             acc.reclaimLatencyCount > 0 ? acc.reclaimLatencyMean : null,
         trajectoryCorrelation: trajectoryCorrelation(acc),
+        /* Same self-containment rule as the rest of this function -
+         * acc.placementCount, not the caller's placed counter, is what
+         * reclaimRate's denominator reads. */
+        sprt: sprtBehavior(
+            acc.reclaimCount,
+            acc.placementCount,
+            acc.sameColorRuns,
+            Math.max(0, acc.placementCount - 1),
+        ),
     };
 }
 

@@ -307,3 +307,80 @@ export function flagBehavior(
             run !== null && run.upper < config.stats.runRateFlagThreshold,
     };
 }
+
+/**
+ * Wald's Sequential Probability Ratio Test, for the live side of the plan
+ * (`LiveStats` - `flagBehavior` above is the persisted side's Wilson
+ * interval, a different tool for a different question; see Phase 6 in
+ * plans/unsteady-hand-plan.md for why each got the one it did).
+ *
+ * `"undecided"` is a real third answer, not a rounding of the other two - a
+ * fresh account is *supposed* to read this way until enough placements have
+ * gone by to clear one of the two log-likelihood-ratio boundaries. Forcing a
+ * binary answer early is exactly the small-sample mistake `flagBehavior`'s
+ * Wilson interval exists to avoid on the persisted side.
+ *
+ * The three-way split needs `p0`/`p1` - what "ordinary" and what
+ * "suspicious" mean as event probabilities, not just a bar the ratio has to
+ * clear - see `config.stats.sprt*` for where those numbers come from.
+ */
+export type SprtVerdict = "suspicious" | "ordinary" | "undecided";
+
+export function sprtVerdict(
+    k: number,
+    n: number,
+    p0: number,
+    p1: number,
+    alpha: number,
+    beta: number,
+): SprtVerdict {
+    if (n === 0) return "undecided";
+
+    /* Closed form for a Bernoulli SPRT: each of the n trials contributes
+     * log(p1/p0) if it was a "success" and log((1-p1)/(1-p0)) if it wasn't,
+     * and summing those independently of their order is exactly what k and
+     * n already capture - no per-observation state needed beyond what
+     * flagBehavior already reads. */
+    const llr =
+        k * Math.log(p1 / p0) + (n - k) * Math.log((1 - p1) / (1 - p0));
+
+    const upperBound = Math.log((1 - beta) / alpha);
+    const lowerBound = Math.log(beta / (1 - alpha));
+
+    if (llr >= upperBound) return "suspicious";
+    if (llr <= lowerBound) return "ordinary";
+    return "undecided";
+}
+
+export interface LiveSprtFlags {
+    reclaimRate: SprtVerdict;
+    runRate: SprtVerdict;
+}
+
+export function sprtBehavior(
+    reclaimCount: number,
+    placed: number,
+    sameColorRuns: number,
+    runOpportunities: number,
+): LiveSprtFlags {
+    const { sprt } = config.stats;
+
+    return {
+        reclaimRate: sprtVerdict(
+            reclaimCount,
+            placed,
+            sprt.reclaimRateP0,
+            sprt.reclaimRateP1,
+            sprt.alpha,
+            sprt.beta,
+        ),
+        runRate: sprtVerdict(
+            sameColorRuns,
+            runOpportunities,
+            sprt.runRateP0,
+            sprt.runRateP1,
+            sprt.alpha,
+            sprt.beta,
+        ),
+    };
+}

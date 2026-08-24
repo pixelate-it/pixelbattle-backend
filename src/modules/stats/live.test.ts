@@ -103,6 +103,32 @@ describe("LiveStats.record", () => {
         stats.reset(null);
         expect(stats.behaviorFor(ALICE)).toBe(null);
     });
+
+    test("the SPRT verdict starts undecided on too little data", () => {
+        const stats = new LiveStats();
+        stats.record(ALICE, 0, 0, 0x112233, AT);
+
+        const { sprt } = stats.behaviorFor(ALICE)!;
+        expect(sprt.reclaimRate).toBe("undecided");
+        expect(sprt.runRate).toBe("undecided");
+    });
+
+    test("the SPRT verdict reaches suspicious on a real reclaim burst - own accumulator, not the placed counter", () => {
+        const stats = new LiveStats();
+
+        // Alice takes a pixel back from Bob, over and over, at ~15% of her
+        // own placements - past the calibrated reclaimRateP1 (0.115).
+        let at = AT;
+        for (let i = 0; i < 100; i++) {
+            stats.record(ALICE, i, 0, 0x112233, (at += 1000));
+            if (i % 7 === 0) {
+                stats.record(BOB, i, 0, 0x112233, (at += 1000));
+                stats.record(ALICE, i, 0, 0x112233, (at += 1000));
+            }
+        }
+
+        expect(stats.behaviorFor(ALICE)!.sprt.reclaimRate).toBe("suspicious");
+    });
 });
 
 describe("LiveStats.seed", () => {
