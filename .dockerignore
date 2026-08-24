@@ -3,3 +3,6 @@
 /.vscode
 /.idea
 tsconfig.tsbuildinfo
+
+src/proto/*
+!src/proto/index.ts
