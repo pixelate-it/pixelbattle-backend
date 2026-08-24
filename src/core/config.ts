@@ -248,6 +248,20 @@ export const config = {
                 : 2000,
             enforcePenalty: import.meta.env.PIXEL_TIMING_ENFORCE === "true",
         },
+        /* The global HTTP rate limit (`plugins.ts`'s `@fastify/rate-limit`
+         * registration), keyed by `getIpAddress()`. Left unset before, which
+         * meant the library's own default (1000 req/60s) applied invisibly -
+         * same numbers, but nobody deploying this could see or tune them
+         * without reading the dependency's source. Explicit now, following
+         * every other anti-abuse knob's idiom. */
+        rateLimit: {
+            max: import.meta.env.RATE_LIMIT_MAX
+                ? parseInt(import.meta.env.RATE_LIMIT_MAX)
+                : 1000,
+            windowMs: import.meta.env.RATE_LIMIT_WINDOW_MS
+                ? parseInt(import.meta.env.RATE_LIMIT_WINDOW_MS)
+                : 60_000,
+        },
         tokenEntropyBytes: 32,
     },
     recording: {

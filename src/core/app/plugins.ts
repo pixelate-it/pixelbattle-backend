@@ -78,6 +78,8 @@ export const plugins = fp(
         });
 
         await app.register(fastifyRateLimit, {
+            max: config.security.rateLimit.max,
+            timeWindow: config.security.rateLimit.windowMs,
             keyGenerator: (request) => getIpAddress(request),
             hook: "preParsing",
             global: true,
