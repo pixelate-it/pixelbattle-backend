@@ -145,6 +145,16 @@ export const config = {
         runRateFlagThreshold: import.meta.env.STATS_RUN_RATE_FLAG_THRESHOLD
             ? parseFloat(import.meta.env.STATS_RUN_RATE_FLAG_THRESHOLD)
             : 0.3, // between the one real outlier (0.101) and the next cluster (0.37+)
+        /* How aggressively flagBehavior() reads the two ratios above - the
+         * z-score behind the Wilson interval itself (1.96 = 95% confidence,
+         * the standard default `wilsonInterval` also falls back to on its
+         * own). Higher is stricter: it takes more data, or a more extreme
+         * ratio, to cross either bar. Unlike the two thresholds above, this
+         * one was not calibrated against a distribution - it is a standard
+         * statistical convention, not a number this codebase measured. */
+        wilsonConfidenceZ: import.meta.env.STATS_WILSON_CONFIDENCE_Z
+            ? parseFloat(import.meta.env.STATS_WILSON_CONFIDENCE_Z)
+            : 1.96,
     },
     tags: {
         /* How long after dissolving a tag its owner must wait before founding

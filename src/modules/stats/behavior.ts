@@ -295,8 +295,9 @@ export function flagBehavior(
     sameColorRuns: number,
     runOpportunities: number,
 ): BehaviorFlags {
-    const reclaim = wilsonInterval(reclaimCount, placed);
-    const run = wilsonInterval(sameColorRuns, runOpportunities);
+    const z = config.stats.wilsonConfidenceZ;
+    const reclaim = wilsonInterval(reclaimCount, placed, z);
+    const run = wilsonInterval(sameColorRuns, runOpportunities, z);
 
     return {
         highReclaimRate:
