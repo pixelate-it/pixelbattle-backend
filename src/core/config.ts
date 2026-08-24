@@ -119,13 +119,32 @@ export const config = {
             : 2_000,
         /* How soon a reclaimed pixel (taken back from whoever just took it)
          * counts as *fast* - see AuthorTally.fastReclaimCount in
-         * aggregate.ts. A placeholder, not a measurement: nobody has looked
-         * at a real season's distribution of reclaim latency yet, so this is
-         * only meant to make the field non-empty until plans/unsteady-hand-
-         * plan.md's Phase 5 calibration replaces it with a real number. */
+         * aggregate.ts. Still a placeholder, and Phase 5's calibration run
+         * (plans/unsteady-hand-plan.md) explains why it stays one: the one
+         * real season available to calibrate against has no per-pixel
+         * offset at all, so every reclaim's latency is quantised to the 15s
+         * flush window it was recorded in and fastReclaimCount reads 0 for
+         * every account regardless of this value. Needs a season recorded
+         * under the current format (which does write offsets) before this
+         * number means anything. */
         reclaimFastThresholdMs: import.meta.env.STATS_RECLAIM_FAST_THRESHOLD_MS
             ? parseInt(import.meta.env.STATS_RECLAIM_FAST_THRESHOLD_MS)
             : 3_000,
+        /* Calibrated thresholds for BehaviorFlags (behavior.ts's
+         * flagBehavior) - unlike the placeholder above, these two came from
+         * an actual distribution: percentiles of reclaimCount/placed and
+         * sameColorRuns/runOpportunities across 88 real accounts from the
+         * "Summer 2026" season (plans/unsteady-hand-plan.md Phase 5). Both
+         * are read through a Wilson lower/upper bound, not compared to the
+         * raw ratio directly, so a small sample cannot cross either bar by
+         * chance the way it could cross a bare threshold. */
+        reclaimRateFlagThreshold: import.meta.env
+            .STATS_RECLAIM_RATE_FLAG_THRESHOLD
+            ? parseFloat(import.meta.env.STATS_RECLAIM_RATE_FLAG_THRESHOLD)
+            : 0.115, // p90 of reclaimCount/placed
+        runRateFlagThreshold: import.meta.env.STATS_RUN_RATE_FLAG_THRESHOLD
+            ? parseFloat(import.meta.env.STATS_RUN_RATE_FLAG_THRESHOLD)
+            : 0.3, // between the one real outlier (0.101) and the next cluster (0.37+)
     },
     tags: {
         /* How long after dissolving a tag its owner must wait before founding

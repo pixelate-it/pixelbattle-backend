@@ -237,3 +237,72 @@ export function trajectoryCorrelation(
 
     return Math.max(Math.abs(corrX), Math.abs(corrY));
 }
+
+/**
+ * 95% Wilson score interval for a proportion `k` of `n` - see
+ * plans/unsteady-hand-plan.md Phase 6.
+ *
+ * Not `k/n ± margin`: that normal-approximation interval is unusable exactly
+ * where it matters most, small `n`, because it can extend past [0, 1] and its
+ * width does not actually shrink to reflect "we have no idea" the way this
+ * one's does. At `n=1` this covers almost the whole [0, 1] range on its own -
+ * "not enough data" falls out of the formula, it is not a floor anyone has to
+ * remember to check first.
+ *
+ * `null` only at `n=0`, where no proportion exists to have an opinion about.
+ */
+export function wilsonInterval(
+    k: number,
+    n: number,
+    z = 1.96,
+): { lower: number; upper: number } | null {
+    if (n === 0) return null;
+
+    const p = k / n;
+    const z2 = z * z;
+    const denominator = 1 + z2 / n;
+    const center = (p + z2 / (2 * n)) / denominator;
+    const margin =
+        (z * Math.sqrt((p * (1 - p)) / n + z2 / (4 * n * n))) / denominator;
+
+    return {
+        lower: Math.max(0, center - margin),
+        upper: Math.min(1, center + margin),
+    };
+}
+
+/**
+ * Whether an account's season row clears the calibrated bar on the two
+ * signals real data actually separated on (see Phase 5's calibration notes -
+ * `trajectoryCorrelation` is deliberately not part of this: the same
+ * calibration run found no separation in it as implemented).
+ *
+ * Two independent flags, not one combined score: an account tripping both is
+ * a stronger case than either alone, and that is a moderator's judgement to
+ * make from the two booleans, not a weighted formula this function should be
+ * guessing at.
+ */
+export interface BehaviorFlags {
+    /** Wilson lower bound on reclaimCount/placed exceeds the calibrated bar. */
+    highReclaimRate: boolean;
+    /** Wilson upper bound on sameColorRuns/runOpportunities is under the bar. */
+    lowRunRate: boolean;
+}
+
+export function flagBehavior(
+    reclaimCount: number,
+    placed: number,
+    sameColorRuns: number,
+    runOpportunities: number,
+): BehaviorFlags {
+    const reclaim = wilsonInterval(reclaimCount, placed);
+    const run = wilsonInterval(sameColorRuns, runOpportunities);
+
+    return {
+        highReclaimRate:
+            reclaim !== null &&
+            reclaim.lower > config.stats.reclaimRateFlagThreshold,
+        lowRunRate:
+            run !== null && run.upper < config.stats.runRateFlagThreshold,
+    };
+}

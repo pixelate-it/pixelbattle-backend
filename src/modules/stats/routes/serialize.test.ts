@@ -35,7 +35,14 @@ describe("serializeSeasonRow", () => {
     test("includes behavior only when explicitly asked", () => {
         const row = serializeSeasonRow(baseRow, true);
         expect(row).toHaveProperty("behavior");
-        expect((row as any).behavior).toEqual(baseRow.behavior);
+        // The raw numbers pass through untouched...
+        expect((row as any).behavior).toMatchObject(baseRow.behavior!);
+        // ...plus the calibrated flags, computed at read time - see
+        // behavior.test.ts for flagBehavior's own cases.
+        expect((row as any).behavior.flags).toEqual({
+            highReclaimRate: false,
+            lowRunRate: false,
+        });
     });
 
     test("stays behaviour-free even when asked, on a row from before the field existed", () => {

@@ -1,5 +1,6 @@
 import type { MongoUser } from "@modules/users";
 import { achievements, normalizeAchievements } from "../achievements";
+import { flagBehavior } from "../behavior";
 import type { MongoUserSeasonStats, MongoUserStats } from "../entity";
 
 export type PlayerRef = Pick<MongoUser, "_id" | "username" | "role" | "avatar">;
@@ -56,7 +57,23 @@ export function serializeSeasonRow(
             normalizeAchievements(row.achievements),
         ),
         ...(includeBehavior && row.behavior
-            ? { behavior: row.behavior }
+            ? {
+                  behavior: {
+                      ...row.behavior,
+                      /* Computed at read time, not persisted: the calibrated
+                       * thresholds behind this (config.stats.*FlagThreshold)
+                       * can move as more seasons are calibrated against
+                       * without needing every past row re-aggregated to pick
+                       * up the change. trajectoryCorrelation is deliberately
+                       * not part of it - see flagBehavior's own doc comment. */
+                      flags: flagBehavior(
+                          row.behavior.reclaimCount,
+                          row.placed,
+                          row.behavior.sameColorRuns,
+                          row.behavior.runOpportunities,
+                      ),
+                  },
+              }
             : {}),
     };
 }
