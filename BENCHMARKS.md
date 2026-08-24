@@ -5,7 +5,11 @@ what a canvas costs to hold, and what an expansion costs to perform.
 
 **Hardware:** Intel Xeon E5-2630 v2 @ 2.60 GHz (12 threads), 31 GB RAM, Bun
 1.3.14, Linux 7.1.5. Single run per data point unless noted — treat these as
-orders of magnitude, not precision figures.
+orders of magnitude, not precision figures. **§1–§9 are pinned to 1.3.14; §9.5
+and §10 are on 1.4.0** (the devshell moved between them). §9.5 rebuilds §9's
+own method to make that comparison a controlled one; §10 changes several
+things at once (engine, and the real server rather than a clean harness), so
+read its numbers as that combination rather than as an engine comparison.
 
 **Method:** throwaway scripts driving `CanvasService` and `RecordingService`
 directly, through the private-constructor cast used in `canvas.test.ts` (the
@@ -686,6 +690,151 @@ ceiling is now about **viewers, not placements** — 3,000 people watching cost
 the same at a 500 ms cooldown as at a 5 s one. Which is why the next thing to do
 is `server.publish` (§8): at 0.78 µs against 11.5 µs per client it is aimed
 exactly at the number that runs out here.
+
+## 9.5. The same harness, on Bun 1.4
+
+§9's numbers are pinned to Bun 1.3.14 (see the file header). Between then and
+now the devshell moved to 1.4.0, and §10 below — which measures the real
+server end to end — cannot isolate the engine bump from everything else it
+changes at the same time. This section can: it rebuilds §9's exact method
+(the real `broadcast()`/`setFanout()`/`PlacementPublisher`, no PoW, no auth, no
+canvas beyond a blank `CanvasService` to read colours off, clients placing
+once per cooldown, round-robin, unicast ack + queued to the publisher — same
+as `announce()`) as a bare `Bun.serve` harness, and runs it on 1.4.0 for a
+controlled before/after.
+
+One difference from §9's own harness, deliberately: this one's clients do not
+decode anything they receive (`onmessage` is empty). §9 already flagged its
+harness as sharing the machine with the server it measures; a client that also
+protobuf-decodes every `Batch` broadcast adds a second, client-side cost that
+scales with the same `clients × tick-rate` term the server pays, and confused
+an earlier, unrelated measurement in this repo's history (§10 below hits
+exactly that trap). A harness client that only has to hold a socket open is
+what keeps this section honest about which side is doing the work.
+
+| clients | offered | achieved (1.4.0)  | CPU (1.4.0) | achieved (1.3.14, §9) | CPU (1.3.14, §9) |
+| ------: | ------: | -----------------: | ----------: | ---------------------: | ----------------: |
+|   1,000 | 1,000/s |            1,000.7/s |       30.5% |                       — |                  — |
+|   2,000 | 2,000/s |            1,997.0/s |       59.4% |                       — |                  — |
+|   3,000 | 3,000/s |          **3,000.3/s** |   **85.4%** |                 2,989/s |            **104%** |
+|   5,000 | 5,000/s |            5,001.1/s |      100.0% |                 4,987/s |               101% |
+|   8,000 | 8,000/s | 5,842/s (**73%**) |       99.7% |     6,040/s (**75%**) |               100% |
+
+**Below the knee, 1.4.0 costs meaningfully less core.** At 3,000 clients — the
+one point where §9's own numbers show 1.3.14 just past full: 104% of a core to
+hold the offered rate — 1.4.0 holds the same rate at 85%. Whatever changed
+between the two Bun versions, it shows up as headroom before the ceiling, not
+as the ceiling moving.
+
+**The knee itself has not moved.** At 8,000 offered, 1.4.0 delivers 73% of it
+against 1.3.14's 75% — the same shape, within run-to-run noise, both already
+past 100% CPU. Writing a frame to a socket is a syscall either version of Bun
+makes the same way, and that is what saturates first.
+
+**Past ~9,900 clients, the harness stopped being able to ask the server
+anything.** The next stage (10,000) never finished ramping, and the orchestrator's
+plain HTTP `GET /stats` — an ordinary Fastify-free route, not a WebSocket frame
+— simply stopped getting answered. This is §9's own finding
+("a saturated tick does not yield at all") reproduced from the outside: once
+the fanout loop is the only thing the process's one thread has time for, *any*
+other work waiting on that thread stalls with it, including a plain HTTP
+request that has nothing to do with sockets. The real ceiling sits somewhere
+between 8,000 and 9,900; this run did not get a clean number for it, because
+the thing being measured stopped being able to report its own measurement.
+
+---
+
+## 10. Off the harness: the real dev server, not a clean one
+
+§8–§9 measure `broadcast()` and `PlacementPublisher` in isolation — "no PoW, no
+auth, no canvas", by design, to find the fanout's own ceiling. This section
+measures the opposite: `src/core/index.ts` itself, unmodified, behind the full
+stack §8's method note lists as excluded — origin check, PoW, `bindUser`'s
+socket-side equivalent, the real `sessions`/`users` lookups against the real
+dev MongoDB Atlas cluster, the real `CanvasService` and `RecordingService`.
+
+**Hardware:** same machine as §1–§9, but **Bun 1.4.0, not 1.3.14** — the
+devshell (`flake.nix`) moved between when those sections were written and this
+one. Nothing here isolates the engine bump from everything else that changed,
+so read every number in this section against §1–§9 as "newer Bun *and* a
+different thing being measured", not as a controlled comparison.
+
+**Method:** `bun run src/core/index.ts` (no `--watch`), talking to the real dev
+Atlas database. Clients are Bun's own `WebSocket`, several worker processes
+sharding the load, authenticating exactly as a browser would — solving the
+real PoW challenge, carrying a real `access_token` cookie whose JWT and
+session were minted straight into the `users`/`sessions` collections for the
+run and deleted after. Each client sets a unique `cf-connecting-ip` header,
+which the server believes unconditionally (see `AGENTS.md` on the
+`cloudflared`-only ingress assumption) — the same trust that makes
+`WEBSOCKET_MAX_CONNECTIONS_PER_IP` (25 here) a non-issue for a local load
+generator, without anything being spoofed past the server's actual security
+boundary.
+
+### Connection capacity: what an idle socket costs
+
+500 to ~12,000 concurrent sockets, each completing the full handshake and then
+sitting idle (a 45 s keepalive ping only, well under the 120 s `idleTimeout`),
+RSS sampled after a settle:
+
+| clients | RSS        | Δclients | Δrss      | ~KiB/client |
+| ------: | ---------: | -------: | --------: | -----------: |
+|     500 |  171.6 MiB |        — |         — |             — |
+|   1,500 |  173.1 MiB |    1,000 |  1.55 MiB |          1.6 |
+|   3,498 |  177.3 MiB |    1,998 |  4.24 MiB |          2.2 |
+|   6,480 |  188.6 MiB |    2,982 | 11.21 MiB |          3.9 |
+|   9,980 |  191.2 MiB |    3,500 |  2.68 MiB |          0.8 |
+|  11,979 |  193.1 MiB |    1,999 |  1.87 MiB |          1.0 |
+
+**~2.2 KiB/client on average**, 0 to ~12,000 — the base cost (Fastify, the
+loaded canvas, the Mongo pool) is ~172 MiB and holding a socket open barely
+moves it, because `AppSocket` is a thin wrapper and Bun's own buffers are
+allocated lazily. **Zero `ws.violation`s, zero lockouts, zero
+`ws.backpressure_drop`s** across the whole ramp — the PoW/origin/rate-limit
+stack adds no failures of its own at this connection count. This part of the
+run has no per-tick broadcast traffic in it, so it is not subject to the
+confound the next section runs into.
+
+### Real placements: dev logging vs prod logging, and what actually gates it
+
+Same shape as §9's table — clients placing once per cooldown (1,000 ms, this
+game's actual `cooldown`, not a harness constant), 15 s measurement window —
+but through the real `pixel.op.ts`, run twice: once as `.env` leaves it
+(`NODE_ENV=development`, so `pino-pretty` formats every `pixel.place` log line
+across several lines) and once with `NODE_ENV=production` (single-line JSON,
+same call site):
+
+| clients | dev achieved | dev CPU | prod achieved | prod CPU |
+| ------: | -----------: | ------: | -------------: | -------: |
+|   1,000 |      130.1/s |   25.8% |        123.1/s |    23.0% |
+|   2,000 |      147.7/s |   28.5% |        118.9/s |    29.8% |
+|   3,000 |      103.4/s |   36.7% |        134.6/s |    38.6% |
+|   4,000 |      134.4/s |   44.8% |        121.0/s |    49.1% |
+|   5,000 |      113.3/s |   52.2% |        121.7/s |    56.3% |
+|   6,000 |      112.8/s |   58.3% |        101.0/s |    61.7% |
+
+The two columns are the same run twice — **`pino-pretty` is not the
+bottleneck**, which was the working theory before this table existed. What
+sinks both of them the same way is visible in `ps`, not in either log format:
+at 6,000 clients the harness was **36 client processes summing ~340% CPU**
+against the server's **47% of one core**. §9 already named this failure mode
+for its own harness ("the clients share the machine... at 5,000+ the harness
+is near saturation itself") — it is worse here, because a real client (unlike
+§9's harness socket) is subscribed to the `canvas` topic and has to decode
+**every** `Batch` `PlacementPublisher` sends, not only its own correlated ack,
+so client-side decode cost scales with `clients × broadcast-tick-rate`, not
+just with what that client itself placed.
+
+**What this sub-experiment does and does not show.** It does not produce a
+server-side placements/s ceiling — both columns are measuring the harness's
+own saturation, not `pixel.op.ts`'s. It does cleanly show **zero
+`UserCooldownError`s, zero protocol violations, and no queue building up
+anywhere** at up to 6,000 concurrently-placing, fully-authenticated players
+against the real database, in both logging modes — the auth/session/cooldown
+path that §8–§9 explicitly exclude adds no failures of its own at this volume.
+A real ceiling on the placement path itself would need either a client that
+discards a `Batch` frame without decoding it, or load generated from more than
+one machine.
 
 ## Recommendations
 
