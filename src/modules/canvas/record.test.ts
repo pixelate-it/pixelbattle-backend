@@ -12,12 +12,13 @@ import {
     readFile,
     rm,
     stat,
+    truncate,
     writeFile,
 } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import type { FastifyBaseLogger } from "fastify";
-import { RecordingChunk } from "@proto";
+import { RecordingChunk, RecoverChunk } from "@proto";
 import { config } from "@core/config";
 import { CanvasService } from "./service";
 import { RecordingService, type RecordingMeta } from "./record";
@@ -86,6 +87,61 @@ async function chunks(dir: string, filename: string) {
 async function only(dir: string, suffix = ".mltn") {
     const { readdir } = await import("fs/promises");
     return (await readdir(dir)).filter((name) => name.endsWith(suffix)).sort();
+}
+
+/** Byte offset just past each length-prefixed chunk, in file order. */
+function frameEnds(buffer: Buffer) {
+    const ends: number[] = [];
+    let offset = 0;
+
+    while (offset + 4 <= buffer.length) {
+        offset += 4 + buffer.readUInt32BE(offset);
+        ends.push(offset);
+    }
+
+    return ends;
+}
+
+/**
+ * Rewrites the first `point` or `resize` chunk of a `.recover` file, leaving
+ * every other chunk's bytes untouched - so a test can break exactly one field
+ * of an otherwise-real snapshot instead of hand-rolling one from scratch.
+ */
+async function patchSnapshotChunk<K extends "point" | "resize">(
+    path: string,
+    field: K,
+    patch: (value: NonNullable<RecoverChunk[K]>) => Record<string, unknown>,
+) {
+    const buffer = await readFile(path);
+    const frames: Buffer[] = [];
+
+    let offset = 0;
+    let patched = false;
+
+    while (offset + 4 <= buffer.length) {
+        const length = buffer.readUInt32BE(offset);
+        const body = buffer.subarray(offset + 4, offset + 4 + length);
+        const chunk = RecoverChunk.decode(body);
+        const value = chunk[field];
+
+        if (value && !patched) {
+            const encoded = RecoverChunk.encode({
+                [field]: { ...value, ...patch(value as never) },
+            } as RecoverChunk).finish();
+
+            const frame = Buffer.allocUnsafe(4 + encoded.byteLength);
+            frame.writeUInt32BE(encoded.byteLength);
+            frame.set(encoded, 4);
+            frames.push(frame);
+            patched = true;
+        } else {
+            frames.push(Buffer.from(buffer.subarray(offset, offset + 4 + length)));
+        }
+
+        offset += 4 + length;
+    }
+
+    await writeFile(path, Buffer.concat(frames));
 }
 
 let dir: string;
@@ -696,6 +752,166 @@ describe("RecordingService snapshots", () => {
 
             expect(second.getColor(1, 1)).toBe(0xff0000);
             expect(second.getColor(2, 2)).toBe(0x00ff00);
+        });
+    });
+
+    /* Unlike the previous test, this snapshot parses cleanly - it is a real
+     * one, from this exact build, missing only the version bump a schema
+     * change would carry. Discarded anyway: a version match is what lets a
+     * byte offset be trusted at all, and nothing here may fall back to
+     * "close enough". */
+    test("discards a snapshot from a different RECOVER_VERSION", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await first.flush();
+
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+            await one.close();
+
+            const path = join(dir, (await only(dir, ".mltn.recover"))[0]!);
+
+            await patchSnapshotChunk(path, "point", (point) => ({
+                version: (point.version ?? 0) + 1,
+            }));
+
+            /* A version bump alone would leave the rest of a real snapshot
+             * intact, and a real snapshot's baked-in pixels already match
+             * what a full replay produces - so a test that only checks the
+             * final colours can't tell "discarded, fell back to the
+             * recording" from "trusted anyway". Corrupting the window too
+             * makes the two paths disagree: applied, it renders a 9-wide
+             * canvas; discarded, the recording's own Resize puts it back
+             * at 4. */
+            await patchSnapshotChunk(path, "resize", () => ({ width: 9 }));
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.width).toBe(4);
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0x00ff00);
+        });
+    });
+
+    /* The offset itself is the one field nothing but the recording can
+     * confirm - a plausible-looking snapshot naming a byte offset that is
+     * not actually where a chunk starts must not be trusted, since resuming
+     * inside one decodes its body as a length prefix. */
+    test("discards a snapshot whose offset is not a chunk boundary", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await first.flush();
+
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+            await one.close();
+
+            const path = join(dir, (await only(dir, ".mltn.recover"))[0]!);
+
+            // One byte off a real boundary is not "close enough" - the
+            // framing is self-delimiting forwards only, so this reads as the
+            // first byte of the next chunk's length prefix.
+            await patchSnapshotChunk(path, "point", (point) => {
+                const offset = Number(point.byteOffset?.toString() ?? 0);
+
+                return { byteOffset: offset + 1 };
+            });
+
+            // Same reasoning as the version test above: a snapshot's own
+            // baked-in pixels already match a correct replay, so only a
+            // corrupted window can tell "trusted anyway" apart from
+            // "rejected, fell back to the recording".
+            await patchSnapshotChunk(path, "resize", () => ({ width: 9 }));
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.width).toBe(4);
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0x00ff00);
+        });
+    });
+
+    /* A snapshot's offset is only ever durable up to what the recording
+     * itself still holds. A crash, a restore, anything that leaves the file
+     * shorter than the snapshot last saw must not seek past the end of it -
+     * `isChunkBoundary` treats "past the end" the same as "not a boundary",
+     * and the replay falls back to whatever the file still has. */
+    test("discards a snapshot whose offset lands past a truncated recording", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await first.flush();
+
+            // Past the interval, so this flush's delta is what the snapshot
+            // names as its offset.
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+
+            const filename = one.filename!;
+            await one.close();
+
+            const path = join(dir, filename);
+            const ends = frameEnds(await readFile(path));
+
+            // header, resize, delta #1 - cut the second delta off entirely,
+            // so the file is shorter than what the snapshot's offset names
+            // but still ends on a clean boundary.
+            await truncate(path, ends[2]);
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0xffffff);
         });
     });
 
