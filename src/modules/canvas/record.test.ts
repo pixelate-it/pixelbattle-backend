@@ -59,6 +59,7 @@ async function attach(canvas: CanvasService, over?: Partial<RecordingMeta>) {
     const recording = await RecordingService.create(canvas, logger, meta(over));
 
     canvas.recording = recording;
+    created.push(recording);
 
     return recording;
 }
@@ -90,6 +91,12 @@ async function only(dir: string, suffix = ".mltn") {
 let dir: string;
 let previousDir: string;
 
+// Every RecordingService `attach()` opens, so afterEach can close whichever
+// file handle it currently holds - a test only closes the ones its
+// assertions care about, and Bun 1.4 turns a FileHandle collected by the GC
+// still open into a hard error rather than a swallowed deprecation warning.
+let created: RecordingService[];
+
 beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "pixelbattle-record-"));
 
@@ -97,9 +104,13 @@ beforeEach(async () => {
     // directory is enough to keep the suite off the real recordings.
     previousDir = config.recording.dir;
     config.recording.dir = dir;
+
+    created = [];
 });
 
 afterEach(async () => {
+    await Promise.all(created.map((recording) => recording.close()));
+
     config.recording.dir = previousDir;
     await rm(dir, { recursive: true, force: true });
 });
