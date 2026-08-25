@@ -49,8 +49,8 @@ export const remove: RouteOptions<
         );
 
         await request.server.repository.bans.updateOne(
-            { _id: player.banned },
-            { $set: { revokedBy: request.user!.id, revokedAt: new Date() } },
+            { id: player.banned },
+            { revokedBy: request.user!.id, revokedAt: new Date() },
         );
 
         const ws = clients.auth.get(player.id);

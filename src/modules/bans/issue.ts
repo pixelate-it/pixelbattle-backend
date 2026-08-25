@@ -38,10 +38,7 @@ export async function issueBan(
         until,
     });
 
-    await app.repository.users.updateOne(
-        { id: player.id },
-        { banned: ban._id },
-    );
+    await app.repository.users.updateOne({ id: player.id }, { banned: ban.id });
 
     const ws = clients.auth.get(player.id);
     if (ws && ws.readyState === SOCKET_OPEN) {
@@ -49,7 +46,7 @@ export async function issueBan(
             Envelope.encode({
                 id: 0,
                 timestamp: Date.now(),
-                server: { user: { banned: Long.fromBigInt(ban._id) } },
+                server: { user: { banned: Long.fromBigInt(ban.id) } },
             }).finish(),
         );
     }

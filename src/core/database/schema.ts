@@ -9,6 +9,7 @@ import type { ColumnType } from "kysely";
 export interface Database {
     users: UsersTable;
     user_connections: UserConnectionsTable;
+    bans: BansTable;
 }
 
 /**
@@ -43,4 +44,25 @@ export interface UserConnectionsTable {
     external_id: string;
     username: string;
     visible: ColumnType<boolean, boolean | undefined, boolean>;
+}
+
+/**
+ * Same reasoning as `UsersTable.tag`/`.banned`: no `_id` suffix on
+ * `moderator`/`player`, since nothing rewrites a column name for the wire.
+ * `revokedAt`/`revokedBy` keep `MongoBan`'s exact camelCase too, for the
+ * same reason, even though that means the columns need quoting - Kysely
+ * quotes every identifier it emits, so this only matters if someone writes
+ * raw SQL against this table by hand later. Both were also promoted from
+ * optional (`revokedAt?:`) to always-present-but-nullable: the
+ * optional/`$exists`-vs-null distinction Mongo drew was never meaningful
+ * here, "not revoked" is just `revokedAt IS NULL` now.
+ */
+export interface BansTable {
+    id: bigint;
+    moderator: bigint;
+    player: bigint;
+    reason: string | null;
+    until: Date | null;
+    revokedAt: Date | null;
+    revokedBy: bigint | null;
 }

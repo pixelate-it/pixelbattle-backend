@@ -116,7 +116,7 @@ class ModerationWebhook extends DiscordWebhook {
                     value:
                         `Период: \`${hours} ч\`\n` +
                         `Пикселей: \`${pixels}\`\n` +
-                        `Блокировка: ${ban ? `\`${ban._id}\`` : "нет"}`,
+                        `Блокировка: ${ban ? `\`${ban.id}\`` : "нет"}`,
                 },
             ],
             color: 0xf39051,

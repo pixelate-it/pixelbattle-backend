@@ -27,8 +27,8 @@ export class BanService {
             );
 
             await this.app.repository.bans.updateOne(
-                { _id: ban._id },
-                { $set: { revokedBy: null, revokedAt: new Date() } },
+                { id: ban.id },
+                { revokedBy: null, revokedAt: new Date() },
             );
 
             const ws = clients.auth.get(ban.player);

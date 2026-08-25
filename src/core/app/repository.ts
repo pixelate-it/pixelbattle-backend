@@ -70,7 +70,7 @@ export const repository = fp(
             TagRequestRepository.init(db.collection("tag_requests")),
             SeasonStatsRepository.init(db.collection("user_season_stats")),
             UserStatsRepository.init(db.collection("user_stats")),
-            BanRepository.init(db.collection("bans")),
+            BanRepository.init(postgres),
             SessionRepository.init(db.collection("sessions")),
         ]);
 
