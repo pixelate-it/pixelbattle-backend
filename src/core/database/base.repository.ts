@@ -360,4 +360,21 @@ export class BaseRepository<
 
         return targetDoc;
     }
+
+    /**
+     * Deletes every row matching a filter and returns how many were removed.
+     *
+     * No per-row cache maintenance, same rule as `updateMany`: the caller
+     * must `invalidate()` anything it read before calling this, or those
+     * rows keep resolving from cache for a full `cacheTTL` after they were
+     * actually deleted.
+     */
+    async deleteMany(filter: WhereFilter<DB, TB>): Promise<number> {
+        const result = await applyWhere(
+            this.db.deleteFrom(this.table),
+            filter,
+        ).executeTakeFirst();
+
+        return Number(result?.numDeletedRows ?? 0);
+    }
 }

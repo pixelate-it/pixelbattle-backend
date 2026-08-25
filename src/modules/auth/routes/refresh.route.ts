@@ -20,10 +20,10 @@ export const refreshToken: RouteOptions = {
             await request.server.repository.sessions.findByToken(token);
         if (!session) throw new NotAuthorizedError();
 
-        await request.server.repository.sessions.updateActivity(session._id);
+        await request.server.repository.sessions.updateActivity(session.id);
 
         const accessToken = request.server.jwt.sign(
-            { sub: session.userId.toString(), sid: session._id.toString() },
+            { sub: session.userId.toString(), sid: session.id.toString() },
             { expiresIn: "15m" },
         );
 

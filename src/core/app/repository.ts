@@ -71,7 +71,7 @@ export const repository = fp(
             SeasonStatsRepository.init(db.collection("user_season_stats")),
             UserStatsRepository.init(db.collection("user_stats")),
             BanRepository.init(postgres),
-            SessionRepository.init(db.collection("sessions")),
+            SessionRepository.init(postgres),
         ]);
 
         app.decorate("repository", {

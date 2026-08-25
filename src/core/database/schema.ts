@@ -10,6 +10,7 @@ export interface Database {
     users: UsersTable;
     user_connections: UserConnectionsTable;
     bans: BansTable;
+    sessions: SessionsTable;
 }
 
 /**
@@ -65,4 +66,20 @@ export interface BansTable {
     until: Date | null;
     revokedAt: Date | null;
     revokedBy: bigint | null;
+}
+
+/**
+ * No data carries over from Mongo's `sessions` (decided with the user - it's
+ * the one collection holding nothing worth a migration edge case, a 30-day
+ * refresh token). `userId` keeps its camelCase for the same no-mapper
+ * reasoning as everywhere else, though nothing here actually reaches the
+ * wire - a session is never serialized to a response.
+ */
+export interface SessionsTable {
+    id: bigint;
+    token: string;
+    userId: bigint;
+    ua: string | null;
+    ip: string | null;
+    lastUsed: Date;
 }
