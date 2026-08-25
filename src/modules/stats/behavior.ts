@@ -239,86 +239,18 @@ export function trajectoryCorrelation(
 }
 
 /**
- * 95% Wilson score interval for a proportion `k` of `n` - see
- * plans/unsteady-hand-plan.md Phase 6.
- *
- * Not `k/n ± margin`: that normal-approximation interval is unusable exactly
- * where it matters most, small `n`, because it can extend past [0, 1] and its
- * width does not actually shrink to reflect "we have no idea" the way this
- * one's does. At `n=1` this covers almost the whole [0, 1] range on its own -
- * "not enough data" falls out of the formula, it is not a floor anyone has to
- * remember to check first.
- *
- * `null` only at `n=0`, where no proportion exists to have an opinion about.
- */
-export function wilsonInterval(
-    k: number,
-    n: number,
-    z = 1.96,
-): { lower: number; upper: number } | null {
-    if (n === 0) return null;
-
-    const p = k / n;
-    const z2 = z * z;
-    const denominator = 1 + z2 / n;
-    const center = (p + z2 / (2 * n)) / denominator;
-    const margin =
-        (z * Math.sqrt((p * (1 - p)) / n + z2 / (4 * n * n))) / denominator;
-
-    return {
-        lower: Math.max(0, center - margin),
-        upper: Math.min(1, center + margin),
-    };
-}
-
-/**
- * Whether an account's season row clears the calibrated bar on the two
- * signals real data actually separated on (see Phase 5's calibration notes -
- * `trajectoryCorrelation` is deliberately not part of this: the same
- * calibration run found no separation in it as implemented).
- *
- * Two independent flags, not one combined score: an account tripping both is
- * a stronger case than either alone, and that is a moderator's judgement to
- * make from the two booleans, not a weighted formula this function should be
- * guessing at.
- */
-export interface BehaviorFlags {
-    /** Wilson lower bound on reclaimCount/placed exceeds the calibrated bar. */
-    highReclaimRate: boolean;
-    /** Wilson upper bound on sameColorRuns/runOpportunities is under the bar. */
-    lowRunRate: boolean;
-}
-
-export function flagBehavior(
-    reclaimCount: number,
-    placed: number,
-    sameColorRuns: number,
-    runOpportunities: number,
-): BehaviorFlags {
-    const z = config.stats.wilsonConfidenceZ;
-    const reclaim = wilsonInterval(reclaimCount, placed, z);
-    const run = wilsonInterval(sameColorRuns, runOpportunities, z);
-
-    return {
-        highReclaimRate:
-            reclaim !== null &&
-            reclaim.lower > config.stats.reclaimRateFlagThreshold,
-        lowRunRate:
-            run !== null && run.upper < config.stats.runRateFlagThreshold,
-    };
-}
-
-/**
- * Wald's Sequential Probability Ratio Test, for the live side of the plan
- * (`LiveStats` - `flagBehavior` above is the persisted side's Wilson
- * interval, a different tool for a different question; see Phase 6 in
- * plans/unsteady-hand-plan.md for why each got the one it did).
+ * Wald's Sequential Probability Ratio Test - the only verdict this module
+ * still produces (see plans/unsteady-hand-plan.md Phase 6/"пост-план": the
+ * persisted side's Wilson-interval flag lived only as long as the profile
+ * view that rendered it did, and was retired with it - a moderator can only
+ * ever act on the running season, so a verdict for one already over had
+ * nowhere left to be read).
  *
  * `"undecided"` is a real third answer, not a rounding of the other two - a
  * fresh account is *supposed* to read this way until enough placements have
  * gone by to clear one of the two log-likelihood-ratio boundaries. Forcing a
- * binary answer early is exactly the small-sample mistake `flagBehavior`'s
- * Wilson interval exists to avoid on the persisted side.
+ * binary answer early is exactly the small-sample mistake a wide interval
+ * exists to avoid on any streaming test like this one.
  *
  * The three-way split needs `p0`/`p1` - what "ordinary" and what
  * "suspicious" mean as event probabilities, not just a bar the ratio has to
@@ -340,7 +272,7 @@ export function sprtVerdict(
      * log(p1/p0) if it was a "success" and log((1-p1)/(1-p0)) if it wasn't,
      * and summing those independently of their order is exactly what k and
      * n already capture - no per-observation state needed beyond what
-     * flagBehavior already reads. */
+     * BehaviorAccumulator already keeps. */
     const llr =
         k * Math.log(p1 / p0) + (n - k) * Math.log((1 - p1) / (1 - p0));
 

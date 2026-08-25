@@ -130,53 +130,30 @@ export const config = {
         reclaimFastThresholdMs: import.meta.env.STATS_RECLAIM_FAST_THRESHOLD_MS
             ? parseInt(import.meta.env.STATS_RECLAIM_FAST_THRESHOLD_MS)
             : 3_000,
-        /* Calibrated thresholds for BehaviorFlags (behavior.ts's
-         * flagBehavior) - unlike the placeholder above, these two came from
-         * an actual distribution: percentiles of reclaimCount/placed and
-         * sameColorRuns/runOpportunities across 88 real accounts from the
-         * "Summer 2026" season (plans/unsteady-hand-plan.md Phase 5). Both
-         * are read through a Wilson lower/upper bound, not compared to the
-         * raw ratio directly, so a small sample cannot cross either bar by
-         * chance the way it could cross a bare threshold. */
-        reclaimRateFlagThreshold: import.meta.env
-            .STATS_RECLAIM_RATE_FLAG_THRESHOLD
-            ? parseFloat(import.meta.env.STATS_RECLAIM_RATE_FLAG_THRESHOLD)
-            : 0.115, // p90 of reclaimCount/placed
-        runRateFlagThreshold: import.meta.env.STATS_RUN_RATE_FLAG_THRESHOLD
-            ? parseFloat(import.meta.env.STATS_RUN_RATE_FLAG_THRESHOLD)
-            : 0.3, // between the one real outlier (0.101) and the next cluster (0.37+)
-        /* How aggressively flagBehavior() reads the two ratios above - the
-         * z-score behind the Wilson interval itself (1.96 = 95% confidence,
-         * the standard default `wilsonInterval` also falls back to on its
-         * own). Higher is stricter: it takes more data, or a more extreme
-         * ratio, to cross either bar. Unlike the two thresholds above, this
-         * one was not calibrated against a distribution - it is a standard
-         * statistical convention, not a number this codebase measured. */
-        wilsonConfidenceZ: import.meta.env.STATS_WILSON_CONFIDENCE_Z
-            ? parseFloat(import.meta.env.STATS_WILSON_CONFIDENCE_Z)
-            : 1.96,
-        /* SPRT (behavior.ts's sprtBehavior/sprtVerdict) - the live side's
-         * equivalent of the two Wilson thresholds above, for `LiveStats`
-         * rather than a persisted season row. p0/p1 reuse the same real
-         * percentiles Phase 5 already measured rather than inventing a third
-         * pair of numbers: p0 is "ordinary but active" (reclaimRate's p75,
-         * runRate's median), p1 is the same calibrated bar the Wilson flag
-         * already uses. alpha/beta (false-positive/false-negative rate) are
-         * the standard 0.05 each - convention, not measurement, same
-         * footing as wilsonConfidenceZ above. */
+        /* SPRT (behavior.ts's sprtBehavior/sprtVerdict) - the only verdict
+         * this module still produces, for `LiveStats` rather than a
+         * persisted season row (see the "пост-план" note in
+         * plans/unsteady-hand-plan.md for why the persisted, Wilson-interval
+         * side was retired rather than kept alongside it). p0/p1 come from
+         * the same real percentiles Phase 5 measured against 88 accounts
+         * from the "Summer 2026" season rather than invented numbers: p0 is
+         * "ordinary but active" (reclaimRate's p75, runRate's median), p1 is
+         * the p90/outlier-gap bar that used to also be the Wilson flag's
+         * threshold. alpha/beta (false-positive/false-negative rate) are the
+         * standard 0.05 each - convention, not measurement. */
         sprt: {
             reclaimRateP0: import.meta.env.STATS_SPRT_RECLAIM_RATE_P0
                 ? parseFloat(import.meta.env.STATS_SPRT_RECLAIM_RATE_P0)
                 : 0.046, // p75 of reclaimCount/placed
             reclaimRateP1: import.meta.env.STATS_SPRT_RECLAIM_RATE_P1
                 ? parseFloat(import.meta.env.STATS_SPRT_RECLAIM_RATE_P1)
-                : 0.115, // same as reclaimRateFlagThreshold
+                : 0.115, // p90 of reclaimCount/placed
             runRateP0: import.meta.env.STATS_SPRT_RUN_RATE_P0
                 ? parseFloat(import.meta.env.STATS_SPRT_RUN_RATE_P0)
                 : 0.947, // median of sameColorRuns/runOpportunities
             runRateP1: import.meta.env.STATS_SPRT_RUN_RATE_P1
                 ? parseFloat(import.meta.env.STATS_SPRT_RUN_RATE_P1)
-                : 0.3, // same as runRateFlagThreshold
+                : 0.3, // between the one real outlier (0.101) and the next cluster (0.37+)
             alpha: import.meta.env.STATS_SPRT_ALPHA
                 ? parseFloat(import.meta.env.STATS_SPRT_ALPHA)
                 : 0.05,

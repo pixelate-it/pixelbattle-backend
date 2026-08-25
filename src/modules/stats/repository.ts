@@ -65,21 +65,6 @@ export class SeasonStatsRepository extends BaseRepository<MongoUserSeasonStats> 
     }
 
     /**
-     * Every row this season carries a `behavior` sub-object for.
-     *
-     * Not filtered by the calibrated flags in the query itself: those are
-     * computed from a Wilson interval at read time (`flagBehavior`, via
-     * `serializeSeasonRow`), not persisted, precisely so recalibrating the
-     * thresholds does not require re-aggregating every past season. A game's
-     * roster is small enough that filtering after the fact costs nothing.
-     */
-    async withBehaviorForGame(game: bigint) {
-        return this.collection
-            .find({ game, behavior: { $exists: true } })
-            .toArray();
-    }
-
-    /**
      * Replaces a season's rows.
      *
      * `$set` rather than `$inc`, so re-running the aggregation converges on

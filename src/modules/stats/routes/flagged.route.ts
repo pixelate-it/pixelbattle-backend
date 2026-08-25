@@ -2,7 +2,7 @@ import type { FastifyInstance, RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
 import { GameStatus } from "@modules/game";
-import { serializeSeasonRow, type PlayerRef } from "./serialize";
+import type { PlayerRef } from "./serialize";
 
 interface FlaggedEntry {
     user: bigint;
@@ -35,18 +35,20 @@ async function hydrate<T extends FlaggedEntry>(app: FastifyInstance, entries: T[
 }
 
 /**
- * Every account this season's calibrated bot-detection signals flagged
- * (plans/unsteady-hand-plan.md) - read-only triage, not a moderation action.
- * Gated at Academy+ rather than Moderator+: this only surfaces the same
- * numbers `GET /stats/users/:id` already hands a Moderator viewing one
- * profile at a time, and reading a list is not the same privilege as
- * banning or rolling one back - both of those still require Moderator+
- * (`canvas/routes/rollback.route.ts`, `ProfileView`'s ban form).
+ * Every account the running season's calibrated SPRT read calls
+ * `"suspicious"` on (`LiveStats.flaggedLive()`) - read-only triage, not a
+ * moderation action. Gated at Academy+ rather than Moderator+: a list to
+ * look at is not the same privilege as banning or rolling one back, both of
+ * which still require Moderator+ (`canvas/routes/rollback.route.ts`,
+ * `ProfileView`'s ban form).
  *
- * A running season has no persisted rows - `flagBehavior`'s Wilson bound
- * only exists once `writeSeason` has run - so it reads `LiveStats`'
- * SPRT verdict instead, the two halves Phase 6 of the plan split for
- * exactly this reason.
+ * Live-only, deliberately: a moderator can only ever act on the season
+ * still running (`POST /pixels/rollback` refuses anything else), so a
+ * verdict for one already over had nowhere left to be acted on. A
+ * persisted, Wilson-interval equivalent for a finished season used to be
+ * exposed here and on a player's profile - both were retired together
+ * (plans/unsteady-hand-plan.md) once that was the only thing either
+ * surface still did.
  */
 export const flagged: RouteOptions<
     Server,
@@ -102,47 +104,32 @@ export const flagged: RouteOptions<
 
         if (!game) throw new EntityNotFoundError("game");
 
-        const isLive = game.status === GameStatus.Running;
+        const running = game.status === GameStatus.Running;
 
-        /* Both branches build the *full* flagged set before paging - the
-         * flags themselves are computed at read time (Wilson bound / SPRT
-         * verdict), not stored, so there is no query Mongo or LiveStats can
-         * run that returns "page 3 of the flagged ones" directly. Paging is
-         * what keeps the response - and `hydrate`'s $in - down to one page
-         * of players rather than the whole flagged set every time; a
-         * thousands-strong list rendered in full is what made the frontend
-         * slow to begin with. */
-        if (isLive) {
-            const all = app.stats.live.flaggedLive();
-
+        /* Nothing to triage for a season that isn't running - not a caller
+         * mistake (asking about "current" between seasons is ordinary), so
+         * this is a 200 with an empty list rather than an error, the same
+         * way season.route.ts answers a not-yet-aggregated season. */
+        if (!running) {
             return response.code(200).send({
                 game: { _id: game._id, name: game.name, status: game.status },
-                live: true,
-                total: all.length,
-                entries: await hydrate(app, all.slice(skip, skip + limit)),
+                running: false,
+                total: 0,
+                entries: [],
             });
         }
 
-        const rows = await app.repository.seasonStats.withBehaviorForGame(
-            game._id,
-        );
-
-        const all = rows
-            .map((row) => ({ user: row.user, ...serializeSeasonRow(row, true) }))
-            .filter(
-                (row) =>
-                    row.behavior?.flags.highReclaimRate ||
-                    row.behavior?.flags.lowRunRate,
-            );
+        /* Builds the *full* flagged set before paging - the SPRT verdict is
+         * computed at read time from LiveStats, not stored, so there is no
+         * query that returns "page 3 of the flagged ones" directly. Paging
+         * is what keeps `hydrate`'s $in down to one page of players rather
+         * than the whole flagged set every time; a thousands-strong list
+         * rendered in full is what made the frontend slow to begin with. */
+        const all = app.stats.live.flaggedLive();
 
         return response.code(200).send({
-            game: {
-                _id: game._id,
-                name: game.name,
-                status: game.status,
-                endedAt: game.endedAt,
-            },
-            live: false,
+            game: { _id: game._id, name: game.name, status: game.status },
+            running: true,
             total: all.length,
             entries: await hydrate(app, all.slice(skip, skip + limit)),
         });

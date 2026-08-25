@@ -202,18 +202,24 @@ export class LiveStats {
 
     /**
      * Every account the running season's SPRT read calls `"suspicious"` on
-     * at least one of the two signals - the live-side counterpart to
-     * `flagBehavior`'s Wilson flags on a finished season's rows, and the
-     * piece plans/unsteady-hand-plan.md's "не сделано" list was still
-     * missing: `sprt` was computed and tested but never left this class.
+     * at least one of the two signals, with the full evidence behind that
+     * call - not just the verdict. This is the *only* place this module's
+     * signals surface at all: a persisted, Wilson-interval equivalent for a
+     * season already over used to exist too, but a moderator can only ever
+     * act on the season still running, so a verdict nobody could act on had
+     * nowhere left to be read and was retired along with the profile view
+     * that rendered it (plans/unsteady-hand-plan.md).
      */
-    public flaggedLive(): { user: bigint; sprt: LiveSprtFlags }[] {
-        const flagged: { user: bigint; sprt: LiveSprtFlags }[] = [];
+    public flaggedLive(): ({ user: bigint } & LiveBehavior)[] {
+        const flagged: ({ user: bigint } & LiveBehavior)[] = [];
 
         for (const [user, acc] of this.behavior) {
-            const { sprt } = finalizeBehavior(acc);
-            if (sprt.reclaimRate === "suspicious" || sprt.runRate === "suspicious") {
-                flagged.push({ user, sprt });
+            const behavior = finalizeBehavior(acc);
+            if (
+                behavior.sprt.reclaimRate === "suspicious" ||
+                behavior.sprt.runRate === "suspicious"
+            ) {
+                flagged.push({ user, ...behavior });
             }
         }
 
