@@ -25,7 +25,7 @@ const makeUser = (over: Partial<MongoUser> = {}): MongoUser => ({
     username: "someone",
     tag: 10n,
     role: UserRole.User,
-    badges: 0,
+    badges: "0",
     avatar: null,
     banned: null,
     ...over,

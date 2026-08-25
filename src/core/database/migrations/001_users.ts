@@ -19,9 +19,14 @@ export async function up(db: Kysely<any>): Promise<void> {
         .addColumn("username", "text", (c) => c.notNull())
         .addColumn("tag", "bigint")
         .addColumn("role", "smallint", (c) =>
-            c.notNull().defaultTo(0).check(sql`role in (0, 4, 5, 6)`),
+            c
+                .notNull()
+                .defaultTo(0)
+                .check(sql`role in (0, 4, 5, 6)`),
         )
-        .addColumn("badges", "integer", (c) => c.notNull().defaultTo(0))
+        // NUMERIC, not INTEGER - a decimal-string bitfield, same reasoning
+        // as user_stats.achievements (see MongoUser.badges).
+        .addColumn("badges", "numeric", (c) => c.notNull().defaultTo(0))
         .addColumn("avatar", "text")
         .addColumn("banned", "bigint")
         .execute();

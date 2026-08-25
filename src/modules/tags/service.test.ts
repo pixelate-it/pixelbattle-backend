@@ -39,7 +39,7 @@ const makeUser = (id: bigint, tag: bigint | null): MongoUser => ({
     username: `user${id}`,
     tag,
     role: UserRole.User,
-    badges: 0,
+    badges: "0",
     avatar: null,
     banned: null,
 });

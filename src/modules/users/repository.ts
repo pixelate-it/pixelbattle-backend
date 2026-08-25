@@ -142,7 +142,7 @@ export class UserRepository extends BaseRepository<
                         id,
                         username,
                         tag: null,
-                        badges: 0,
+                        badges: "0",
                         avatar: null,
                         banned: null,
                         role: UserRole.User,

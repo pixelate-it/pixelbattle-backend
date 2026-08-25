@@ -25,7 +25,16 @@ export interface MongoUser {
     username: string;
     tag: bigint | null;
     role: UserRole;
-    badges: number;
+
+    /**
+     * A bitfield, like `MongoUserStats.achievements` - a decimal string
+     * rather than a number for the same reason: an open, growing set of
+     * flags outgrows Number's 53 safe bits long before it outgrows a
+     * bigint, and there's no reason to allocate for a number this can't
+     * stay one forever.
+     */
+    badges: string;
+
     avatar: string | null;
     banned: bigint | null;
 }
