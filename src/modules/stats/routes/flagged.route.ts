@@ -13,12 +13,8 @@ async function hydrate<T extends FlaggedEntry>(
     app: FastifyInstance,
     entries: T[],
 ) {
-    const players: PlayerRef[] = await app.repository.users.findMany((eb) =>
-        eb(
-            "id",
-            "in",
-            entries.map((entry) => entry.user),
-        ),
+    const players: PlayerRef[] = await app.repository.users.findByIds(
+        entries.map((entry) => entry.user),
     );
 
     const byId = new Map(players.map((player) => [player.id, player]));

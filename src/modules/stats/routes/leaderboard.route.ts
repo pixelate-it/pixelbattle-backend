@@ -35,12 +35,8 @@ export const leaderboard: RouteOptions<
         );
 
         const players: PlayerRef[] =
-            await request.server.repository.users.findMany((eb) =>
-                eb(
-                    "id",
-                    "in",
-                    rows.map((row) => row.user),
-                ),
+            await request.server.repository.users.findByIds(
+                rows.map((row) => row.user),
             );
 
         const byId = new Map(players.map((player) => [player.id, player]));

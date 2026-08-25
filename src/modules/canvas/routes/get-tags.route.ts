@@ -64,9 +64,7 @@ export async function build(app: FastifyInstance): Promise<Leaderboard> {
      * Disbanded tags are a different case and are deliberately still resolved:
      * the document survives a disband precisely so their pixels keep the name
      * they were painted under. */
-    const documents = await app.repository.tags.findMany((eb) =>
-        eb("id", "in", [...counts.keys()]),
-    );
+    const documents = await app.repository.tags.findByIds([...counts.keys()]);
 
     const byId = new Map(documents.map((tag) => [tag.id, tag]));
 

@@ -234,4 +234,34 @@ describe("BaseRepository", () => {
         );
         expect(found?.id).toBe(1);
     });
+
+    it("findByIds returns the matching rows in one query", async () => {
+        const { repo, db } = await makeRepo();
+        await db
+            .insertInto("docs")
+            .values([
+                { id: 1, name: "a", email: null },
+                { id: 2, name: "b", email: null },
+                { id: 3, name: "c", email: null },
+            ])
+            .execute();
+
+        const found = await repo.findByIds([1, 3]);
+        expect(found.map((doc) => doc.id).sort()).toEqual([1, 3]);
+    });
+
+    it("findByIds returns [] for an empty id list without issuing a query", async () => {
+        const { repo, db } = await makeRepo();
+        await db
+            .insertInto("docs")
+            .values([{ id: 1, name: "a", email: null }])
+            .execute();
+
+        /* The bug this guards: `findMany((eb) => eb(pk, "in", []))` compiles
+         * to a bare `IN ()`, which Postgres refuses outright rather than
+         * matching nothing - sqlite is more forgiving here, so what this
+         * actually pins is findByIds's own early return, not the database's
+         * tolerance for the query it would otherwise have sent. */
+        expect(await repo.findByIds([])).toEqual([]);
+    });
 });

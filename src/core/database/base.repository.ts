@@ -311,6 +311,29 @@ export class BaseRepository<
         return query.execute();
     }
 
+    /**
+     * A batch of rows by primary key - the "hydrate these ids in one
+     * round-trip" query nearly every route with a list needs. Empty-safe on
+     * purpose: `findMany((eb) => eb(pk, "in", ids))` with an empty `ids` compiles
+     * to a bare `IN ()`, which Postgres refuses outright ("syntax error at
+     * or near \")\"") rather than matching nothing the way an empty result
+     * set would suggest - confirmed against a real connection, the same way
+     * the JSONB and bigint-parsing bugs were. Every call site that batches
+     * ids from another query's results (a page of standings, a season's
+     * flagged list, a hydrated leaderboard) can legitimately hit zero, so
+     * guarding it here once is what keeps that from becoming a second
+     * "found because a route finally ran against real data" bug.
+     */
+    async findByIds(
+        ids: readonly Selectable<DB[TB]>[K][],
+    ): Promise<Selectable<DB[TB]>[]> {
+        if (!ids.length) return [];
+
+        return this.findMany((eb) =>
+            eb(this.primaryKey as any, "in", ids as any),
+        );
+    }
+
     // == Update methods ===
 
     async updateOne(

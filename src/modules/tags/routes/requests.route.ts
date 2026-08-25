@@ -46,12 +46,8 @@ export const requests: RouteOptions<
 
         /* One batched lookup rather than a findById per row - a full page is
          * 25 sequential round-trips otherwise, cached or not. */
-        const users = await request.server.repository.users.findMany((eb) =>
-            eb(
-                "id",
-                "in",
-                pending.map((item) => item.user),
-            ),
+        const users = await request.server.repository.users.findByIds(
+            pending.map((item) => item.user),
         );
 
         const byId = new Map(users.map((user) => [user.id, user]));

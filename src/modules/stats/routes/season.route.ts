@@ -49,12 +49,8 @@ function liveStandings(app: FastifyInstance, game: MongoGame) {
 async function hydrate(app: FastifyInstance, rows: Standing[]) {
     /* One batched lookup. A findById per row would be 25 sequential
      * round-trips for a single page. */
-    const players: PlayerRef[] = await app.repository.users.findMany((eb) =>
-        eb(
-            "id",
-            "in",
-            rows.map((row) => row.user),
-        ),
+    const players: PlayerRef[] = await app.repository.users.findByIds(
+        rows.map((row) => row.user),
     );
 
     const byId = new Map(players.map((player) => [player.id, player]));
