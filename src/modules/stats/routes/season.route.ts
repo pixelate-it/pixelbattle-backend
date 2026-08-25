@@ -26,7 +26,7 @@ let liveCache: {
 function liveStandings(app: FastifyInstance, game: MongoGame) {
     const now = Date.now();
 
-    if (liveCache && liveCache.game === game._id && liveCache.expires > now) {
+    if (liveCache && liveCache.game === game.id && liveCache.expires > now) {
         return liveCache.value;
     }
 
@@ -38,7 +38,7 @@ function liveStandings(app: FastifyInstance, game: MongoGame) {
     );
 
     liveCache = {
-        game: game._id,
+        game: game.id,
         value,
         expires: now + config.stats.liveTtlMs,
     };
@@ -123,7 +123,7 @@ export const season: RouteOptions<
         if (isLive && game.status !== GameStatus.Running) {
             // Ended but not yet processed: say so rather than report zeroes.
             return response.code(200).send({
-                game: { _id: game._id, name: game.name, status: game.status },
+                game: { _id: game.id, name: game.name, status: game.status },
                 live: false,
                 pending: true,
                 total: 0,
@@ -137,16 +137,14 @@ export const season: RouteOptions<
                   skip + limit,
               )
             : await request.server.repository.seasonStats.leaderboard(
-                  game._id,
+                  game.id,
                   limit,
                   skip,
               );
 
         const total = isLive
             ? (await liveStandings(request.server, game)).length
-            : await request.server.repository.seasonStats.countForGame(
-                  game._id,
-              );
+            : await request.server.repository.seasonStats.countForGame(game.id);
 
         /* Aggregated rows never change again, so they cache hard. Live ones
          * only hold for as long as the tally behind them does. */
@@ -159,7 +157,7 @@ export const season: RouteOptions<
 
         return response.code(200).send({
             game: {
-                _id: game._id,
+                _id: game.id,
                 name: game.name,
                 status: game.status,
                 endedAt: game.endedAt,

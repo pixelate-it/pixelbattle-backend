@@ -24,7 +24,7 @@ export const canvas = fp(
         service.logger = app.log;
 
         service.recording = await RecordingService.create(service, app.log, {
-            gameId: app.game._id,
+            gameId: app.game.id,
             name: app.game.name,
             cooldown: app.game.cooldown,
             startedAt: app.game.startedAt ?? app.game.startsAt,

@@ -69,7 +69,7 @@ async function writeRecording(
 }
 
 const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
-    _id: 1n,
+    id: 1n,
     name: "Season 1",
     status: GameStatus.Ended,
     cooldown: 500,
@@ -97,7 +97,7 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
  * race tests pass without proving anything.
  */
 function makeApp(seed: MongoGame[]) {
-    const games = new Map(seed.map((game) => [game._id, game]));
+    const games = new Map(seed.map((game) => [game.id, game]));
     const seasonRows: MongoUserSeasonStats[] = [];
     const userRows = new Map<bigint, MongoUserStats>();
 
@@ -116,8 +116,8 @@ function makeApp(seed: MongoGame[]) {
                                     game.statsStartedAt < staleBefore),
                         )
                         .slice(0, 1),
-                claimStats: async (_id: bigint, staleBefore: Date) => {
-                    const game = games.get(_id);
+                claimStats: async (id: bigint, staleBefore: Date) => {
+                    const game = games.get(id);
 
                     if (
                         !game ||
@@ -128,18 +128,18 @@ function makeApp(seed: MongoGame[]) {
                         return null;
 
                     const next = { ...game, statsStartedAt: new Date() };
-                    games.set(_id, next);
+                    games.set(id, next);
                     return next;
                 },
                 updateOne: async (
-                    filter: { _id: bigint },
-                    update: { $set: Partial<MongoGame> },
+                    filter: { id: bigint },
+                    update: Partial<MongoGame>,
                 ) => {
-                    const game = games.get(filter._id);
+                    const game = games.get(filter.id);
                     if (!game) return null;
 
-                    const next = { ...game, ...update.$set };
-                    games.set(filter._id, next);
+                    const next = { ...game, ...update };
+                    games.set(filter.id, next);
                     return next;
                 },
             },

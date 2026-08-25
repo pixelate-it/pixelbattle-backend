@@ -283,7 +283,7 @@ describe("ModeService", () => {
         const { service, setGame } = fakeApp([{ id: "infection" }]);
         service.active()[0]!.ctx.scratch.set("carry", 0.5);
 
-        setGame({ _id: 2n });
+        setGame({ id: 2n });
 
         expect(service.active()[0]!.ctx.scratch.get("carry")).toBeUndefined();
         service.destroy();

@@ -1,4 +1,7 @@
 import type { ColumnType } from "kysely";
+// Leaf import of a pure data shape, same carve-out `architecture.test.ts`
+// grants every module's `entity.ts` - see CLAUDE.md's Imports section.
+import type { GameModeConfig } from "@modules/game/entity";
 
 /**
  * The Postgres side of the schema, filled in one table per module as it's
@@ -11,6 +14,7 @@ export interface Database {
     user_connections: UserConnectionsTable;
     bans: BansTable;
     sessions: SessionsTable;
+    games: GamesTable;
 }
 
 /**
@@ -82,4 +86,44 @@ export interface SessionsTable {
     ua: string | null;
     ip: string | null;
     lastUsed: Date;
+}
+
+/**
+ * `modes` is `JSONB` - `pg` stringifies a plain array/object automatically
+ * when it's bound as a query parameter and parses it back on the way out, so
+ * no `ColumnType`/insert-vs-select split is needed, the same as any other
+ * column here. One real wrinkle: `GameModeConfig`'s own `Date` fields
+ * (`disabledAt`/`enabledAt`/`trialUntil`) come back from a `JSON.parse` as
+ * ISO strings, not `Date` instances, same as they already could out of an
+ * old Mongo document written by hand - `game/service.ts`'s `timestamp()`
+ * helper exists for exactly this and is the only place any of the three is
+ * ever read as a `Date`; everywhere else only checks truthiness. No mapper
+ * needed.
+ *
+ * `discordEventId` is a plain `UNIQUE` index, not the `partialFilterExpression`
+ * Mongo needed - Postgres already treats `NULL <> NULL`, which is the actual
+ * bug that filter was working around (every game carries an explicit `null`
+ * until its event exists, so a `sparse` index still collided on the second
+ * one).
+ */
+export interface GamesTable {
+    id: bigint;
+    name: string;
+    status: number;
+    cooldown: number;
+    width: number;
+    height: number;
+    minX: number;
+    minY: number;
+    startsAt: Date;
+    endsAt: Date | null;
+    startedAt: Date | null;
+    endedAt: Date | null;
+    tagsEnabled: boolean;
+    modes: GameModeConfig[];
+    statsComputedAt: Date | null;
+    statsStartedAt: Date | null;
+    statsError: string | null;
+    recording: string | null;
+    discordEventId: string | null;
 }

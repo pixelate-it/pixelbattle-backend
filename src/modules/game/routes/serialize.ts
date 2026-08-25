@@ -10,7 +10,7 @@ import { GameStatus, type MongoGame } from "../entity";
  */
 export function serializeGame(game: MongoGame) {
     return {
-        _id: game._id,
+        _id: game.id,
         name: game.name,
         status: game.status,
         /* "not placeable", not literally Ended - a client that predates

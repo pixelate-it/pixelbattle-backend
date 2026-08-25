@@ -54,16 +54,15 @@ export const user: RouteOptions<
 
         /* Games are hydrated in one query rather than per row - a prolific
          * player has a row for every season they played. */
-        const games = await request.server.repository.games.collection
-            .find({ _id: { $in: seasons.map((row) => row.game) } })
-            .project<{ _id: bigint; name: string; endedAt: Date | null }>({
-                _id: 1,
-                name: 1,
-                endedAt: 1,
-            })
-            .toArray();
+        const games = await request.server.repository.games.findMany((eb) =>
+            eb(
+                "id",
+                "in",
+                seasons.map((row) => row.game),
+            ),
+        );
 
-        const byId = new Map(games.map((game) => [game._id, game]));
+        const byId = new Map(games.map((game) => [game.id, game]));
 
         return response.code(200).send({
             user: {

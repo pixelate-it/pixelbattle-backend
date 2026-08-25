@@ -1,5 +1,4 @@
 import type { FastifyInstance } from "fastify";
-import { maxBy } from "es-toolkit";
 import { config } from "@core/config";
 import { LagMonitor, snowflake } from "@utils";
 import { broadcast } from "@core/websocket";
@@ -107,7 +106,6 @@ export class GameService {
     static async create(app: FastifyInstance) {
         const service = new GameService(app);
 
-        await service.migrate();
         service.current = await service.resolveCurrent();
 
         return service;
@@ -138,11 +136,11 @@ export class GameService {
             rolling
         ) {
             this.app.log.warn(
-                { game: this.current._id.toString(), recording: rolling },
+                { game: this.current.id.toString(), recording: rolling },
                 "game.recording_adopted",
             );
 
-            this.current = await this.save(this.current._id, {
+            this.current = await this.save(this.current.id, {
                 recording: rolling,
             });
         }
@@ -179,11 +177,11 @@ export class GameService {
             canvas.height !== this.current.height
         ) {
             this.app.log.warn(
-                { game: this.current._id.toString(), stored, recovered },
+                { game: this.current.id.toString(), stored, recovered },
                 "game.canvas_size_followed",
             );
 
-            this.current = await this.save(this.current._id, {
+            this.current = await this.save(this.current.id, {
                 width: canvas.width,
                 height: canvas.height,
             });
@@ -202,14 +200,14 @@ export class GameService {
         ) {
             this.app.log.warn(
                 {
-                    game: this.current._id.toString(),
+                    game: this.current.id.toString(),
                     stored: `${this.current.minX},${this.current.minY}`,
                     recovered: `${canvas.minX},${canvas.minY}`,
                 },
                 "game.canvas_corner_reconciled",
             );
 
-            this.current = await this.save(this.current._id, {
+            this.current = await this.save(this.current.id, {
                 minX: canvas.minX,
                 minY: canvas.minY,
             });
@@ -278,7 +276,7 @@ export class GameService {
 
             this.app.log.warn(
                 {
-                    game: this.current._id.toString(),
+                    game: this.current.id.toString(),
                     mode: due.id,
                     trialUntil: timestamp(due.trialUntil)?.toISOString(),
                 },
@@ -315,20 +313,20 @@ export class GameService {
         for (const game of pending) {
             if (game.startsAt <= now) continue;
 
-            const attempts = this.eventAttempts.get(game._id) ?? 0;
+            const attempts = this.eventAttempts.get(game.id) ?? 0;
             if (attempts >= GameService.maxEventAttempts) continue;
 
             const discordEventId = await this.events.create(game);
 
             if (!discordEventId) {
-                this.eventAttempts.set(game._id, attempts + 1);
+                this.eventAttempts.set(game.id, attempts + 1);
                 continue;
             }
 
-            this.eventAttempts.delete(game._id);
+            this.eventAttempts.delete(game.id);
 
-            const saved = await this.save(game._id, { discordEventId });
-            if (saved._id === this.current._id) this.current = saved;
+            const saved = await this.save(game.id, { discordEventId });
+            if (saved.id === this.current.id) this.current = saved;
         }
     }
 
@@ -341,7 +339,7 @@ export class GameService {
         // Only one game is live at a time; wind down whatever is running.
         if (
             this.current.status === GameStatus.Running &&
-            this.current._id !== game._id
+            this.current.id !== game.id
         ) {
             await this.end(this.current);
         }
@@ -352,13 +350,13 @@ export class GameService {
          * prior read: that is what makes "exactly one start" hold against a
          * concurrent tick or an admin route racing us. */
         const started = await this.app.repository.games.updateOne(
-            { _id: game._id, status: GameStatus.Scheduled },
-            { $set: { status: GameStatus.Running, startedAt } },
+            { id: game.id, status: GameStatus.Scheduled },
+            { status: GameStatus.Running, startedAt },
         );
 
         if (!started) {
             this.app.log.warn(
-                { game: game._id.toString() },
+                { game: game.id.toString() },
                 "game.start_lost_race",
             );
 
@@ -386,7 +384,7 @@ export class GameService {
                 });
 
                 return canvas.recording!.roll({
-                    gameId: started._id,
+                    gameId: started.id,
                     name: started.name,
                     cooldown: started.cooldown,
                     startedAt,
@@ -401,18 +399,18 @@ export class GameService {
              * it too - only a restart would recover. Put it back and let the
              * next tick retry. */
             this.app.log.error(
-                { err, game: game._id.toString() },
+                { err, game: game.id.toString() },
                 "game.start_failed",
             );
 
             this.current = previous;
 
-            await this.save(game._id, {
+            await this.save(game.id, {
                 status: GameStatus.Scheduled,
                 startedAt: null,
             }).catch((rollbackErr) =>
                 this.app.log.error(
-                    { err: rollbackErr, game: game._id.toString() },
+                    { err: rollbackErr, game: game.id.toString() },
                     "game.start_rollback_failed",
                 ),
             );
@@ -420,11 +418,11 @@ export class GameService {
             throw err;
         }
 
-        this.current = await this.save(game._id, { recording: filename });
+        this.current = await this.save(game.id, { recording: filename });
 
         this.app.log.info(
             {
-                game: this.current._id.toString(),
+                game: this.current.id.toString(),
                 name: this.current.name,
                 canvas: `${this.current.width}x${this.current.height}`,
                 recording: filename,
@@ -470,13 +468,13 @@ export class GameService {
 
         this.app.modes?.end();
 
-        this.current = await this.save(game._id, {
+        this.current = await this.save(game.id, {
             status: GameStatus.Ended,
             endedAt: new Date(),
         });
 
         this.app.log.info(
-            { game: game._id.toString(), name: game.name },
+            { game: game.id.toString(), name: game.name },
             "game.ended",
         );
 
@@ -582,17 +580,17 @@ export class GameService {
          * resize() has just moved it by this expansion's anchor offset, and a
          * season that was expanded before a restart carries earlier moves this
          * call site never saw. */
-        const updated = await this.save(game._id, {
+        const updated = await this.save(game.id, {
             width,
             height,
             minX: canvas.minX,
             minY: canvas.minY,
         });
-        if (this.current._id === updated._id) this.current = updated;
+        if (this.current.id === updated.id) this.current = updated;
 
         this.app.log.info(
             {
-                game: updated._id.toString(),
+                game: updated.id.toString(),
                 canvas: `${previous.width}x${previous.height} -> ${width}x${height}`,
                 anchor,
                 offset,
@@ -613,7 +611,7 @@ export class GameService {
 
     public async schedule(draft: GameDraft) {
         const game: MongoGame = {
-            _id: snowflake.generate(),
+            id: snowflake.generate(),
             name: draft.name ?? config.game.name,
             status: GameStatus.Scheduled,
             cooldown: draft.cooldown ?? config.game.cooldown,
@@ -644,7 +642,7 @@ export class GameService {
         const discordEventId = await this.events.create(game);
         if (!discordEventId) return game;
 
-        return this.save(game._id, { discordEventId });
+        return this.save(game.id, { discordEventId });
     }
 
     /**
@@ -662,19 +660,19 @@ export class GameService {
     ): Promise<MongoGame | null> {
         const updated = await this.app.repository.games.updateOne(
             requireStatus === undefined
-                ? { _id: game._id }
-                : { _id: game._id, status: requireStatus },
-            { $set: changes },
+                ? { id: game.id }
+                : { id: game.id, status: requireStatus },
+            changes,
         );
 
         if (!updated) return null;
 
-        if (updated._id === this.current._id) this.current = updated;
+        if (updated.id === this.current.id) this.current = updated;
 
         /* Any edit to the game whose canvas is live changes what clients
          * display - not just a running one, since a finished season keeps
          * being served with its name and end time on screen. */
-        if (updated._id === this.current._id) this.broadcastState();
+        if (updated.id === this.current.id) this.broadcastState();
 
         await this.events.update(updated);
 
@@ -729,8 +727,8 @@ export class GameService {
             mode.id === id ? { ...mode, disabledAt: new Date() } : mode,
         );
 
-        const updated = await this.save(game._id, { modes });
-        if (this.current._id === updated._id) this.current = updated;
+        const updated = await this.save(game.id, { modes });
+        if (this.current.id === updated.id) this.current = updated;
 
         const released =
             (await this.app.modes?.stop(
@@ -740,7 +738,7 @@ export class GameService {
 
         this.app.log.warn(
             {
-                game: updated._id.toString(),
+                game: updated.id.toString(),
                 mode: id,
                 behaviour,
                 released,
@@ -848,14 +846,14 @@ export class GameService {
             ? (game.modes ?? []).map((mode) => (mode.id === id ? entry : mode))
             : [...(game.modes ?? []), entry];
 
-        const updated = await this.save(game._id, { modes });
-        if (this.current._id === updated._id) this.current = updated;
+        const updated = await this.save(game.id, { modes });
+        if (this.current.id === updated.id) this.current = updated;
 
         this.app.modes?.resume(id);
 
         this.app.log.warn(
             {
-                game: updated._id.toString(),
+                game: updated.id.toString(),
                 mode: id,
                 added: !existing,
                 trialUntil: timestamp(entry.trialUntil)?.toISOString() ?? null,
@@ -874,21 +872,21 @@ export class GameService {
          * order could delete the event and then fail the write, leaving a
          * live game pointing at an event that no longer exists. */
         const updated = await this.app.repository.games.updateOne(
-            { _id: game._id, status: GameStatus.Scheduled },
-            { $set: { status: GameStatus.Cancelled } },
+            { id: game.id, status: GameStatus.Scheduled },
+            { status: GameStatus.Cancelled },
         );
 
         if (!updated) return null;
 
-        if (updated._id === this.current._id) this.current = updated;
+        if (updated.id === this.current.id) this.current = updated;
 
         // Deleted outright, so the id it held is stale - drop it.
         if (await this.events.cancel(updated)) {
-            const cleared = await this.save(updated._id, {
+            const cleared = await this.save(updated.id, {
                 discordEventId: null,
             });
 
-            if (cleared._id === this.current._id) this.current = cleared;
+            if (cleared.id === this.current.id) this.current = cleared;
 
             return cleared;
         }
@@ -951,13 +949,13 @@ export class GameService {
 
     // -- persistence -----------------------------------------------------
 
-    private async save(_id: bigint, changes: Partial<MongoGame>) {
+    private async save(id: bigint, changes: Partial<MongoGame>) {
         const updated = await this.app.repository.games.updateOne(
-            { _id },
-            { $set: changes },
+            { id },
+            changes,
         );
 
-        if (!updated) throw new Error(`game ${_id} vanished while updating`);
+        if (!updated) throw new Error(`game ${id} vanished while updating`);
 
         return updated;
     }
@@ -991,7 +989,7 @@ export class GameService {
 
         const now = new Date();
         const game: MongoGame = {
-            _id: snowflake.generate(),
+            id: snowflake.generate(),
             name: config.game.name,
             status: GameStatus.Running,
             cooldown: config.game.cooldown,
@@ -1016,81 +1014,8 @@ export class GameService {
 
         await this.app.repository.games.insertOne(game);
 
-        this.app.log.info({ game: game._id.toString() }, "game.bootstrapped");
+        this.app.log.info({ game: game.id.toString() }, "game.bootstrapped");
 
         return game;
-    }
-
-    /**
-     * Brings pre-scheduling documents up to the current shape.
-     *
-     * The old boot code upserted with $setOnInsert, so an existing document
-     * would never gain the new fields on its own.
-     */
-    private async migrate() {
-        /* Documents from before the lifecycle work are handled below, but
-         * anything migrated *then* never sees a field added later - so settings
-         * introduced since get their own catch-up pass. */
-        const backfilled = await this.app.repository.games.backfillSettings();
-
-        if (backfilled) {
-            this.app.log.info(
-                { games: backfilled },
-                "game.settings_backfilled",
-            );
-        }
-
-        const legacy =
-            (await this.app.repository.games.findUnmigrated()) as (MongoGame & {
-                ended?: boolean;
-            })[];
-
-        if (!legacy.length) return;
-
-        /* At most one game may be Running, but the legacy schema had no such
-         * constraint - several documents can carry `ended: false`. Only the
-         * newest of them takes over as the live season; the rest are recorded
-         * as finished. */
-        const running = maxBy(
-            legacy.filter((game) => !game.ended),
-            (game) => game.startsAt?.getTime() ?? 0,
-        );
-
-        for (const game of legacy) {
-            const startsAt = game.startsAt ?? new Date();
-            const isRunning = running !== undefined && game._id === running._id;
-
-            await this.app.repository.games.updateOne({ _id: game._id }, {
-                $set: {
-                    status: isRunning ? GameStatus.Running : GameStatus.Ended,
-                    startsAt,
-                    endsAt: null,
-                    startedAt: startsAt,
-                    /* Deliberately null rather than "now": we do not know when
-                     * these ended, and stamping the boot time would make an
-                     * ancient season out-rank a real one in findLastEnded. */
-                    endedAt: null,
-                    // Tags per season did not exist yet; these all ran with
-                    // attribution on, so that is what they are recorded as.
-                    tagsEnabled: true,
-                    // Modes came later still; none of these ran any.
-                    modes: [],
-                    /* Their recordings are long gone, so there is nothing to
-                     * aggregate - mark them done rather than have the job
-                     * retry a missing file for every one, forever. */
-                    statsComputedAt: new Date(),
-                    statsStartedAt: null,
-                    statsError: "no_recording",
-                    recording: null,
-                    discordEventId: null,
-                },
-                $unset: { ended: "" },
-            } as object);
-
-            this.app.log.info(
-                { game: game._id.toString(), running: isRunning },
-                "game.migrated",
-            );
-        }
     }
 }

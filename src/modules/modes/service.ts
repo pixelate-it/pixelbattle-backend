@@ -96,7 +96,7 @@ export class ModeService {
         if (!config.modes.enabled) return [];
 
         const game = this.app.game;
-        if (this.stale || this.boundTo !== game._id) this.rebind();
+        if (this.stale || this.boundTo !== game.id) this.rebind();
 
         return this.slots.map((slot) => slot.bound);
     }
@@ -149,7 +149,7 @@ export class ModeService {
          * starts over, which is what `boundTo` decides below.
          */
         const remembered = new Map(
-            this.boundTo === game._id
+            this.boundTo === game.id
                 ? this.slots.map((slot) => [
                       slot.bound.def.id,
                       { scratch: slot.bound.ctx.scratch, at: slot.nextTickAt },
@@ -158,7 +158,7 @@ export class ModeService {
         );
 
         this.stale = false;
-        this.boundTo = game._id;
+        this.boundTo = game.id;
         this.slots = MODE_ORDER.filter((id) => declared.has(id)).map((id) => {
             const entry = (game.modes ?? []).find((mode) => mode.id === id)!;
             const def = MODES[id] as GameMode<unknown>;
