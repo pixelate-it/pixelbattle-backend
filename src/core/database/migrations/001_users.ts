@@ -29,7 +29,7 @@ export async function up(db: Kysely<any>): Promise<void> {
     await db.schema
         .createIndex("users_username_ci_uidx")
         .on("users")
-        .expression(sql`lower(username)`)
+        .column(sql`lower(username)`)
         .unique()
         .execute();
 

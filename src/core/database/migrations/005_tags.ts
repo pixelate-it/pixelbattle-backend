@@ -28,7 +28,7 @@ export async function up(db: Kysely<any>): Promise<void> {
     await db.schema
         .createIndex("tags_name_live_uidx")
         .on("tags")
-        .expression(sql`lower(name)`)
+        .column(sql`lower(name)`)
         .where(sql.ref("disbandedAt"), "is", null)
         .unique()
         .execute();
@@ -42,14 +42,14 @@ export async function up(db: Kysely<any>): Promise<void> {
     await db.schema
         .createIndex("tags_memberCount_idx")
         .on("tags")
-        .expression(sql`"memberCount" desc`)
+        .column(sql`"memberCount" desc`)
         .execute();
 
     // "when did this owner last dissolve one?" - see lastDisbandedBy.
     await db.schema
         .createIndex("tags_owner_disbandedAt_idx")
         .on("tags")
-        .expression(sql`owner, "disbandedAt" desc`)
+        .column(sql`owner, "disbandedAt" desc`)
         .execute();
 
     await db.schema

@@ -44,7 +44,7 @@ export async function up(db: Kysely<any>): Promise<void> {
     await db.schema
         .createIndex("user_season_stats_user_history_idx")
         .on("user_season_stats")
-        .expression(sql`"user", game desc`)
+        .column(sql`"user", game desc`)
         .execute();
 
     await db.schema
@@ -61,7 +61,7 @@ export async function up(db: Kysely<any>): Promise<void> {
     await db.schema
         .createIndex("user_stats_placed_idx")
         .on("user_stats")
-        .expression(sql`placed desc`)
+        .column(sql`placed desc`)
         .execute();
 }
 

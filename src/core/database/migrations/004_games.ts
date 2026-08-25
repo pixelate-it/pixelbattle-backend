@@ -40,14 +40,14 @@ export async function up(db: Kysely<any>): Promise<void> {
     await db.schema
         .createIndex("games_startsAt_idx")
         .on("games")
-        .expression(sql`"startsAt" desc`)
+        .column(sql`"startsAt" desc`)
         .execute();
 
     // Backs findLastEnded's "most recently finished season" sort.
     await db.schema
         .createIndex("games_status_endedAt_startsAt_idx")
         .on("games")
-        .expression(sql`status, "endedAt" desc, "startsAt" desc`)
+        .column(sql`status, "endedAt" desc, "startsAt" desc`)
         .execute();
 
     await db.schema
