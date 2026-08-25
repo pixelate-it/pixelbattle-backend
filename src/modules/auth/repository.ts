@@ -17,7 +17,7 @@ export class SessionRepository extends BaseRepository<
 
     async createWithLimit(
         data: {
-            _id: bigint;
+            id: bigint;
             token: string;
             userId: bigint;
             ip?: string;
@@ -25,7 +25,7 @@ export class SessionRepository extends BaseRepository<
         },
         limit = 5,
     ) {
-        const { _id: id, token, userId, ip, ua } = data;
+        const { id, token, userId, ip, ua } = data;
 
         const sessionCount = await this.countDocuments({ userId });
 

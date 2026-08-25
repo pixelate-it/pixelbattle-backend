@@ -56,7 +56,7 @@ export abstract class BaseOAuthHandler<
         const sid = snowflake.generate();
 
         await this.server.repository.sessions.createWithLimit({
-            _id: sid,
+            id: sid,
             token: refreshToken,
             userId,
             ip: getIpAddress(request),

@@ -6,13 +6,13 @@ import { createDatabase } from "./connection";
 
 /**
  * Applies every pending migration in `migrations/`, in filename order. Run
- * by hand (`bun run migrate`) against `config.postgres` - there is no
- * boot-time migration step, unlike Mongo's per-repository `init()`, because
- * a schema change should be a reviewed, deliberate act on a database
- * multiple processes share, not something the app does to itself on start.
+ * by hand (`bun run migrate`) against `config.database` - there is no
+ * boot-time migration step, because a schema change should be a reviewed,
+ * deliberate act on a database multiple processes share, not something the
+ * app does to itself on start.
  */
 async function main() {
-    const db = createDatabase(config.postgres);
+    const db = createDatabase(config.database);
 
     const migrator = new Migrator({
         db,

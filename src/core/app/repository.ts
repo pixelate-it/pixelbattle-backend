@@ -1,5 +1,4 @@
 import fp from "fastify-plugin";
-import { MongoClient } from "mongodb";
 import { createDatabase } from "@core/database/connection";
 import { GameRepository } from "@modules/game";
 import { UserRepository } from "@modules/users";
@@ -26,34 +25,7 @@ declare module "fastify" {
 
 export const repository = fp(
     async function repository(app) {
-        const client = new MongoClient(config.database, {
-            retryWrites: true,
-            readPreference: "primaryPreferred",
-            writeConcern: { w: "majority" },
-
-            useBigInt64: true,
-        });
-
-        await client.connect();
-
-        const db = client.db();
-        if (!db) {
-            throw new Error("Can't connect to the database");
-        }
-
-        app.addHook("onClose", async () => {
-            await client.close();
-        });
-
-        /* Every repository is Postgres-backed as of this module (`stats`,
-         * the last one - see the migration plan). `client`/`db` above are
-         * kept connected but otherwise unused: removing them is the
-         * deliberate final step of the migration plan's own Phase 3, gated
-         * on the one-off data-migration script having actually run against
-         * production, not a side effect of finishing the last module's
-         * repository rewrite. */
-
-        const postgres = createDatabase(config.postgres);
+        const postgres = createDatabase(config.database);
         app.addHook("onClose", async () => {
             await postgres.destroy();
         });

@@ -5,11 +5,9 @@ import type { GameModeConfig } from "@modules/game/entity";
 import type { MongoUserSeasonStats } from "@modules/stats/entity";
 
 /**
- * The Postgres side of the schema. Every repository is `BaseRepository<
- * Database, TB, K>`-backed now (`stats` was the last one still on Mongo) -
- * `core/app/repository.ts` keeps a `MongoClient` connected regardless, since
- * removing it is Phase 3 of the migration plan, gated on the one-off
- * data-migration script.
+ * The Postgres side of the schema, filled in one table per module during the
+ * Mongo -> Postgres migration. Every repository is `BaseRepository<Database,
+ * TB, K>`-backed now.
  */
 export interface Database {
     users: UsersTable;
