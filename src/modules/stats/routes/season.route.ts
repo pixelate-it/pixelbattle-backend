@@ -123,7 +123,7 @@ export const season: RouteOptions<
         if (isLive && game.status !== GameStatus.Running) {
             // Ended but not yet processed: say so rather than report zeroes.
             return response.code(200).send({
-                game: { _id: game.id, name: game.name, status: game.status },
+                game: { id: game.id, name: game.name, status: game.status },
                 live: false,
                 pending: true,
                 total: 0,
@@ -157,7 +157,7 @@ export const season: RouteOptions<
 
         return response.code(200).send({
             game: {
-                _id: game.id,
+                id: game.id,
                 name: game.name,
                 status: game.status,
                 endedAt: game.endedAt,

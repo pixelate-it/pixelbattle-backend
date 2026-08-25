@@ -55,7 +55,7 @@ describe("serializeProfile", () => {
         );
 
         expect(profile.tag).toEqual({
-            _id: 10n,
+            id: 10n,
             name: "void",
             color: "#ff0000",
         });

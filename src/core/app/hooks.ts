@@ -18,11 +18,6 @@ function normalize(payload: any): any {
         return payload.getTime();
     }
 
-    if ("_id" in payload) {
-        const { _id, ...rest } = payload;
-        return normalize({ id: _id, ...rest });
-    }
-
     for (const key in payload) {
         if (Object.prototype.hasOwnProperty.call(payload, key)) {
             payload[key] = normalize(payload[key]);

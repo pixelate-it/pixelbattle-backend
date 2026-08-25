@@ -22,13 +22,13 @@ export function serializeStanding(
         tag: row.tag,
         user: player
             ? {
-                  _id: player.id,
+                  id: player.id,
                   username: player.username,
                   role: player.role,
                   avatar: player.avatar,
               }
             : // Deleted account; their pixels and rank are still real.
-              { _id: row.user, username: null, role: null, avatar: null },
+              { id: row.user, username: null, role: null, avatar: null },
     };
 }
 

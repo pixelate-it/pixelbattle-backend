@@ -15,8 +15,8 @@ export type OwnerRef = Pick<
  * embedding a tag (the pixel-info lookup, for one) must not start leaking
  * fields simply because the entity grew them.
  *
- * Dates and bigints are left as-is; the preSerialization hook rewrites `_id`
- * to `id` and Dates to epoch ms.
+ * Dates and bigints are left as-is; the preSerialization hook rewrites Dates
+ * to epoch ms.
  */
 export function serializeTag(
     tag: MongoTag,
@@ -27,7 +27,7 @@ export function serializeTag(
     } = {},
 ) {
     return {
-        _id: tag.id,
+        id: tag.id,
         name: tag.name,
         creator: tag.creator,
         owner: tag.owner,
@@ -35,7 +35,7 @@ export function serializeTag(
          * without a second round-trip just to turn an id into a face. */
         ownerUser: extra.ownerUser
             ? {
-                  _id: extra.ownerUser.id,
+                  id: extra.ownerUser.id,
                   username: extra.ownerUser.username,
                   role: extra.ownerUser.role,
                   avatar: extra.ownerUser.avatar,
@@ -62,7 +62,7 @@ export function serializeTag(
 
 /** The compact form embedded in other payloads. */
 export function serializeTagRef(tag: MongoTag) {
-    return { _id: tag.id, name: tag.name, color: tag.color };
+    return { id: tag.id, name: tag.name, color: tag.color };
 }
 
 export function serializeTagRequest(
@@ -70,10 +70,10 @@ export function serializeTagRequest(
     user?: { id: bigint; username: string } | null,
 ) {
     return {
-        _id: request.id,
+        id: request.id,
         tag: request.tag,
         status: request.status,
         createdAt: createdAt(request.id),
-        user: user ? { _id: user.id, username: user.username } : null,
+        user: user ? { id: user.id, username: user.username } : null,
     };
 }

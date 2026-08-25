@@ -30,12 +30,12 @@ async function hydrate<T extends FlaggedEntry>(
             ...entry,
             user: player
                 ? {
-                      _id: player.id,
+                      id: player.id,
                       username: player.username,
                       role: player.role,
                       avatar: player.avatar,
                   }
-                : { _id: entry.user, username: null, role: null, avatar: null },
+                : { id: entry.user, username: null, role: null, avatar: null },
         };
     });
 }
@@ -118,7 +118,7 @@ export const flagged: RouteOptions<
          * way season.route.ts answers a not-yet-aggregated season. */
         if (!running) {
             return response.code(200).send({
-                game: { _id: game.id, name: game.name, status: game.status },
+                game: { id: game.id, name: game.name, status: game.status },
                 running: false,
                 total: 0,
                 entries: [],
@@ -134,7 +134,7 @@ export const flagged: RouteOptions<
         const all = app.stats.live.flaggedLive();
 
         return response.code(200).send({
-            game: { _id: game.id, name: game.name, status: game.status },
+            game: { id: game.id, name: game.name, status: game.status },
             running: true,
             total: all.length,
             entries: await hydrate(app, all.slice(skip, skip + limit)),

@@ -23,12 +23,11 @@ export interface Database {
 
 /**
  * `tag`/`banned` deliberately keep their Mongo-era column names rather than
- * an `_id`-suffixed one (`tag_id`, `active_ban_id`) - unlike the primary key,
- * nothing translates a column name for the wire, so renaming either would
- * silently rename the JSON field the frontend reads. `id` is the one
- * exception: `core/app/hooks.ts`'s `normalize()` already rewrites `_id` ->
- * `id` for every response, so this table can use `id` as both its column
- * name and `MongoUser`'s field name for free.
+ * an `_id`-suffixed one (`tag_id`, `active_ban_id`) - nothing translates a
+ * column name for the wire, so renaming either would silently rename the
+ * JSON field the frontend reads. The primary key is simply `id`, matching
+ * both the column and `MongoUser`'s own field - there is nothing left that
+ * needs a wire-shape rewrite for it.
  */
 export interface UsersTable {
     id: bigint;

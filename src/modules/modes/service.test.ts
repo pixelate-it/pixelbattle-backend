@@ -89,7 +89,7 @@ function fakeApp(
     } as unknown as CanvasService;
 
     const game = {
-        _id: 1n,
+        id: 1n,
         status,
         modes: modes.map((mode) => ({
             id: mode.id as never,

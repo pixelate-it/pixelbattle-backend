@@ -68,7 +68,7 @@ function fakeApp(
 
     const app = {
         game: {
-            _id: 1n,
+            id: 1n,
             status: GameStatus.Running,
             modes: modes.map((mode) => ({
                 id: mode.id as never,

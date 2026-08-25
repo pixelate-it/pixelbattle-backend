@@ -66,7 +66,7 @@ export const user: RouteOptions<
 
         return response.code(200).send({
             user: {
-                _id: player.id,
+                id: player.id,
                 username: player.username,
                 role: player.role,
                 avatar: player.avatar,
