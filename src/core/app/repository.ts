@@ -45,10 +45,14 @@ export const repository = fp(
             await client.close();
         });
 
-        // Transitional: alongside the MongoClient above until every
-        // repository is ported (see the migration plan). Each repository
-        // still not on Postgres is `MongoBaseRepository`-backed and never
-        // touches this.
+        /* Every repository is Postgres-backed as of this module (`stats`,
+         * the last one - see the migration plan). `client`/`db` above are
+         * kept connected but otherwise unused: removing them is the
+         * deliberate final step of the migration plan's own Phase 3, gated
+         * on the one-off data-migration script having actually run against
+         * production, not a side effect of finishing the last module's
+         * repository rewrite. */
+
         const postgres = createDatabase(config.postgres);
         app.addHook("onClose", async () => {
             await postgres.destroy();
@@ -68,8 +72,8 @@ export const repository = fp(
             UserRepository.init(postgres),
             TagRepository.init(postgres),
             TagRequestRepository.init(postgres),
-            SeasonStatsRepository.init(db.collection("user_season_stats")),
-            UserStatsRepository.init(db.collection("user_stats")),
+            SeasonStatsRepository.init(postgres),
+            UserStatsRepository.init(postgres),
             BanRepository.init(postgres),
             SessionRepository.init(postgres),
         ]);

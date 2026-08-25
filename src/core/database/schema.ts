@@ -1,13 +1,15 @@
 import type { ColumnType } from "kysely";
-// Leaf import of a pure data shape, same carve-out `architecture.test.ts`
+// Leaf imports of pure data shapes, same carve-out `architecture.test.ts`
 // grants every module's `entity.ts` - see CLAUDE.md's Imports section.
 import type { GameModeConfig } from "@modules/game/entity";
+import type { MongoUserSeasonStats } from "@modules/stats/entity";
 
 /**
- * The Postgres side of the schema, filled in one table per module as it's
- * ported off Mongo (see the migration plan). `BaseRepository<Database, TB,
- * K>` is generic over this - a repository that hasn't been ported yet still
- * extends `MongoBaseRepository` and never touches this file.
+ * The Postgres side of the schema. Every repository is `BaseRepository<
+ * Database, TB, K>`-backed now (`stats` was the last one still on Mongo) -
+ * `core/app/repository.ts` keeps a `MongoClient` connected regardless, since
+ * removing it is Phase 3 of the migration plan, gated on the one-off
+ * data-migration script.
  */
 export interface Database {
     users: UsersTable;
@@ -17,6 +19,8 @@ export interface Database {
     games: GamesTable;
     tags: TagsTable;
     tag_requests: TagRequestsTable;
+    user_season_stats: UserSeasonStatsTable;
+    user_stats: UserStatsTable;
 }
 
 /**
@@ -161,4 +165,45 @@ export interface TagRequestsTable {
     status: number;
     resolvedAt: Date | null;
     resolvedBy: bigint | null;
+}
+
+/**
+ * `achievements` is `NUMERIC`, not `bit varying` - `pg` already leaves
+ * `numeric` unparsed as a decimal string by default (to dodge precision
+ * loss past Number's 53 safe bits), which is exactly the shape
+ * `MongoUserSeasonStats.achievements` already is, so no mapper is needed -
+ * same reason `SUM(placed)`/`COUNT(*)` in `rollup()` come back as strings
+ * and have to be `Number()`-converted explicitly rather than trusted as-is.
+ * `behavior` is `JSONB`, nullable rather than optional now that it round-trips
+ * through a real column - absent only described rows aggregated before this
+ * shipped; `pg` hands a `JSONB` column back already parsed, same as
+ * `GamesTable.modes`. `user`/`game`/`tag` all keep their un-suffixed names,
+ * same reasoning as every other FK column in this file.
+ */
+export interface UserSeasonStatsTable {
+    id: bigint;
+    user: bigint;
+    game: bigint;
+    placed: number;
+    survived: number;
+    firstAt: Date;
+    lastAt: Date;
+    tag: bigint | null;
+    rank: number;
+    achievements: string;
+    behavior: MongoUserSeasonStats["behavior"];
+}
+
+/**
+ * `user` is this table's own primary key, not a locally-minted snowflake -
+ * the one table so far where the un-suffixed-FK-naming rule reaches the
+ * primary key itself, since there is nothing else for this row to be keyed
+ * on. See `MongoUserStats`'s own doc comment.
+ */
+export interface UserStatsTable {
+    user: bigint;
+    placed: number;
+    survived: number;
+    seasons: number;
+    achievements: string;
 }

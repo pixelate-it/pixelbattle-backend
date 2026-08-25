@@ -5,7 +5,7 @@
  * the read routes cache hard.
  */
 export interface MongoUserSeasonStats {
-    _id: bigint;
+    id: bigint;
     user: bigint;
     game: bigint;
 
@@ -50,7 +50,7 @@ export interface MongoUserSeasonStats {
      * Raw behavioural signals from `aggregate.ts` (plans/unsteady-hand-plan.md)
      * - inputs to a future bot-detection pass, not a verdict of one.
      *
-     * Absent on rows written before this shipped - never backfilled, same as
+     * `null` on rows written before this shipped - never backfilled, same as
      * `achievements` predating its own field. **Not one of these numbers means
      * anything read alone**: every one of them needs `placed` (or `runOpportunities`
      * for the colour signal) to judge whether there was enough data to say
@@ -62,7 +62,7 @@ export interface MongoUserSeasonStats {
      * and it is a significance test (e.g. a binomial test on repeats against
      * `runOpportunities`), not a cutoff on the value itself.
      */
-    behavior?: {
+    behavior: {
         /** Shannon entropy of their colour histogram, bits. See `colorEntropy`. */
         colorEntropy: number;
         /** Distinct colours placed - the base a proper test judges entropy against. */
@@ -88,17 +88,18 @@ export interface MongoUserSeasonStats {
          * order predicts position. `null` below the two-placement floor.
          */
         trajectoryCorrelation: number | null;
-    };
+    } | null;
 }
 
 /**
  * Lifetime totals, recomputed from the season rows rather than incremented.
  *
- * `_id` is the user id, so there is no secondary index and the upsert key is
- * free.
+ * `user` is this row's own primary key, not a locally-minted id - see
+ * `UserStatsTable`'s own doc comment in `core/database/schema.ts` for why
+ * that keeps its Mongo-era field name rather than becoming `id`.
  */
 export interface MongoUserStats {
-    _id: bigint;
+    user: bigint;
     placed: number;
     survived: number;
     seasons: number;

@@ -146,7 +146,7 @@ function makeApp(seed: MongoGame[]) {
             seasonStats: {
                 writeSeason: async (
                     game: bigint,
-                    rows: Omit<MongoUserSeasonStats, "_id" | "game">[],
+                    rows: Omit<MongoUserSeasonStats, "id" | "game">[],
                 ) => {
                     for (const row of rows) {
                         const index = seasonRows.findIndex(
@@ -156,7 +156,7 @@ function makeApp(seed: MongoGame[]) {
                         );
 
                         const doc = {
-                            _id: BigInt(seasonRows.length + 1),
+                            id: BigInt(seasonRows.length + 1),
                             game,
                             ...row,
                         } as MongoUserSeasonStats;
@@ -176,7 +176,7 @@ function makeApp(seed: MongoGame[]) {
                     const totals = new Map<
                         bigint,
                         {
-                            _id: bigint;
+                            user: bigint;
                             placed: number;
                             survived: number;
                             seasons: number;
@@ -188,7 +188,7 @@ function makeApp(seed: MongoGame[]) {
                         if (!users.includes(row.user)) continue;
 
                         const current = totals.get(row.user) ?? {
-                            _id: row.user,
+                            user: row.user,
                             placed: 0,
                             survived: 0,
                             seasons: 0,
@@ -208,7 +208,7 @@ function makeApp(seed: MongoGame[]) {
             },
             userStats: {
                 write: async (rows: MongoUserStats[]) => {
-                    for (const row of rows) userRows.set(row._id, { ...row });
+                    for (const row of rows) userRows.set(row.user, { ...row });
 
                     return rows.length;
                 },

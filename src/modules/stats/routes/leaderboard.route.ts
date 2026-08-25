@@ -39,7 +39,7 @@ export const leaderboard: RouteOptions<
                 eb(
                     "id",
                     "in",
-                    rows.map((row) => row._id),
+                    rows.map((row) => row.user),
                 ),
             );
 
@@ -49,14 +49,14 @@ export const leaderboard: RouteOptions<
             rows.map((row, index) =>
                 serializeStanding(
                     {
-                        user: row._id,
+                        user: row.user,
                         placed: row.placed,
                         survived: row.survived,
                         tag: null,
                         // Rank is positional: the collection is the ranking.
                         rank: skip + index + 1,
                     },
-                    byId.get(row._id),
+                    byId.get(row.user),
                 ),
             ),
         );
