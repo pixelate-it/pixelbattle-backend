@@ -338,7 +338,10 @@ for (const batch of chunk(rawBans, BATCH)) {
 }
 
 for (const batch of chunk(games, BATCH)) {
-    await pg.insertInto("games").values(batch).execute();
+    await pg
+        .insertInto("games")
+        .values(batch.map((g) => ({ ...g, modes: JSON.stringify(g.modes) })))
+        .execute();
 }
 
 for (const batch of chunk(rawTagRequests, BATCH)) {
@@ -352,7 +355,7 @@ for (const batch of chunk(rawSeasonStats, BATCH)) {
             batch.map((s) => ({
                 ...s,
                 achievements: normalizeAchievements(s.achievements),
-                behavior: s.behavior ?? null,
+                behavior: s.behavior ? JSON.stringify(s.behavior) : null,
             })),
         )
         .execute();

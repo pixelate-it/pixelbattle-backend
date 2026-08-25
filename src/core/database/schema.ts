@@ -4,7 +4,7 @@ import type { ColumnType } from "kysely";
 import type { MongoUser } from "@modules/users/entity";
 import type { MongoBan } from "@modules/bans/entity";
 import type { MongoSession } from "@modules/auth/entity";
-import type { MongoGame } from "@modules/game/entity";
+import type { GameModeConfig, MongoGame } from "@modules/game/entity";
 import type { MongoTag, MongoTagRequest } from "@modules/tags/entity";
 import type {
     MongoUserSeasonStats,
@@ -88,16 +88,28 @@ export type BansTable = MongoBan;
 export type SessionsTable = MongoSession;
 
 /**
- * `modes` is `JSONB` - `pg` stringifies a plain array/object automatically
- * when it's bound as a query parameter and parses it back on the way out, so
- * no `ColumnType`/insert-vs-select split is needed, the same as any other
- * column here. One real wrinkle: `GameModeConfig`'s own `Date` fields
- * (`disabledAt`/`enabledAt`/`trialUntil`) come back from a `JSON.parse` as
- * ISO strings, not `Date` instances, same as they already could out of an
- * old Mongo document written by hand - `game/service.ts`'s `timestamp()`
- * helper exists for exactly this and is the only place any of the three is
- * ever read as a `Date`; everywhere else only checks truthiness. No mapper
- * needed.
+ * `modes` is `JSONB`, but **not** a plain alias onto `MongoGame.modes` -
+ * `pg` does not stringify a JS array/object bound as a query parameter; it
+ * serializes it as a Postgres *array* literal instead (`[]` becomes `{}`),
+ * which a jsonb column then happily accepts as valid JSON - just the wrong
+ * JSON, an empty *object* rather than an empty array. Confirmed the hard
+ * way: this shipped as a plain alias, went unnoticed through every
+ * verification this migration could do without a live Postgres connection
+ * (compiled-DDL extraction, hand-written SQL), and only surfaced once a real
+ * `pg` connection actually worked end-to-end - `(game.modes ?? []).filter`
+ * threw because the row that came back held `{}`, not `[]`.
+ * `ColumnType<GameModeConfig[], string, string>` makes the fix a type error
+ * at every insert/update site instead of a silent one: `Insertable`/
+ * `Updateable` require a `JSON.stringify`d string, `Selectable` still gets
+ * the real array back once `pg`'s jsonb parser runs on the way out.
+ *
+ * One real wrinkle on the read side, unrelated to the above: `GameModeConfig`'s
+ * own `Date` fields (`disabledAt`/`enabledAt`/`trialUntil`) come back from a
+ * `JSON.parse` as ISO strings, not `Date` instances, same as they already
+ * could out of an old Mongo document written by hand - `game/service.ts`'s
+ * `timestamp()` helper exists for exactly this and is the only place any of
+ * the three is ever read as a `Date`; everywhere else only checks
+ * truthiness. No mapper needed for that part.
  *
  * `discordEventId` is a plain `UNIQUE` index, not the `partialFilterExpression`
  * Mongo needed - Postgres already treats `NULL <> NULL`, which is the actual
@@ -105,7 +117,9 @@ export type SessionsTable = MongoSession;
  * until its event exists, so a `sparse` index still collided on the second
  * one).
  */
-export type GamesTable = MongoGame;
+export type GamesTable = Omit<MongoGame, "modes"> & {
+    modes: ColumnType<GameModeConfig[], string, string>;
+};
 
 /**
  * `creator`/`owner` keep their un-suffixed names, same reasoning as every
@@ -131,11 +145,20 @@ export type TagRequestsTable = MongoTagRequest;
  * `MongoUserSeasonStats.achievements` already is, so no mapper is needed -
  * same reason `SUM(placed)`/`COUNT(*)` in `rollup()` come back as strings
  * and have to be `Number()`-converted explicitly rather than trusted as-is.
- * `behavior` is `JSONB`; `pg` hands it back already parsed, same as
- * `GamesTable.modes`. `user`/`game`/`tag` all keep their un-suffixed names,
- * same reasoning as every other FK column in this file.
+ * `behavior` is `JSONB` and, like `GamesTable.modes`, needs the
+ * `ColumnType` split rather than a plain alias - `pg` does not stringify a
+ * bound object parameter for a jsonb column, see `GamesTable`'s own note
+ * for the mechanism and how this was actually found. `user`/`game`/`tag`
+ * all keep their un-suffixed names, same reasoning as every other FK column
+ * in this file.
  */
-export type UserSeasonStatsTable = MongoUserSeasonStats;
+export type UserSeasonStatsTable = Omit<MongoUserSeasonStats, "behavior"> & {
+    behavior: ColumnType<
+        MongoUserSeasonStats["behavior"],
+        string | null,
+        string | null
+    >;
+};
 
 /**
  * `user` is this table's own primary key, not a locally-minted snowflake -

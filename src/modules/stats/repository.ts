@@ -75,7 +75,7 @@ export class SeasonStatsRepository extends BaseRepository<
                         tag: row.tag,
                         rank: row.rank,
                         achievements: row.achievements,
-                        behavior: row.behavior,
+                        behavior: row.behavior && JSON.stringify(row.behavior),
                     })),
                 )
                 .onConflict((oc) =>

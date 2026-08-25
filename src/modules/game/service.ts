@@ -41,6 +41,24 @@ export type GameEdit = Partial<
 >;
 
 /**
+ * `Partial<MongoGame>` -> the shape `games.updateOne` actually wants.
+ * `modes` is the only field the two disagree on - a real array here, a
+ * `JSON.stringify`d string for the JSONB column there - so this is the one
+ * place `save()` and `edit()`, the two places a change reaches the
+ * database, don't have to each remember that.
+ */
+function serializeModesForUpdate<T extends { modes?: GameModeConfig[] }>(
+    changes: T,
+): Omit<T, "modes"> & { modes?: string } {
+    const { modes, ...rest } = changes;
+
+    return {
+        ...rest,
+        ...(modes !== undefined ? { modes: JSON.stringify(modes) } : {}),
+    };
+}
+
+/**
  * Reads a stored timestamp that may not be a `Date`.
  *
  * The dates inside `MongoGame.modes` are the only ones this service reads out
@@ -637,7 +655,10 @@ export class GameService {
             discordEventId: null,
         };
 
-        await this.app.repository.games.insertOne(game);
+        await this.app.repository.games.insertOne({
+            ...game,
+            modes: JSON.stringify(game.modes),
+        });
 
         const discordEventId = await this.events.create(game);
         if (!discordEventId) return game;
@@ -662,7 +683,7 @@ export class GameService {
             requireStatus === undefined
                 ? { id: game.id }
                 : { id: game.id, status: requireStatus },
-            changes,
+            serializeModesForUpdate(changes),
         );
 
         if (!updated) return null;
@@ -952,7 +973,7 @@ export class GameService {
     private async save(id: bigint, changes: Partial<MongoGame>) {
         const updated = await this.app.repository.games.updateOne(
             { id },
-            changes,
+            serializeModesForUpdate(changes),
         );
 
         if (!updated) throw new Error(`game ${id} vanished while updating`);
@@ -1012,7 +1033,10 @@ export class GameService {
             discordEventId: null,
         };
 
-        await this.app.repository.games.insertOne(game);
+        await this.app.repository.games.insertOne({
+            ...game,
+            modes: JSON.stringify(game.modes),
+        });
 
         this.app.log.info({ game: game.id.toString() }, "game.bootstrapped");
 

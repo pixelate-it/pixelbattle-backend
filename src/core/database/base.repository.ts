@@ -167,12 +167,24 @@ export class BaseRepository<
 
     // === Create methods ===
 
+    /**
+     * Caches and returns the row Postgres actually stored, not the
+     * `Insertable` data handed in - the two agree for every plain column,
+     * but not for a `ColumnType` one (a JSONB column's insert shape is a
+     * `JSON.stringify`d string; its select shape, what a reader expects
+     * back, is the parsed value). Echoing the input back used to be enough
+     * because it happened to match; it silently cached the wrong shape the
+     * moment a table's first `ColumnType` column showed up.
+     */
     async insertOne(data: Insertable<DB[TB]>): Promise<Selectable<DB[TB]>> {
-        await this.db
-            .insertInto(this.table)
-            .values(data as any)
-            .execute();
-        return this.saveToCache(data as unknown as Selectable<DB[TB]>)!;
+        const result: Selectable<DB[TB]> = await (
+            this.db.insertInto(this.table) as any
+        )
+            .values(data)
+            .returningAll()
+            .executeTakeFirstOrThrow();
+
+        return this.saveToCache(result)!;
     }
 
     // === Read methods ===

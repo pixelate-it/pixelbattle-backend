@@ -11,6 +11,16 @@ import { GameService } from "./service";
 const NOW = new Date("2026-07-26T12:00:00.000Z").getTime();
 const MINUTE = 60_000;
 
+/**
+ * Mirrors `GameService`'s own private `timestamp()`. The fake repository's
+ * `modes` round-trips through `JSON.stringify`/`JSON.parse` now, the same as
+ * a real Postgres JSONB column does - a `Date` nested inside comes back an
+ * ISO string, not a `Date` instance (schema.ts's own note on this).
+ */
+function asDate(value: unknown): Date {
+    return value instanceof Date ? value : new Date(value as string | number);
+}
+
 const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     id: 1n,
     name: "Season 1",
@@ -68,13 +78,24 @@ function makeApp(seed: MongoGame[]) {
                 .slice(0, limit),
         findMissingDiscordEvent: async () => [],
         findById: async (id: bigint) => store.get(id) ?? null,
-        insertOne: async (game: MongoGame) => {
-            store.set(game.id, game);
-            return game;
+        insertOne: async (game: MongoGame & { modes: unknown }) => {
+            /* Real Postgres round-trips `modes` through JSON (see
+             * base.repository.ts's insertOne) - the stand-in has to mimic
+             * that, since the service now hands this a JSON.stringify'd
+             * string, not the array it keeps for itself. */
+            const stored = {
+                ...game,
+                ...(typeof game.modes === "string"
+                    ? { modes: JSON.parse(game.modes) }
+                    : {}),
+            } as MongoGame;
+
+            store.set(stored.id, stored);
+            return stored;
         },
         updateOne: async (
             { id, ...rest }: { id: bigint; status?: GameStatus },
-            update: Partial<MongoGame>,
+            update: Partial<MongoGame> & { modes?: unknown },
         ) => {
             const current = store.get(id);
             if (!current) return null;
@@ -84,7 +105,13 @@ function makeApp(seed: MongoGame[]) {
             if (rest.status !== undefined && current.status !== rest.status)
                 return null;
 
-            const next = { ...current, ...update };
+            const next = {
+                ...current,
+                ...update,
+                ...(typeof update.modes === "string"
+                    ? { modes: JSON.parse(update.modes) }
+                    : {}),
+            } as MongoGame;
             store.set(id, next);
             return next;
         },
@@ -783,7 +810,9 @@ describe("GameService mode revert", () => {
         expect(result).not.toBeNull();
         // Released after the undo, so nothing is left owned by a dead mode.
         expect(order).toEqual(["revert", "stop:release"]);
-        expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
+        expect(
+            asDate(store.get(1n)!.modes[0]!.disabledAt).getTime(),
+        ).not.toBeNaN();
     });
 
     /**
@@ -937,7 +966,9 @@ describe("GameService mode trials", () => {
         setSystemTime(new Date(NOW + 31 * MINUTE));
         await tick(service);
 
-        expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
+        expect(
+            asDate(store.get(1n)!.modes[0]!.disabledAt).getTime(),
+        ).not.toBeNaN();
         // The entry stays: a season has to remember what it was played under.
         expect(store.get(1n)!.modes).toHaveLength(1);
     });
@@ -959,7 +990,7 @@ describe("GameService mode trials", () => {
             30 * MINUTE,
         );
 
-        expect(store.get(1n)!.modes[0]!.trialUntil).toEqual(
+        expect(asDate(store.get(1n)!.modes[0]!.trialUntil)).toEqual(
             new Date(NOW + 30 * MINUTE),
         );
     });
@@ -1000,7 +1031,9 @@ describe("GameService mode trials", () => {
         setSystemTime(new Date(NOW + 2 * MINUTE));
         await tick(service);
 
-        expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
+        expect(
+            asDate(store.get(1n)!.modes[0]!.disabledAt).getTime(),
+        ).not.toBeNaN();
     });
 
     test("leaves a mode without a window alone", async () => {
