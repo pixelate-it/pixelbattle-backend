@@ -129,6 +129,30 @@ describe("LiveStats.record", () => {
 
         expect(stats.behaviorFor(ALICE)!.sprt.reclaimRate).toBe("suspicious");
     });
+
+    test("flaggedLive lists only the accounts an SPRT verdict actually called suspicious", () => {
+        const stats = new LiveStats();
+
+        // Bob places ordinarily - never touches a pixel someone just took
+        // from him, so his reclaim rate stays at 0/n the whole time.
+        for (let i = 0; i < 20; i++) {
+            stats.record(BOB, i, 1, 0x112233, AT + i * 1000);
+        }
+
+        // Alice repeats Alice's reclaim burst from the test above.
+        let at = AT;
+        for (let i = 0; i < 100; i++) {
+            stats.record(ALICE, i, 0, 0x112233, (at += 1000));
+            if (i % 7 === 0) {
+                stats.record(BOB, i, 0, 0x112233, (at += 1000));
+                stats.record(ALICE, i, 0, 0x112233, (at += 1000));
+            }
+        }
+
+        const flagged = stats.flaggedLive();
+        expect(flagged.map((entry) => entry.user)).toEqual([ALICE]);
+        expect(flagged[0]!.sprt.reclaimRate).toBe("suspicious");
+    });
 });
 
 describe("LiveStats.seed", () => {

@@ -201,6 +201,26 @@ export class LiveStats {
     }
 
     /**
+     * Every account the running season's SPRT read calls `"suspicious"` on
+     * at least one of the two signals - the live-side counterpart to
+     * `flagBehavior`'s Wilson flags on a finished season's rows, and the
+     * piece plans/unsteady-hand-plan.md's "не сделано" list was still
+     * missing: `sprt` was computed and tested but never left this class.
+     */
+    public flaggedLive(): { user: bigint; sprt: LiveSprtFlags }[] {
+        const flagged: { user: bigint; sprt: LiveSprtFlags }[] = [];
+
+        for (const [user, acc] of this.behavior) {
+            const { sprt } = finalizeBehavior(acc);
+            if (sprt.reclaimRate === "suspicious" || sprt.runRate === "suspicious") {
+                flagged.push({ user, sprt });
+            }
+        }
+
+        return flagged;
+    }
+
+    /**
      * Counts a flush against the heat map.
      *
      * Deliberately per *flush*, not per placement. A delta carries one entry
