@@ -1,13 +1,34 @@
 import type { ColumnType } from "kysely";
 // Leaf imports of pure data shapes, same carve-out `architecture.test.ts`
 // grants every module's `entity.ts` - see CLAUDE.md's Imports section.
-import type { GameModeConfig } from "@modules/game/entity";
-import type { MongoUserSeasonStats } from "@modules/stats/entity";
+import type { MongoUser } from "@modules/users/entity";
+import type { MongoBan } from "@modules/bans/entity";
+import type { MongoSession } from "@modules/auth/entity";
+import type { MongoGame } from "@modules/game/entity";
+import type { MongoTag, MongoTagRequest } from "@modules/tags/entity";
+import type {
+    MongoUserSeasonStats,
+    MongoUserStats,
+} from "@modules/stats/entity";
 
 /**
  * The Postgres side of the schema, filled in one table per module during the
  * Mongo -> Postgres migration. Every repository is `BaseRepository<Database,
  * TB, K>`-backed now.
+ *
+ * Every table below is a plain alias onto its module's own `entity.ts` type
+ * rather than a second, hand-duplicated interface - the two used to be kept
+ * separate and drifted apart in exactly nothing, since a Postgres row and
+ * the entity a repository hands back are the same shape by construction.
+ * The one place this needs a second look is an enum column
+ * (`UsersTable.role`, `GamesTable.status`, `TagsTable.joinMode`,
+ * `TagRequestsTable.status`): the entity type has it as the real enum
+ * (`UserRole`, `GameStatus`, ...), not the raw `smallint` it is in Postgres,
+ * but that costs nothing - every insert already passes a real enum member
+ * (grepped, confirmed), so requiring one is strictly more type-safe, not
+ * less, and a plain `number`-typed value (which is genuinely what `pg`
+ * hands back from a `SELECT`) is still structurally assignable wherever an
+ * enum is expected, since none of these are string enums.
  */
 export interface Database {
     users: UsersTable;
@@ -29,19 +50,12 @@ export interface Database {
  * both the column and `MongoUser`'s own field - there is nothing left that
  * needs a wire-shape rewrite for it.
  */
-export interface UsersTable {
-    id: bigint;
-    username: string;
-    tag: bigint | null;
-    role: number;
-    badges: number;
-    avatar: string | null;
-    banned: bigint | null;
-}
+export type UsersTable = MongoUser;
 
 /**
  * One row per linked OAuth identity, replacing `MongoUser.connections`'
- * nested `{ [provider]: {...} }` object. `provider` isn't a generated column
+ * nested `{ [provider]: {...} }` object. No entity counterpart - this shape
+ * only exists on the Postgres side. `provider` isn't a generated column
  * type here (`ColumnType` isn't needed) because every insert always sets it -
  * see `UserConnectionsTable`'s counterpart in the migration for the actual
  * `CHECK` that bounds it to `UserAuthKey`.
@@ -60,20 +74,9 @@ export interface UserConnectionsTable {
  * `revokedAt`/`revokedBy` keep `MongoBan`'s exact camelCase too, for the
  * same reason, even though that means the columns need quoting - Kysely
  * quotes every identifier it emits, so this only matters if someone writes
- * raw SQL against this table by hand later. Both were also promoted from
- * optional (`revokedAt?:`) to always-present-but-nullable: the
- * optional/`$exists`-vs-null distinction Mongo drew was never meaningful
- * here, "not revoked" is just `revokedAt IS NULL` now.
+ * raw SQL against this table by hand later.
  */
-export interface BansTable {
-    id: bigint;
-    moderator: bigint;
-    player: bigint;
-    reason: string | null;
-    until: Date | null;
-    revokedAt: Date | null;
-    revokedBy: bigint | null;
-}
+export type BansTable = MongoBan;
 
 /**
  * No data carries over from Mongo's `sessions` (decided with the user - it's
@@ -82,14 +85,7 @@ export interface BansTable {
  * reasoning as everywhere else, though nothing here actually reaches the
  * wire - a session is never serialized to a response.
  */
-export interface SessionsTable {
-    id: bigint;
-    token: string;
-    userId: bigint;
-    ua: string | null;
-    ip: string | null;
-    lastUsed: Date;
-}
+export type SessionsTable = MongoSession;
 
 /**
  * `modes` is `JSONB` - `pg` stringifies a plain array/object automatically
@@ -109,27 +105,7 @@ export interface SessionsTable {
  * until its event exists, so a `sparse` index still collided on the second
  * one).
  */
-export interface GamesTable {
-    id: bigint;
-    name: string;
-    status: number;
-    cooldown: number;
-    width: number;
-    height: number;
-    minX: number;
-    minY: number;
-    startsAt: Date;
-    endsAt: Date | null;
-    startedAt: Date | null;
-    endedAt: Date | null;
-    tagsEnabled: boolean;
-    modes: GameModeConfig[];
-    statsComputedAt: Date | null;
-    statsStartedAt: Date | null;
-    statsError: string | null;
-    recording: string | null;
-    discordEventId: string | null;
-}
+export type GamesTable = MongoGame;
 
 /**
  * `creator`/`owner` keep their un-suffixed names, same reasoning as every
@@ -139,30 +115,14 @@ export interface GamesTable {
  * can be held by one disbanded and one live tag at once, just never two live
  * ones.
  */
-export interface TagsTable {
-    id: bigint;
-    name: string;
-    creator: bigint;
-    owner: bigint;
-    joinMode: number;
-    color: string | null;
-    memberCount: number;
-    disbandedAt: Date | null;
-}
+export type TagsTable = MongoTag;
 
 /**
  * `user` is a reserved word in standard SQL (though not specifically in
  * Postgres) - Kysely quotes every identifier it emits regardless, so this
  * costs nothing here either.
  */
-export interface TagRequestsTable {
-    id: bigint;
-    tag: bigint;
-    user: bigint;
-    status: number;
-    resolvedAt: Date | null;
-    resolvedBy: bigint | null;
-}
+export type TagRequestsTable = MongoTagRequest;
 
 /**
  * `achievements` is `NUMERIC`, not `bit varying` - `pg` already leaves
@@ -171,25 +131,11 @@ export interface TagRequestsTable {
  * `MongoUserSeasonStats.achievements` already is, so no mapper is needed -
  * same reason `SUM(placed)`/`COUNT(*)` in `rollup()` come back as strings
  * and have to be `Number()`-converted explicitly rather than trusted as-is.
- * `behavior` is `JSONB`, nullable rather than optional now that it round-trips
- * through a real column - absent only described rows aggregated before this
- * shipped; `pg` hands a `JSONB` column back already parsed, same as
+ * `behavior` is `JSONB`; `pg` hands it back already parsed, same as
  * `GamesTable.modes`. `user`/`game`/`tag` all keep their un-suffixed names,
  * same reasoning as every other FK column in this file.
  */
-export interface UserSeasonStatsTable {
-    id: bigint;
-    user: bigint;
-    game: bigint;
-    placed: number;
-    survived: number;
-    firstAt: Date;
-    lastAt: Date;
-    tag: bigint | null;
-    rank: number;
-    achievements: string;
-    behavior: MongoUserSeasonStats["behavior"];
-}
+export type UserSeasonStatsTable = MongoUserSeasonStats;
 
 /**
  * `user` is this table's own primary key, not a locally-minted snowflake -
@@ -197,10 +143,4 @@ export interface UserSeasonStatsTable {
  * primary key itself, since there is nothing else for this row to be keyed
  * on. See `MongoUserStats`'s own doc comment.
  */
-export interface UserStatsTable {
-    user: bigint;
-    placed: number;
-    survived: number;
-    seasons: number;
-    achievements: string;
-}
+export type UserStatsTable = MongoUserStats;
