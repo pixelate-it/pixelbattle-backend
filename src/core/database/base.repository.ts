@@ -71,7 +71,7 @@ export class BaseRepository<
         >[];
     }
 
-    // === Вспомогательные методы кэша ===
+    // === Cache helper methods ===
 
     protected nextSeq(): number {
         return ++this.writeSeq;
@@ -165,7 +165,7 @@ export class BaseRepository<
         return value as Selectable<DB[TB]> | null;
     }
 
-    // === Create методы ===
+    // === Create methods ===
 
     async insertOne(data: Insertable<DB[TB]>): Promise<Selectable<DB[TB]>> {
         await this.db
@@ -175,7 +175,7 @@ export class BaseRepository<
         return this.saveToCache(data as unknown as Selectable<DB[TB]>)!;
     }
 
-    // === Read методы ===
+    // === Read methods ===
 
     async findByField<F extends keyof Selectable<DB[TB]> & string>(
         field: F,
@@ -299,7 +299,7 @@ export class BaseRepository<
         return query.execute();
     }
 
-    // == Update методы ===
+    // == Update methods ===
 
     async updateOne(
         filter: WhereFilter<DB, TB>,
@@ -356,7 +356,7 @@ export class BaseRepository<
         return Number(result?.numUpdatedRows ?? 0);
     }
 
-    // === Delete методы ===
+    // === Delete methods ===
 
     async deleteOne(
         filter: WhereFilter<DB, TB>,
