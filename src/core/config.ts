@@ -33,6 +33,25 @@ const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
 export const config = {
     /** Postgres connection string. Schema is applied by hand: `bun run migrate`. */
     database: import.meta.env.DATABASE!,
+
+    /**
+     * `pg.Pool`'s own defaults leave `connectionTimeoutMillis` at `0` - no
+     * timeout at all, so an unreachable Postgres or an exhausted pool hangs
+     * a query forever instead of failing loudly. Given a real value here
+     * for the same reason the WebSocket side already bounds everything that
+     * can otherwise wait indefinitely (`idleTimeout`, `ackTimeout`, ...).
+     */
+    databasePool: {
+        max: import.meta.env.POSTGRES_POOL_MAX
+            ? parseInt(import.meta.env.POSTGRES_POOL_MAX)
+            : 10,
+        idleTimeoutMs: import.meta.env.POSTGRES_POOL_IDLE_TIMEOUT_MS
+            ? parseInt(import.meta.env.POSTGRES_POOL_IDLE_TIMEOUT_MS)
+            : 10_000,
+        connectionTimeoutMs: import.meta.env.POSTGRES_POOL_CONNECTION_TIMEOUT_MS
+            ? parseInt(import.meta.env.POSTGRES_POOL_CONNECTION_TIMEOUT_MS)
+            : 10_000,
+    },
     webhook: {
         moderation: webhookUrl(import.meta.env.DISCORD_MODERATION_WEBHOOK_URL),
         // Optional - anti-bot telemetry (lockouts, suspicious timing) posts

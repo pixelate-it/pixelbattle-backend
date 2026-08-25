@@ -25,7 +25,7 @@ declare module "fastify" {
 
 export const repository = fp(
     async function repository(app) {
-        const postgres = createDatabase(config.database);
+        const postgres = createDatabase(config.database, config.databasePool);
         app.addHook("onClose", async () => {
             await postgres.destroy();
         });

@@ -12,7 +12,7 @@ import { createDatabase } from "./connection";
  * app does to itself on start.
  */
 async function main() {
-    const db = createDatabase(config.database);
+    const db = createDatabase(config.database, config.databasePool);
 
     const migrator = new Migrator({
         db,

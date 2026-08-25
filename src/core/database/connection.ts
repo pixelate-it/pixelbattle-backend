@@ -18,11 +18,31 @@ import type { Database } from "./schema";
  */
 types.setTypeParser(types.builtins.INT8, (value) => BigInt(value));
 
-/** One pool per process, shared by every repository. */
-export function createDatabase(connectionString: string): Kysely<Database> {
+/**
+ * One pool per process, shared by every repository.
+ *
+ * `pool` is optional, not required, so `scripts/migrate-to-postgres.ts` -
+ * which deliberately never reads `config` (see its own header) - still gets
+ * a bounded `connectionTimeoutMs` rather than `pg`'s own default of `0` (no
+ * timeout, see the note below). Every real caller (`core/app/repository.ts`,
+ * `migrate.ts`) passes `config.databasePool` explicitly.
+ */
+export function createDatabase(
+    connectionString: string,
+    pool: {
+        max?: number;
+        idleTimeoutMs?: number;
+        connectionTimeoutMs?: number;
+    } = {},
+): Kysely<Database> {
     return new Kysely<Database>({
         dialect: new PostgresDialect({
-            pool: new Pool({ connectionString }),
+            pool: new Pool({
+                connectionString,
+                max: pool.max ?? 10,
+                idleTimeoutMillis: pool.idleTimeoutMs ?? 10_000,
+                connectionTimeoutMillis: pool.connectionTimeoutMs ?? 10_000,
+            }),
         }),
     });
 }
