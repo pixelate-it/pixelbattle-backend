@@ -60,9 +60,7 @@ export const post: RouteOptions<
         } = request.body;
 
         // One tag per founder, so squatting names costs an account each.
-        const owned = await request.server.repository.tags.findOwnedBy(
-            user._id,
-        );
+        const owned = await request.server.repository.tags.findOwnedBy(user.id);
         if (owned) throw new TagAlreadyOwnedError();
 
         // Founding is joining; an explicit leave first keeps that unsurprising.
@@ -88,7 +86,7 @@ export const post: RouteOptions<
          * rather than to police the people handling it. */
         if (user.role < UserRole.Moderator) {
             const disbanded =
-                await request.server.repository.tags.lastDisbandedBy(user._id);
+                await request.server.repository.tags.lastDisbandedBy(user.id);
 
             if (disbanded) {
                 const until =
@@ -103,7 +101,7 @@ export const post: RouteOptions<
         try {
             tag = await request.server.repository.tags.create({
                 name,
-                creator: user._id,
+                creator: user.id,
                 joinMode,
                 color,
             });
@@ -122,12 +120,13 @@ export const post: RouteOptions<
         /* memberCount was created as 1 for the founder, so this write only has
          * to move the user. Unconditional `tag` filter is safe: nothing else
          * can have joined a tag that did not exist a moment ago. */
-        await request.server.repository.users.updateOne({ _id: user._id }, {
-            $set: { tag: tag._id },
-        } as object);
+        await request.server.repository.users.updateOne(
+            { id: user.id },
+            { tag: tag._id },
+        );
 
         request.server.log.info(
-            { tag: tag._id.toString(), name, owner: user._id.toString() },
+            { tag: tag._id.toString(), name, owner: user.id.toString() },
             "tag.created",
         );
 

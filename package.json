@@ -12,7 +12,8 @@
         "proto:generate": "pbjs --no-convert -t static-module -w es6 -p proto -p molten/ore -p src/modules/canvas -o src/proto/proto.js molten/ore/*.proto proto/common/v1/*.proto src/modules/canvas/*.proto && pbts -o src/proto/proto.d.ts src/proto/proto.js",
         "proto:generate:build": "pbjs --no-convert -t static-module -w es6 -p proto -p molten/ore -p src/modules/canvas -o src/proto/proto.js molten/ore/*.proto proto/common/v1/*.proto src/modules/canvas/*.proto",
         "typecheck": "tsc --noEmit",
-        "test": "bun test"
+        "test": "bun test",
+        "migrate": "bun run src/core/database/migrate.ts"
     },
     "resolutions": {},
     "devDependencies": {

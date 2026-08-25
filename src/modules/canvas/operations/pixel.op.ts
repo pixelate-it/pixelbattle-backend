@@ -59,11 +59,11 @@ async function authorize(connection: SocketConnection): Promise<MongoUser> {
      * Forging one needs the signing key, so this was never reachable from
      * outside; it is checked because "this session is yours" is the invariant
      * the revocation path is built on, not because an attacker had a way in. */
-    if (!session || session.userId !== connection.user._id)
+    if (!session || session.userId !== connection.user.id)
         throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
 
     const user = await connection.app.repository.users.findById(
-        connection.user._id,
+        connection.user.id,
     );
     if (!user) throw new UserNotFoundError();
 
@@ -86,13 +86,13 @@ function charge(
         const penalty = timingPenalty(user, connection);
         const effective = base + penalty;
 
-        cooldown.set(user._id, effective);
+        cooldown.set(user.id, effective);
 
         // What the next interval is measured against - see TimingState.expected.
-        expectCooldown(user._id, effective);
+        expectCooldown(user.id, effective);
     }
 
-    return cooldown.get(user._id);
+    return cooldown.get(user.id);
 }
 
 /**
@@ -164,8 +164,8 @@ export const pixel: WebSocketOperation = {
         const user = await authorize(connection);
         if (user.banned) return;
 
-        if (cooldown.has(user._id))
-            throw new UserCooldownError(cooldown.get(user._id)!);
+        if (cooldown.has(user.id))
+            throw new UserCooldownError(cooldown.get(user.id)!);
 
         const { pixel } = message.client!;
         if (!pixel) return;
@@ -218,7 +218,7 @@ export const pixel: WebSocketOperation = {
             y,
             color: composed.color,
             tag,
-            author: user._id,
+            author: user.id,
         });
 
         /* Attributed to the player exactly as the pixel they aimed at is: an
@@ -229,7 +229,7 @@ export const pixel: WebSocketOperation = {
                 y: extra.y,
                 color: extra.color,
                 tag,
-                author: user._id,
+                author: user.id,
             });
         }
 
@@ -250,13 +250,13 @@ export const pixel: WebSocketOperation = {
          * heat map is deliberately *not* counted here - it follows flushes, so
          * that it matches a replay of the recording (see LiveStats). Optional
          * chaining: the operation must keep working without the stats plugin. */
-        connection.app.stats?.live.record(user._id, x, y, composed.color);
+        connection.app.stats?.live.record(user.id, x, y, composed.color);
 
         connection.log.info(
             {
                 x,
                 y,
-                id: user._id.toString(),
+                id: user.id.toString(),
                 nickname: user.username,
                 tag: tag?.toString() ?? "-",
                 color: translate.string(composed.color),

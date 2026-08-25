@@ -53,10 +53,7 @@ export class AvatarService {
         const startedAt = Date.now();
 
         const usedHashes = new Set(
-            await this.app.repository.users.collection
-                .find({ avatar: { $ne: null } })
-                .map((u) => u.avatar as string)
-                .toArray(),
+            await this.app.repository.users.listAvatarHashes(),
         );
 
         const subdirs = await readdir(this.dir, { withFileTypes: true });

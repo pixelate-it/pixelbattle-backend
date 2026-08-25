@@ -1,84 +1,115 @@
 import { randomInt } from "crypto";
-import { MongoBaseRepository } from "@core/database";
-import type { Collection, IndexDescription } from "mongodb";
-import { UserRole, type MongoUser } from "./entity";
+import { BaseRepository } from "@core/database";
+import type { Database } from "@core/database/schema";
+import type { Kysely } from "kysely";
+import {
+    UserRole,
+    type MongoUser,
+    type UserAuth,
+    type UserAuthKey,
+} from "./entity";
 import { fitUsername, suffixUsername } from "./username";
 
-const USERNAME_INDEX = "username_1";
-
-/** Mongo's duplicate-key error, raised by the unique index on `username`. */
-const DUPLICATE_KEY = 11000;
+/** Postgres's duplicate-key error (unique_violation), raised by the unique
+ * index on `username` or on `user_connections(provider, external_id)`. */
+const DUPLICATE_KEY = "23505";
 
 /** One try with the provider's own name, then a few suffixed attempts. */
 const UPSERT_ATTEMPTS = 5;
 
-export class UserRepository extends MongoBaseRepository<MongoUser> {
-    protected constructor(collection: Collection<MongoUser>) {
-        super(collection, ["_id", "username"]);
+/** Escapes `%`/`_`/the escape character itself for a Postgres `LIKE`/`ILIKE` pattern. */
+function escapeLike(raw: string): string {
+    return raw.replace(/[\\%_]/g, "\\$&");
+}
+
+export class UserRepository extends BaseRepository<
+    Database,
+    "users",
+    "id" | "username"
+> {
+    protected constructor(db: Kysely<Database>) {
+        super(db, "users", ["id", "username"]);
     }
 
-    static async init(collection: Collection<MongoUser>) {
-        await collection.createIndexes([{ key: { tag: 1 } }]);
-
-        /* Case-insensitive uniqueness (strength 2 ignores case and accents),
-         * so "Bob" cannot be registered alongside "bob" and impersonate them.
-         * A collation change is not an amendment Mongo will accept in place,
-         * hence drop-and-recreate - and an existing database may already hold
-         * pairs that only differ by case, which makes the unique build fail.
-         * Log and keep the case-sensitive index in that case: losing the
-         * stronger guarantee beats refusing to boot. */
-        const username: IndexDescription = {
-            key: { username: 1 },
-            name: USERNAME_INDEX,
-            unique: true,
-            collation: { locale: "en", strength: 2 },
-        };
-
-        try {
-            await collection.createIndexes([username]);
-        } catch (err) {
-            const code = (err as { code?: number }).code;
-
-            // 85/86 are IndexOptionsConflict/IndexKeySpecsConflict - an index
-            // on the same key with different options is already there.
-            if (code !== 85 && code !== 86) throw err;
-
-            await collection.dropIndex(USERNAME_INDEX);
-
-            try {
-                await collection.createIndexes([username]);
-            } catch (retryErr) {
-                console.error(
-                    "users.username left case-sensitive - resolve the " +
-                        "duplicates below and restart to tighten it",
-                    retryErr,
-                );
-
-                await collection.createIndexes([
-                    {
-                        key: { username: 1 },
-                        name: USERNAME_INDEX,
-                        unique: true,
-                    },
-                ]);
-            }
-        }
-
-        return new UserRepository(collection);
+    static init(db: Kysely<Database>) {
+        return new UserRepository(db);
     }
 
     async findByUsername(username: string) {
         return this.findByField("username", username);
     }
 
-    async search(query: string) {
-        const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    /** Every moderator or above - `GET /moderators`. */
+    async findModerators() {
+        return this.findMany((eb) => eb("role", ">=", UserRole.Academy));
+    }
 
-        return this.collection
-            .find({ username: { $regex: `^${escaped}`, $options: "i" } })
-            .project({ _id: 1, username: 1, role: 1 })
-            .limit(10)
-            .toArray();
+    /** A page of a tag's membership, oldest joined first. */
+    async findByTag(tag: bigint, limit = 25, skip = 0) {
+        return this.findMany(
+            { tag },
+            { orderBy: ["id", "asc"], limit, offset: skip },
+        );
+    }
+
+    /** Every filename a user currently has as an avatar - `AvatarService.cleanup`. */
+    async listAvatarHashes(): Promise<string[]> {
+        const rows = await this.findMany((eb) => eb("avatar", "is not", null));
+        return rows.map((row) => row.avatar as string);
+    }
+
+    /**
+     * Clears `tag` for every current member, on disband.
+     *
+     * Bulk write, so - like every other `updateMany` - the caller is the one
+     * who has to `invalidate()` what this touched; see `tags/service.ts`'s
+     * `disband`.
+     */
+    async clearTagForMembers(tag: bigint): Promise<number> {
+        return this.updateMany({ tag }, { tag: null });
+    }
+
+    async search(query: string) {
+        const pattern = `${escapeLike(query)}%`;
+
+        return this.findMany((eb) => eb("username", "ilike", pattern), {
+            limit: 10,
+        });
+    }
+
+    /** The account a linked provider identity resolves to, if any. */
+    async findByConnection(
+        provider: UserAuthKey,
+        externalId: string,
+    ): Promise<MongoUser | null> {
+        const row = await this.db
+            .selectFrom("user_connections")
+            .innerJoin("users", "users.id", "user_connections.user_id")
+            .selectAll("users")
+            .where("user_connections.provider", "=", provider)
+            .where("user_connections.external_id", "=", externalId)
+            .executeTakeFirst();
+
+        return row ?? null;
+    }
+
+    /** Every provider identity linked to an account, keyed by provider. */
+    async findConnections(userId: bigint): Promise<UserAuth> {
+        const rows = await this.db
+            .selectFrom("user_connections")
+            .selectAll()
+            .where("user_id", "=", userId)
+            .execute();
+
+        const connections: UserAuth = {};
+        for (const row of rows) {
+            connections[row.provider as UserAuthKey] = {
+                visible: row.visible,
+                username: row.username,
+                id: row.external_id,
+            };
+        }
+        return connections;
     }
 
     /**
@@ -89,16 +120,18 @@ export class UserRepository extends MongoBaseRepository<MongoUser> {
      * by having claimed it through PATCH /users/me. A first login must not 500
      * because of that, so a taken name gets a numeric suffix and the caller
      * can rename later.
+     *
+     * The `users` row is `INSERT ... ON CONFLICT (id) DO NOTHING` - equivalent
+     * to Mongo's `$setOnInsert`, since nothing here may touch a user's
+     * username/role/badges/avatar on a *returning* login. The linked identity
+     * itself (`user_connections`) is a separate, unconditional upsert: that
+     * part refreshes on every login regardless of whether the account is new.
      */
     async upsert(
-        providerName: string,
-        _id: bigint,
+        providerName: UserAuthKey,
+        id: bigint,
         data: { id: string; username: string },
-    ) {
-        /* Cut to the length the API enforces before it is stored, not after:
-         * a provider's name can be twice the limit, and a user holding one
-         * could never edit their profile again - every PATCH they sent,
-         * including one setting the same name back, was refused for length. */
+    ): Promise<MongoUser | null> {
         const base = fitUsername(data.username);
 
         for (let attempt = 0; attempt < UPSERT_ATTEMPTS; attempt++) {
@@ -108,34 +141,51 @@ export class UserRepository extends MongoBaseRepository<MongoUser> {
                 : base;
 
             try {
-                return await this.updateOne(
-                    { _id },
-                    {
-                        $set: {
-                            [`connections.${providerName}`]: {
-                                visible: true,
-                                ...data,
-                            },
-                        },
-                        $setOnInsert: {
-                            username,
-                            tag: null,
-                            badges: 0,
-                            avatar: null,
-                            banned: null,
-                            role: UserRole.User,
-                        },
-                    },
-                    { upsert: true },
-                );
+                await this.db
+                    .insertInto("users")
+                    .values({
+                        id,
+                        username,
+                        tag: null,
+                        badges: 0,
+                        avatar: null,
+                        banned: null,
+                        role: UserRole.User,
+                    })
+                    .onConflict((oc) => oc.column("id").doNothing())
+                    .execute();
+
+                break;
             } catch (err) {
-                if ((err as { code?: number }).code !== DUPLICATE_KEY)
+                if ((err as { code?: string }).code !== DUPLICATE_KEY)
                     throw err;
+
+                if (attempt === UPSERT_ATTEMPTS - 1) {
+                    throw new Error(
+                        `could not find a free username for ${providerName}:${data.username}`,
+                    );
+                }
             }
         }
 
-        throw new Error(
-            `could not find a free username for ${providerName}:${data.username}`,
-        );
+        await this.db
+            .insertInto("user_connections")
+            .values({
+                user_id: id,
+                provider: providerName,
+                external_id: data.id,
+                username: data.username,
+                visible: true,
+            })
+            .onConflict((oc) =>
+                oc.columns(["user_id", "provider"]).doUpdateSet({
+                    external_id: data.id,
+                    username: data.username,
+                    visible: true,
+                }),
+            )
+            .execute();
+
+        return this.findById(id);
     }
 }

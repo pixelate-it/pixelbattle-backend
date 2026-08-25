@@ -1,6 +1,5 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import type { MongoUser } from "@modules/users";
 import {
     LIMIT_SCHEMA,
     requireOwnedTag,
@@ -47,15 +46,15 @@ export const requests: RouteOptions<
 
         /* One batched lookup rather than a findById per row - a full page is
          * 25 sequential round-trips otherwise, cached or not. */
-        const users = await request.server.repository.users.collection
-            .find({ _id: { $in: pending.map((item) => item.user) } })
-            .project<Pick<MongoUser, "_id" | "username">>({
-                _id: 1,
-                username: 1,
-            })
-            .toArray();
+        const users = await request.server.repository.users.findMany((eb) =>
+            eb(
+                "id",
+                "in",
+                pending.map((item) => item.user),
+            ),
+        );
 
-        const byId = new Map(users.map((user) => [user._id, user]));
+        const byId = new Map(users.map((user) => [user.id, user]));
 
         return response
             .code(200)

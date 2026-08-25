@@ -21,12 +21,11 @@ export type UserAuth = {
 };
 
 export interface MongoUser {
-    _id: bigint;
+    id: bigint;
     username: string;
     tag: bigint | null;
     role: UserRole;
     badges: number;
     avatar: string | null;
     banned: bigint | null;
-    connections: UserAuth;
 }

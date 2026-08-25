@@ -25,15 +25,15 @@ class ModerationWebhook extends DiscordWebhook {
                 {
                     name: "Модератор",
                     value:
-                        `ID: \`${moderator._id}\`\n` +
+                        `ID: \`${moderator.id}\`\n` +
                         `Ник: \`${moderator.username}\``,
                 },
                 {
                     name: "Игрок",
                     value:
-                        `ID: \`${player._id}\`\n` +
+                        `ID: \`${player.id}\`\n` +
                         `Ник: \`${player.username}\`\n` +
-                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player._id).timestamp / 1000)}>`,
+                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player.id).timestamp / 1000)}>`,
                 },
                 {
                     name: "Информация",
@@ -67,7 +67,7 @@ class ModerationWebhook extends DiscordWebhook {
                 {
                     name: "Модератор",
                     value:
-                        `ID: \`${moderator._id}\`\n` +
+                        `ID: \`${moderator.id}\`\n` +
                         `Ник: \`${moderator.username}\``,
                 },
                 {
@@ -102,13 +102,13 @@ class ModerationWebhook extends DiscordWebhook {
                 {
                     name: "Модератор",
                     value:
-                        `ID: \`${moderator._id}\`\n` +
+                        `ID: \`${moderator.id}\`\n` +
                         `Ник: \`${moderator.username}\``,
                 },
                 {
                     name: "Игрок",
                     value:
-                        `ID: \`${player._id}\`\n` +
+                        `ID: \`${player.id}\`\n` +
                         `Ник: \`${player.username}\``,
                 },
                 {
@@ -130,15 +130,15 @@ class ModerationWebhook extends DiscordWebhook {
                 {
                     name: "Модератор",
                     value:
-                        `ID: \`${moderator._id}\`\n` +
+                        `ID: \`${moderator.id}\`\n` +
                         `Ник: \`${moderator.username}\``,
                 },
                 {
                     name: "Игрок",
                     value:
-                        `ID: \`${player._id}\`\n` +
+                        `ID: \`${player.id}\`\n` +
                         `Ник: \`${player.username}\`\n` +
-                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player._id).timestamp / 1000)}>`,
+                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player.id).timestamp / 1000)}>`,
                 },
             ],
             color: 0x7ad53e,

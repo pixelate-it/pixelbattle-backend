@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { FastifyInstance } from "fastify";
 import { TagJoinMode, type MongoTag } from "@modules/tags";
-import { UserRole, type MongoUser } from "./entity";
+import { UserRole, type MongoUser, type UserAuth } from "./entity";
 import { serializeProfile } from "./routes/serialize";
 
 const TAG: MongoTag = {
@@ -15,27 +15,31 @@ const TAG: MongoTag = {
     disbandedAt: null,
 };
 
+const CONNECTIONS: UserAuth = {
+    discord: { id: "d", username: "d#1", visible: true },
+    google: { id: "g", username: "g@x", visible: false },
+};
+
 const makeUser = (over: Partial<MongoUser> = {}): MongoUser => ({
-    _id: 1n,
+    id: 1n,
     username: "someone",
     tag: 10n,
     role: UserRole.User,
     badges: 0,
     avatar: null,
     banned: null,
-    connections: {
-        discord: { id: "d", username: "d#1", visible: true },
-        google: { id: "g", username: "g@x", visible: false },
-    } as MongoUser["connections"],
     ...over,
 });
 
-const makeApp = (tags: MongoTag[]) =>
+const makeApp = (tags: MongoTag[], connections: UserAuth = CONNECTIONS) =>
     ({
         repository: {
             tags: {
                 findById: async (_id: bigint) =>
                     tags.find((tag) => tag._id === _id) ?? null,
+            },
+            users: {
+                findConnections: async (_id: bigint) => connections,
             },
         },
     }) as unknown as FastifyInstance;

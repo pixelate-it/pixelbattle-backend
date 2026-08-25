@@ -1,0 +1,46 @@
+import type { ColumnType } from "kysely";
+
+/**
+ * The Postgres side of the schema, filled in one table per module as it's
+ * ported off Mongo (see the migration plan). `BaseRepository<Database, TB,
+ * K>` is generic over this - a repository that hasn't been ported yet still
+ * extends `MongoBaseRepository` and never touches this file.
+ */
+export interface Database {
+    users: UsersTable;
+    user_connections: UserConnectionsTable;
+}
+
+/**
+ * `tag`/`banned` deliberately keep their Mongo-era column names rather than
+ * an `_id`-suffixed one (`tag_id`, `active_ban_id`) - unlike the primary key,
+ * nothing translates a column name for the wire, so renaming either would
+ * silently rename the JSON field the frontend reads. `id` is the one
+ * exception: `core/app/hooks.ts`'s `normalize()` already rewrites `_id` ->
+ * `id` for every response, so this table can use `id` as both its column
+ * name and `MongoUser`'s field name for free.
+ */
+export interface UsersTable {
+    id: bigint;
+    username: string;
+    tag: bigint | null;
+    role: number;
+    badges: number;
+    avatar: string | null;
+    banned: bigint | null;
+}
+
+/**
+ * One row per linked OAuth identity, replacing `MongoUser.connections`'
+ * nested `{ [provider]: {...} }` object. `provider` isn't a generated column
+ * type here (`ColumnType` isn't needed) because every insert always sets it -
+ * see `UserConnectionsTable`'s counterpart in the migration for the actual
+ * `CHECK` that bounds it to `UserAuthKey`.
+ */
+export interface UserConnectionsTable {
+    user_id: bigint;
+    provider: string;
+    external_id: string;
+    username: string;
+    visible: ColumnType<boolean, boolean | undefined, boolean>;
+}

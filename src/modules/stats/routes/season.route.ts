@@ -49,12 +49,15 @@ function liveStandings(app: FastifyInstance, game: MongoGame) {
 async function hydrate(app: FastifyInstance, rows: Standing[]) {
     /* One batched lookup. A findById per row would be 25 sequential
      * round-trips for a single page. */
-    const players = await app.repository.users.collection
-        .find({ _id: { $in: rows.map((row) => row.user) } })
-        .project<PlayerRef>({ _id: 1, username: 1, role: 1, avatar: 1 })
-        .toArray();
+    const players: PlayerRef[] = await app.repository.users.findMany((eb) =>
+        eb(
+            "id",
+            "in",
+            rows.map((row) => row.user),
+        ),
+    );
 
-    const byId = new Map(players.map((player) => [player._id, player]));
+    const byId = new Map(players.map((player) => [player.id, player]));
 
     return rows.map((row) => serializeStanding(row, byId.get(row.user)));
 }

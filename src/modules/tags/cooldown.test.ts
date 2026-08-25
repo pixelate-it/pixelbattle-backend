@@ -21,7 +21,7 @@ function makeRequest({
     let created = false;
 
     const request = {
-        user: { _id: 1n, role, tag: null },
+        user: { id: 1n, role, tag: null },
         body: { name: "void" },
         server: {
             log: { info() {} },

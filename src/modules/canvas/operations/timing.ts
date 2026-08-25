@@ -87,10 +87,10 @@ export function timingPenalty(
     connection: SocketConnection,
 ): number {
     const now = Date.now();
-    const state = timing.get(user._id);
+    const state = timing.get(user.id);
 
     if (!state) {
-        timing.set(user._id, {
+        timing.set(user.id, {
             lastAt: now,
             streak: 0,
             expected: connection.app.game.cooldown,
@@ -111,7 +111,7 @@ export function timingPenalty(
 
     connection.log.info(
         {
-            id: user._id.toString(),
+            id: user.id.toString(),
             streak: verdict.streak,
             driftMs: verdict.driftMs,
             penaltyMs: verdict.penalty,

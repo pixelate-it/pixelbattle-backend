@@ -1,7 +1,12 @@
 import { describe, it, expect } from "bun:test";
 import { Database as BunSqliteDatabase } from "bun:sqlite";
 import { Kysely } from "kysely";
-import { BunSqliteDialect } from "kysely-bun-sqlite";
+// Deep import, not the package root: the package's `main` points at a CJS
+// build that `require()`s kysely (ESM) internally, which Bun's module loader
+// intermittently rejects ("require() async module ... unsupported") when
+// this file loads in a large parallel test run and loses the race against
+// kysely's own ESM resolution. The `.js` build sidesteps it entirely.
+import { BunSqliteDialect } from "kysely-bun-sqlite/dist/index.js";
 import type {
     KyselyPlugin,
     PluginTransformQueryArgs,

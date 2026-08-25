@@ -1,6 +1,5 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import type { MongoUser } from "@modules/users";
 import {
     LIMIT_SCHEMA,
     requireTag,
@@ -41,19 +40,19 @@ export const members: RouteOptions<
         /* Membership lives on the user, not in an array on the tag - a
          * five-thousand-entry array is the wrong shape for a document, and the
          * { tag: 1 } index on users already exists for exactly this. */
-        const users = await request.server.repository.users.collection
-            .find({ tag: tag._id })
-            .project<Pick<MongoUser, "_id" | "username" | "role" | "avatar">>({
-                _id: 1,
-                username: 1,
-                role: 1,
-                avatar: 1,
-            })
-            .sort({ _id: 1 })
-            .skip(skip)
-            .limit(limit)
-            .toArray();
+        const users = await request.server.repository.users.findByTag(
+            tag._id,
+            limit,
+            skip,
+        );
 
-        return response.code(200).send(users);
+        return response.code(200).send(
+            users.map(({ id, username, role, avatar }) => ({
+                id,
+                username,
+                role,
+                avatar,
+            })),
+        );
     },
 };

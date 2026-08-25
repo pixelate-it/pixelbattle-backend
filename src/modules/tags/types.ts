@@ -83,7 +83,7 @@ export async function requireOwnedTag(
 ): Promise<MongoTag> {
     const tag = await requireTag(request, id);
 
-    if (tag.owner !== request.user!._id) throw new NotTagOwnerError();
+    if (tag.owner !== request.user!.id) throw new NotTagOwnerError();
 
     return tag;
 }

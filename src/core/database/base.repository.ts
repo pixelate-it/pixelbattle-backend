@@ -251,6 +251,36 @@ export class BaseRepository<
         return Number(row?.count ?? 0);
     }
 
+    /**
+     * Every row matching a filter, uncached - same non-caching contract as
+     * `countDocuments`. Replaces reaching for `this.db`/raw driver access
+     * for the "batched lookup" and "list with a condition" queries several
+     * routes and services need (a page of a tag's members, `id IN (...)`
+     * hydration, "every moderator"), which is what `.collection.find(...)`
+     * did directly on the Mongo side.
+     */
+    async findMany(
+        filter: WhereFilter<DB, TB> = {},
+        options: {
+            orderBy?: [keyof Selectable<DB[TB]> & string, "asc" | "desc"];
+            limit?: number;
+            offset?: number;
+        } = {},
+    ): Promise<Selectable<DB[TB]>[]> {
+        let query = applyWhere(
+            this.db.selectFrom(this.table).selectAll(),
+            filter,
+        );
+
+        if (options.orderBy) {
+            query = query.orderBy(options.orderBy[0], options.orderBy[1]);
+        }
+        if (options.limit != null) query = query.limit(options.limit);
+        if (options.offset != null) query = query.offset(options.offset);
+
+        return query.execute();
+    }
+
     // == Update методы ===
 
     async updateOne(
@@ -285,6 +315,27 @@ export class BaseRepository<
         this.saveToCache(targetDoc, seq);
 
         return targetDoc;
+    }
+
+    /**
+     * Updates every row matching a filter and returns how many changed.
+     *
+     * There is no per-row cache maintenance here, the same way Mongo's
+     * `updateMany` never touched this class's cache: the caller **must**
+     * read the affected rows before calling this and pass them to
+     * `invalidate()` afterward, or every one of them keeps serving its
+     * pre-write cached copy for a full `cacheTTL`.
+     */
+    async updateMany(
+        filter: WhereFilter<DB, TB>,
+        data: Updateable<DB[TB]>,
+    ): Promise<number> {
+        const result = await applyWhere(
+            (this.db.updateTable(this.table) as any).set(data),
+            filter,
+        ).executeTakeFirst();
+
+        return Number(result?.numUpdatedRows ?? 0);
     }
 
     // === Delete методы ===

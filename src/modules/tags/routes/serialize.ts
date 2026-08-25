@@ -4,7 +4,7 @@ import type { MongoTag, MongoTagRequest } from "../entity";
 
 export type OwnerRef = Pick<
     MongoUser,
-    "_id" | "username" | "role" | "avatar"
+    "id" | "username" | "role" | "avatar"
 > | null;
 
 /**
@@ -35,7 +35,7 @@ export function serializeTag(
          * without a second round-trip just to turn an id into a face. */
         ownerUser: extra.ownerUser
             ? {
-                  _id: extra.ownerUser._id,
+                  _id: extra.ownerUser.id,
                   username: extra.ownerUser.username,
                   role: extra.ownerUser.role,
                   avatar: extra.ownerUser.avatar,
@@ -67,13 +67,13 @@ export function serializeTagRef(tag: MongoTag) {
 
 export function serializeTagRequest(
     request: MongoTagRequest,
-    user?: { _id: bigint; username: string } | null,
+    user?: { id: bigint; username: string } | null,
 ) {
     return {
         _id: request._id,
         tag: request.tag,
         status: request.status,
         createdAt: createdAt(request._id),
-        user: user ? { _id: user._id, username: user.username } : null,
+        user: user ? { _id: user.id, username: user.username } : null,
     };
 }

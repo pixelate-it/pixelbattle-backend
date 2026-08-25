@@ -42,7 +42,7 @@ export const user: RouteOptions<
         const isSelf = request.params.id === "me";
         if (isSelf && !request.user) throw new NotAuthorizedError();
 
-        const id = isSelf ? request.user!._id : BigInt(request.params.id);
+        const id = isSelf ? request.user!.id : BigInt(request.params.id);
 
         const player = await request.server.repository.users.findById(id);
         if (!player) throw new EntityNotFoundError("user");
@@ -67,7 +67,7 @@ export const user: RouteOptions<
 
         return response.code(200).send({
             user: {
-                _id: player._id,
+                _id: player.id,
                 username: player.username,
                 role: player.role,
                 avatar: player.avatar,

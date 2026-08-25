@@ -28,7 +28,7 @@ import { TagJoinMode, TagRequestStatus, type MongoTag } from "./entity";
 
 /** The live number of members, measured rather than cached. */
 export async function countMembers(app: FastifyInstance, tag: bigint) {
-    return app.repository.users.collection.countDocuments({ tag });
+    return app.repository.users.countDocuments({ tag });
 }
 
 /**
@@ -57,8 +57,8 @@ export async function addMember(
     user: bigint,
 ) {
     const moved = await app.repository.users.updateOne(
-        { _id: user, tag: null } as object,
-        { $set: { tag } } as object,
+        { id: user, tag: null },
+        { tag },
     );
 
     // They joined something else between the check and here.
@@ -107,8 +107,8 @@ export async function removeMember(
     if (tag.owner === user) throw new TagOwnerCannotLeaveError();
 
     const moved = await app.repository.users.updateOne(
-        { _id: user, tag: tag._id } as object,
-        { $set: { tag: null } } as object,
+        { id: user, tag: tag._id },
+        { tag: null },
     );
 
     if (!moved) throw new NotTagMemberError();
@@ -133,14 +133,10 @@ export async function disband(app: FastifyInstance, tag: MongoTag) {
 
     /* Read before the write, because the cache has to be evicted by document
      * and the secondary keys have to be the ones it is actually holding. */
-    const members = await app.repository.users.collection
-        .find({ tag: tag._id })
-        .toArray();
+    const members = await app.repository.users.findMany({ tag: tag._id });
 
-    // MongoBaseRepository has no updateMany, so this goes straight to the driver.
-    const { modifiedCount } = await app.repository.users.collection.updateMany(
-        { tag: tag._id },
-        { $set: { tag: null } },
+    const modifiedCount = await app.repository.users.clearTagForMembers(
+        tag._id,
     );
 
     /* Which the cache never hears about. Without this every member - the owner
@@ -205,8 +201,8 @@ export async function acceptRequest(
     if (!claimed) throw new TagRequestResolvedError();
 
     const moved = await app.repository.users.updateOne(
-        { _id: claimed.user, tag: null } as object,
-        { $set: { tag: tag._id } } as object,
+        { id: claimed.user, tag: null },
+        { tag: tag._id },
     );
 
     if (!moved) return false;

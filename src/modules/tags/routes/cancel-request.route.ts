@@ -37,7 +37,7 @@ export const cancelTagRequest: RouteOptions<
     async handler(request, response) {
         const tag = await requireTag(request, request.params.id);
 
-        await cancelRequest(request.server, tag, request.user!._id);
+        await cancelRequest(request.server, tag, request.user!.id);
 
         return response.code(204).send();
     },

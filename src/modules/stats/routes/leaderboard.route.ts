@@ -34,12 +34,16 @@ export const leaderboard: RouteOptions<
             skip,
         );
 
-        const players = await request.server.repository.users.collection
-            .find({ _id: { $in: rows.map((row) => row._id) } })
-            .project<PlayerRef>({ _id: 1, username: 1, role: 1, avatar: 1 })
-            .toArray();
+        const players: PlayerRef[] =
+            await request.server.repository.users.findMany((eb) =>
+                eb(
+                    "id",
+                    "in",
+                    rows.map((row) => row._id),
+                ),
+            );
 
-        const byId = new Map(players.map((player) => [player._id, player]));
+        const byId = new Map(players.map((player) => [player.id, player]));
 
         return response.code(200).send(
             rows.map((row, index) =>

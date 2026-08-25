@@ -42,7 +42,7 @@ export const acceptTagRequest: Options = {
             request.server,
             tag,
             BigInt(request.params.requestId),
-            request.user!._id,
+            request.user!.id,
         );
 
         /* `joined: false` means the applicant had already joined somewhere
@@ -63,7 +63,7 @@ export const rejectTagRequest: Options = {
         await rejectRequest(
             request.server,
             BigInt(request.params.requestId),
-            request.user!._id,
+            request.user!.id,
         );
 
         return response.code(204).send();

@@ -22,8 +22,8 @@ export class BanService {
 
         for (const ban of expired) {
             await this.app.repository.users.updateOne(
-                { _id: ban.player },
-                { $set: { banned: null } },
+                { id: ban.player },
+                { banned: null },
             );
 
             await this.app.repository.bans.updateOne(

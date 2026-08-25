@@ -1,5 +1,6 @@
 import fp from "fastify-plugin";
 import { MongoClient } from "mongodb";
+import { createDatabase } from "@core/database/connection";
 import { GameRepository } from "@modules/game";
 import { UserRepository } from "@modules/users";
 import { TagRepository, TagRequestRepository } from "@modules/tags";
@@ -44,6 +45,15 @@ export const repository = fp(
             await client.close();
         });
 
+        // Transitional: alongside the MongoClient above until every
+        // repository is ported (see the migration plan). Each repository
+        // still not on Postgres is `MongoBaseRepository`-backed and never
+        // touches this.
+        const postgres = createDatabase(config.postgres);
+        app.addHook("onClose", async () => {
+            await postgres.destroy();
+        });
+
         const [
             games,
             users,
@@ -55,7 +65,7 @@ export const repository = fp(
             sessions,
         ] = await Promise.all([
             GameRepository.init(db.collection("games")),
-            UserRepository.init(db.collection("users")),
+            UserRepository.init(postgres),
             TagRepository.init(db.collection("tags")),
             TagRequestRepository.init(db.collection("tag_requests")),
             SeasonStatsRepository.init(db.collection("user_season_stats")),

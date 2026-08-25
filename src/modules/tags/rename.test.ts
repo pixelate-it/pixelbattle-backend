@@ -25,7 +25,7 @@ function makeRequest({
     };
 
     const request = {
-        user: { _id: OWNER, role: 0 },
+        user: { id: OWNER, role: 0 },
         params: { id: TAG.toString() },
         body: { name },
         server: {

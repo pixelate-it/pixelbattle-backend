@@ -27,7 +27,7 @@ export const joinTag: RouteOptions<
     async handler(request, response) {
         const tag = await requireTag(request, request.params.id);
 
-        const joined = await join(request.server, tag, request.user!._id);
+        const joined = await join(request.server, tag, request.user!.id);
 
         /* 200 when they are in, 202 when the owner still has to accept - the
          * client needs to tell "you're a member now" from "we'll let you

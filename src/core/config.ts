@@ -32,6 +32,14 @@ const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
 
 export const config = {
     database: import.meta.env.DATABASE!,
+
+    /**
+     * Transitional: the Postgres side of the Mongo -> Postgres migration.
+     * `database` above stays Mongo's connection string until every module
+     * is ported and this becomes `DATABASE` itself - until then the app
+     * holds both connections at once (`core/app/repository.ts`).
+     */
+    postgres: import.meta.env.POSTGRES_DATABASE!,
     webhook: {
         moderation: webhookUrl(import.meta.env.DISCORD_MODERATION_WEBHOOK_URL),
         // Optional - anti-bot telemetry (lockouts, suspicious timing) posts

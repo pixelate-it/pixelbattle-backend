@@ -32,7 +32,7 @@ export const kick: RouteOptions<
         const tag = await requireTag(request, request.params.id);
         const targetId = BigInt(request.params.userId);
 
-        const isOwner = tag.owner === actor._id;
+        const isOwner = tag.owner === actor.id;
         const isModerator = actor.role >= UserRole.Moderator;
 
         if (!isOwner && !isModerator) {

@@ -105,7 +105,7 @@ export const rollback: RouteOptions<
          * season blanks it - rewriting it would change nothing that counts. */
         if (game.status !== GameStatus.Running) throw new EndedError();
 
-        if (id === request.user!._id.toString()) throw new NotAllowedError(id);
+        if (id === request.user!.id.toString()) throw new NotAllowedError(id);
         if (until !== null && until < Date.now())
             throw new InvalidDateError(until);
         // No permanent bans from here - see the note on the `ban` property.
@@ -124,7 +124,7 @@ export const rollback: RouteOptions<
 
         const outcome = await revertPixels(
             app,
-            player._id,
+            player.id,
             since,
             filename,
             apply,
@@ -135,7 +135,7 @@ export const rollback: RouteOptions<
                 applied: false,
                 since,
                 pixels: outcome.pixels,
-                user: player._id,
+                user: player.id,
             });
         }
 
@@ -151,9 +151,9 @@ export const rollback: RouteOptions<
 
         app.log.warn(
             {
-                moderator: request.user!._id.toString(),
+                moderator: request.user!.id.toString(),
                 nickname: request.user!.username,
-                player: player._id.toString(),
+                player: player.id.toString(),
                 hours,
                 since,
                 pixels: outcome.pixels,
@@ -177,7 +177,7 @@ export const rollback: RouteOptions<
             applied: true,
             since,
             pixels: outcome.pixels,
-            user: player._id,
+            user: player.id,
             ban: issued,
         });
     },

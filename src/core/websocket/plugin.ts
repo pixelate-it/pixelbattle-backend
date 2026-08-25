@@ -211,8 +211,8 @@ export const websocket = fp(
                     // new one has already claimed the slot, and an
                     // unconditional delete here would drop the live
                     // connection's entry on the kicked one's way out.
-                    if (user && clients.auth.get(user._id) === ws)
-                        clients.auth.delete(user._id);
+                    if (user && clients.auth.get(user.id) === ws)
+                        clients.auth.delete(user.id);
 
                     if (state.slotHeld) releaseIpSlot(ip);
 
@@ -271,11 +271,11 @@ function register(socket: Socket, state: SocketState) {
     const user = state.connection.user;
 
     if (user) {
-        const existing = clients.auth.get(user._id);
+        const existing = clients.auth.get(user.id);
         if (existing && existing.readyState === SOCKET_OPEN)
             existing.close(SocketCloseCode.DUPLICATE_SESSION);
 
-        clients.auth.set(user._id, socket);
+        clients.auth.set(user.id, socket);
 
         /* A reload empties the client's countdown - it is held in memory - so
          * without this the only way it learns it still owes a wait is by
@@ -286,7 +286,7 @@ function register(socket: Socket, state: SocketState) {
          * `timestamp` rides along for the same reason the ack's does: the
          * deadline is in our clock, and the client re-anchors it against ours
          * rather than trusting the two to agree. */
-        const until = cooldownUntil(user._id);
+        const until = cooldownUntil(user.id);
         if (until !== undefined)
             socket.send(
                 Envelope.encode({

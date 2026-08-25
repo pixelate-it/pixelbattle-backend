@@ -31,7 +31,7 @@ export const get: RouteOptions<
         const ban = await request.server.repository.bans.findById(BigInt(id));
         if (!ban) throw new EntityNotFoundError("ban");
 
-        const isSelf = request.user!._id === ban.player;
+        const isSelf = request.user!.id === ban.player;
         const isModerator = request.user!.role >= UserRole.Academy;
         if (!isSelf && !isModerator)
             throw new NotEnoughPrivilegesError(UserRole.Academy);

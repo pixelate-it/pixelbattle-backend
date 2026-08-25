@@ -32,18 +32,18 @@ export async function issueBan(
     },
 ): Promise<MongoBan> {
     const ban = await app.repository.bans.create({
-        player: player._id,
-        moderator: moderator._id,
+        player: player.id,
+        moderator: moderator.id,
         reason,
         until,
     });
 
     await app.repository.users.updateOne(
-        { _id: player._id },
-        { $set: { banned: ban._id } },
+        { id: player.id },
+        { banned: ban._id },
     );
 
-    const ws = clients.auth.get(player._id);
+    const ws = clients.auth.get(player.id);
     if (ws && ws.readyState === SOCKET_OPEN) {
         ws.send(
             Envelope.encode({

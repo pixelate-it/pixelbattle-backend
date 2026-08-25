@@ -37,7 +37,7 @@ export const getOne: RouteOptions<
 
         const [pendingRequests, ownerUser, own] = await Promise.all([
             // Only the owner has any use for the size of their queue.
-            request.user?._id === tag.owner
+            request.user?.id === tag.owner
                 ? request.server.repository.tagRequests.countPending(tag._id)
                 : Promise.resolve(undefined),
             request.server.repository.users.findById(tag.owner),
@@ -47,7 +47,7 @@ export const getOne: RouteOptions<
             request.user && tag.joinMode === TagJoinMode.Request
                 ? request.server.repository.tagRequests.findPendingFor(
                       tag._id,
-                      request.user._id,
+                      request.user.id,
                   )
                 : Promise.resolve(null),
         ]);

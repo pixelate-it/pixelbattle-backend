@@ -93,7 +93,7 @@ export const getOne: RouteOptions<
             x,
             y,
             author: author && {
-                _id: author._id,
+                _id: author.id,
                 username: author.username,
                 role: author.role,
             },

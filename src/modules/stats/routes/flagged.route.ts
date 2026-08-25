@@ -9,13 +9,19 @@ interface FlaggedEntry {
 }
 
 /** One batched lookup, same idiom as `season.route.ts`'s `hydrate`. */
-async function hydrate<T extends FlaggedEntry>(app: FastifyInstance, entries: T[]) {
-    const players = await app.repository.users.collection
-        .find({ _id: { $in: entries.map((entry) => entry.user) } })
-        .project<PlayerRef>({ _id: 1, username: 1, role: 1, avatar: 1 })
-        .toArray();
+async function hydrate<T extends FlaggedEntry>(
+    app: FastifyInstance,
+    entries: T[],
+) {
+    const players: PlayerRef[] = await app.repository.users.findMany((eb) =>
+        eb(
+            "id",
+            "in",
+            entries.map((entry) => entry.user),
+        ),
+    );
 
-    const byId = new Map(players.map((player) => [player._id, player]));
+    const byId = new Map(players.map((player) => [player.id, player]));
 
     return entries.map((entry) => {
         const player = byId.get(entry.user);
@@ -24,7 +30,7 @@ async function hydrate<T extends FlaggedEntry>(app: FastifyInstance, entries: T[
             ...entry,
             user: player
                 ? {
-                      _id: player._id,
+                      _id: player.id,
                       username: player.username,
                       role: player.role,
                       avatar: player.avatar,

@@ -80,7 +80,7 @@ export const fill: RouteOptions<
             endX,
             endY,
             color,
-            request.user!._id,
+            request.user!.id,
             /* Never tagged, whatever tag the moderator belongs to. A fill is a
              * moderation action - attributing a few thousand pixels to their
              * team in one request would hand it the tag war. */
@@ -102,7 +102,7 @@ export const fill: RouteOptions<
                 startY,
                 endX,
                 endY,
-                id: request.user!._id.toString(),
+                id: request.user!.id.toString(),
                 nickname: request.user!.username,
                 color: translate.string(color),
                 ip: getIpAddress(request),

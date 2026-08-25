@@ -2,7 +2,7 @@ import type { MongoUser } from "@modules/users";
 import { achievements, normalizeAchievements } from "../achievements";
 import type { MongoUserSeasonStats, MongoUserStats } from "../entity";
 
-export type PlayerRef = Pick<MongoUser, "_id" | "username" | "role" | "avatar">;
+export type PlayerRef = Pick<MongoUser, "id" | "username" | "role" | "avatar">;
 
 /** A leaderboard row, with the player hydrated. */
 export function serializeStanding(
@@ -22,7 +22,7 @@ export function serializeStanding(
         tag: row.tag,
         user: player
             ? {
-                  _id: player._id,
+                  _id: player.id,
                   username: player.username,
                   role: player.role,
                   avatar: player.avatar,
