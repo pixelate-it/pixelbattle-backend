@@ -13,12 +13,12 @@ const TAG = 10n;
  */
 function makeRequest({
     name = "Sevlig",
-    holder = null as { _id: bigint } | null,
+    holder = null as { id: bigint } | null,
 }) {
     let written: object | null = null;
 
     const tag = {
-        _id: TAG,
+        id: TAG,
         name: "koti",
         owner: OWNER,
         disbandedAt: null,
@@ -61,7 +61,7 @@ describe("renaming a tag", () => {
         /* The unique index only covers live tags, so this slipped through it
          * and put two tags of the same name on one leaderboard - reported
          * twice, the second time after only the leaderboard was fixed. */
-        const attempt = makeRequest({ holder: { _id: 99n } });
+        const attempt = makeRequest({ holder: { id: 99n } });
 
         expect(attempt.run()).rejects.toBeInstanceOf(TagNameTakenError);
         expect(attempt.wasWritten()).toBe(false);
@@ -69,7 +69,7 @@ describe("renaming a tag", () => {
 
     test("does not count the tag's own name against it", async () => {
         // Changing nothing but the case is still a rename.
-        const attempt = makeRequest({ holder: { _id: TAG } });
+        const attempt = makeRequest({ holder: { id: TAG } });
 
         await attempt.run();
 

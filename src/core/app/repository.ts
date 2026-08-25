@@ -66,8 +66,8 @@ export const repository = fp(
         ] = await Promise.all([
             GameRepository.init(postgres),
             UserRepository.init(postgres),
-            TagRepository.init(db.collection("tags")),
-            TagRequestRepository.init(db.collection("tag_requests")),
+            TagRepository.init(postgres),
+            TagRequestRepository.init(postgres),
             SeasonStatsRepository.init(db.collection("user_season_stats")),
             UserStatsRepository.init(db.collection("user_stats")),
             BanRepository.init(postgres),

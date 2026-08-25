@@ -3,7 +3,7 @@ import { NotTagOwnerError } from "./errors";
 import { EntityNotFoundError } from "@core/errors/api";
 import { TagJoinMode, type MongoTag } from "./entity";
 
-export type TagFilter = Partial<Pick<MongoTag, "_id" | "name">>;
+export type TagFilter = Partial<Pick<MongoTag, "id" | "name">>;
 
 /** Snowflake-shaped path parameter, matching the other modules' routes. */
 export const SNOWFLAKE_PARAM = {

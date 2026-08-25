@@ -42,7 +42,7 @@ export const transferTag: RouteOptions<
 
         request.server.log.info(
             {
-                tag: tag._id.toString(),
+                tag: tag.id.toString(),
                 from: tag.owner.toString(),
                 to: request.body.user,
             },

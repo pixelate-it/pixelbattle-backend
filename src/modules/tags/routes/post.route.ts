@@ -9,7 +9,6 @@ import {
 import { config } from "@core/config";
 import { UserRole } from "@modules/users";
 import { TagJoinMode } from "../entity";
-import { DUPLICATE_KEY } from "../repository";
 import { COLOR_SCHEMA, JOIN_MODE_SCHEMA, NAME_SCHEMA } from "../types";
 import { serializeTag } from "./serialize";
 
@@ -18,6 +17,9 @@ interface Body {
     joinMode?: TagJoinMode;
     color?: string | null;
 }
+
+/** Postgres's duplicate-key error, raised by the unique index on `name`. */
+const DUPLICATE_KEY = "23505";
 
 export const post: RouteOptions<
     Server,
@@ -110,7 +112,7 @@ export const post: RouteOptions<
              * two founders picking the same name. The unique index is the only
              * thing that can actually decide it - same approach as
              * users/routes/patch.route.ts takes for usernames. */
-            if ((err as { code?: number }).code === DUPLICATE_KEY) {
+            if ((err as { code?: string }).code === DUPLICATE_KEY) {
                 throw new TagNameTakenError();
             }
 
@@ -122,11 +124,11 @@ export const post: RouteOptions<
          * can have joined a tag that did not exist a moment ago. */
         await request.server.repository.users.updateOne(
             { id: user.id },
-            { tag: tag._id },
+            { tag: tag.id },
         );
 
         request.server.log.info(
-            { tag: tag._id.toString(), name, owner: user.id.toString() },
+            { tag: tag.id.toString(), name, owner: user.id.toString() },
             "tag.created",
         );
 

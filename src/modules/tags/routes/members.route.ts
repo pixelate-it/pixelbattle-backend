@@ -41,7 +41,7 @@ export const members: RouteOptions<
          * five-thousand-entry array is the wrong shape for a document, and the
          * { tag: 1 } index on users already exists for exactly this. */
         const users = await request.server.repository.users.findByTag(
-            tag._id,
+            tag.id,
             limit,
             skip,
         );

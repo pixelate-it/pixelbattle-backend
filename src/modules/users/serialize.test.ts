@@ -5,7 +5,7 @@ import { UserRole, type MongoUser, type UserAuth } from "./entity";
 import { serializeProfile } from "./routes/serialize";
 
 const TAG: MongoTag = {
-    _id: 10n,
+    id: 10n,
     name: "void",
     creator: 1n,
     owner: 1n,
@@ -35,8 +35,8 @@ const makeApp = (tags: MongoTag[], connections: UserAuth = CONNECTIONS) =>
     ({
         repository: {
             tags: {
-                findById: async (_id: bigint) =>
-                    tags.find((tag) => tag._id === _id) ?? null,
+                findById: async (id: bigint) =>
+                    tags.find((tag) => tag.id === id) ?? null,
             },
             users: {
                 findConnections: async (_id: bigint) => connections,

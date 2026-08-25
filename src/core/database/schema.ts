@@ -15,6 +15,8 @@ export interface Database {
     bans: BansTable;
     sessions: SessionsTable;
     games: GamesTable;
+    tags: TagsTable;
+    tag_requests: TagRequestsTable;
 }
 
 /**
@@ -126,4 +128,37 @@ export interface GamesTable {
     statsError: string | null;
     recording: string | null;
     discordEventId: string | null;
+}
+
+/**
+ * `creator`/`owner` keep their un-suffixed names, same reasoning as every
+ * other FK column so far. Case-insensitive uniqueness among *live* tags only
+ * is a partial index (`WHERE "disbandedAt" IS NULL`) - a disbanded tag keeps
+ * its name (pixels painted under it still resolve to it), so the same name
+ * can be held by one disbanded and one live tag at once, just never two live
+ * ones.
+ */
+export interface TagsTable {
+    id: bigint;
+    name: string;
+    creator: bigint;
+    owner: bigint;
+    joinMode: number;
+    color: string | null;
+    memberCount: number;
+    disbandedAt: Date | null;
+}
+
+/**
+ * `user` is a reserved word in standard SQL (though not specifically in
+ * Postgres) - Kysely quotes every identifier it emits regardless, so this
+ * costs nothing here either.
+ */
+export interface TagRequestsTable {
+    id: bigint;
+    tag: bigint;
+    user: bigint;
+    status: number;
+    resolvedAt: Date | null;
+    resolvedBy: bigint | null;
 }

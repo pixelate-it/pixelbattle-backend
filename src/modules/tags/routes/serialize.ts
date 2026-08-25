@@ -27,7 +27,7 @@ export function serializeTag(
     } = {},
 ) {
     return {
-        _id: tag._id,
+        _id: tag.id,
         name: tag.name,
         creator: tag.creator,
         owner: tag.owner,
@@ -46,7 +46,7 @@ export function serializeTag(
         memberCount: tag.memberCount,
         /* Derived, not stored - the wire format is unchanged either way, since
          * the preSerialization hook renders any Date as epoch ms. */
-        createdAt: createdAt(tag._id),
+        createdAt: createdAt(tag.id),
         ...(extra.pendingRequests !== undefined
             ? { pendingRequests: extra.pendingRequests }
             : {}),
@@ -62,7 +62,7 @@ export function serializeTag(
 
 /** The compact form embedded in other payloads. */
 export function serializeTagRef(tag: MongoTag) {
-    return { _id: tag._id, name: tag.name, color: tag.color };
+    return { _id: tag.id, name: tag.name, color: tag.color };
 }
 
 export function serializeTagRequest(
@@ -70,10 +70,10 @@ export function serializeTagRequest(
     user?: { id: bigint; username: string } | null,
 ) {
     return {
-        _id: request._id,
+        _id: request.id,
         tag: request.tag,
         status: request.status,
-        createdAt: createdAt(request._id),
+        createdAt: createdAt(request.id),
         user: user ? { _id: user.id, username: user.username } : null,
     };
 }

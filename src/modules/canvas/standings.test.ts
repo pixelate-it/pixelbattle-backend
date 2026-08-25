@@ -3,36 +3,40 @@ import type { FastifyInstance } from "fastify";
 import { build } from "./routes/get-tags.route";
 
 interface TagDoc {
-    _id: bigint;
+    id: bigint;
     name: string;
     color: string | null;
     disbandedAt: Date | null;
 }
 
 /**
- * The leaderboard reads the live canvas and then one projection of the tags
- * collection, so a stand-in for those two is the whole world it needs.
+ * The leaderboard reads the live canvas and then one batched lookup of the
+ * tags repository, so a stand-in for those two is the whole world it needs.
  */
 function makeApp(pixels: (bigint | null)[], tags: TagDoc[]): FastifyInstance {
-    const collection = {
-        find: (filter: { _id: { $in: bigint[] } }) => ({
-            project: () => ({
-                toArray: async () =>
-                    tags.filter((tag) => filter._id.$in.includes(tag._id)),
-            }),
-        }),
+    /* The real signature takes a Kysely expression-builder callback; the
+     * only thing `build()` asks it is "id in this set", so the stand-in
+     * hands the callback a fake `eb` that just captures the id list rather
+     * than reimplementing an expression builder for one predicate. */
+    const findMany = async (
+        filter: (
+            eb: (column: "id", op: "in", value: bigint[]) => bigint[],
+        ) => bigint[],
+    ) => {
+        const ids = filter((_column, _op, value) => value);
+        return tags.filter((tag) => ids.includes(tag.id));
     };
 
     return {
         canvas: {
             pixels: new Map(pixels.map((tag, id) => [id, { tag }])),
         },
-        repository: { tags: { collection } },
+        repository: { tags: { findMany } },
     } as unknown as FastifyInstance;
 }
 
 const live = (id: bigint, name: string): TagDoc => ({
-    _id: id,
+    id,
     name,
     color: null,
     disbandedAt: null,
@@ -75,7 +79,7 @@ describe("tag standings", () => {
     });
 
     test("reads a document predating the field as live", async () => {
-        const legacy = { _id: 1n, name: "old", color: null } as TagDoc;
+        const legacy = { id: 1n, name: "old", color: null } as TagDoc;
         const app = makeApp([1n], [legacy]);
 
         const { tags } = await build(app);

@@ -39,7 +39,7 @@ export const requests: RouteOptions<
         const { limit = 25, skip = 0 } = request.query;
 
         const pending = await request.server.repository.tagRequests.findPending(
-            tag._id,
+            tag.id,
             limit,
             skip,
         );

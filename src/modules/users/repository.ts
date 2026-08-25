@@ -1,5 +1,5 @@
 import { randomInt } from "crypto";
-import { BaseRepository } from "@core/database";
+import { BaseRepository, escapeLike } from "@core/database";
 import type { Database } from "@core/database/schema";
 import type { Kysely } from "kysely";
 import {
@@ -16,11 +16,6 @@ const DUPLICATE_KEY = "23505";
 
 /** One try with the provider's own name, then a few suffixed attempts. */
 const UPSERT_ATTEMPTS = 5;
-
-/** Escapes `%`/`_`/the escape character itself for a Postgres `LIKE`/`ILIKE` pattern. */
-function escapeLike(raw: string): string {
-    return raw.replace(/[\\%_]/g, "\\$&");
-}
 
 export class UserRepository extends BaseRepository<
     Database,

@@ -2,7 +2,6 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { TagNameTakenError } from "../errors";
 import type { TagJoinMode } from "../entity";
-import { DUPLICATE_KEY } from "../repository";
 import {
     COLOR_SCHEMA,
     JOIN_MODE_SCHEMA,
@@ -17,6 +16,9 @@ interface Body {
     joinMode?: TagJoinMode;
     color?: string | null;
 }
+
+/** Postgres's duplicate-key error, raised by the unique index on `name`. */
+const DUPLICATE_KEY = "23505";
 
 export const patch: RouteOptions<
     Server,
@@ -64,19 +66,19 @@ export const patch: RouteOptions<
                 request.body.name,
             );
 
-            if (holder && holder._id !== tag._id) throw new TagNameTakenError();
+            if (holder && holder.id !== tag.id) throw new TagNameTakenError();
         }
 
         try {
             const updated = await request.server.repository.tags.updateOne(
-                { _id: tag._id },
-                { $set: request.body } as object,
+                { id: tag.id },
+                request.body,
             );
 
             return response.code(200).send(serializeTag(updated ?? tag));
         } catch (err) {
             // Renaming onto a name someone else holds - see post.route.ts.
-            if ((err as { code?: number }).code === DUPLICATE_KEY) {
+            if ((err as { code?: string }).code === DUPLICATE_KEY) {
                 throw new TagNameTakenError();
             }
 

@@ -262,7 +262,11 @@ export class BaseRepository<
     async findMany(
         filter: WhereFilter<DB, TB> = {},
         options: {
-            orderBy?: [keyof Selectable<DB[TB]> & string, "asc" | "desc"];
+            /* A single [column, direction] tuple, or several - applied in
+             * order, so the second is only a tie-break for the first. */
+            orderBy?:
+                | [keyof Selectable<DB[TB]> & string, "asc" | "desc"]
+                | [keyof Selectable<DB[TB]> & string, "asc" | "desc"][];
             limit?: number;
             offset?: number;
         } = {},
@@ -273,7 +277,21 @@ export class BaseRepository<
         );
 
         if (options.orderBy) {
-            query = query.orderBy(options.orderBy[0], options.orderBy[1]);
+            const legs = Array.isArray(options.orderBy[0])
+                ? (options.orderBy as [
+                      keyof Selectable<DB[TB]> & string,
+                      "asc" | "desc",
+                  ][])
+                : [
+                      options.orderBy as [
+                          keyof Selectable<DB[TB]> & string,
+                          "asc" | "desc",
+                      ],
+                  ];
+
+            for (const [column, direction] of legs) {
+                query = query.orderBy(column, direction);
+            }
         }
         if (options.limit != null) query = query.limit(options.limit);
         if (options.offset != null) query = query.offset(options.offset);
