@@ -1,7 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
-import { GameStatus } from "@modules/game/entity";
+import { GameStatus } from "@modules/game";
 import { ReplaySession } from "../replay";
 
 /**

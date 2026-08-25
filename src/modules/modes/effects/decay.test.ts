@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { MODE_MANIFESTS } from "@shared";
-import type { PixelMeta } from "@modules/canvas/types";
+import type { PixelMeta } from "@modules/canvas";
 import { SYSTEM_AUTHORS } from "../authors";
 import type { ModeContext } from "../types";
 import { decay, type DecayConfig } from "./decay";
@@ -9,33 +9,34 @@ const defaults = MODE_MANIFESTS.decay.defaults as unknown as DecayConfig;
 const PLAYER = 900_000_000_000_000_001n;
 const NOW = 1_800_000_000_000;
 
+/* A single row at the origin, so a cell index is an x and y is always 0. */
 function harness(config: Partial<DecayConfig> = {}, size = 16) {
     const pixels = new Map<number, PixelMeta>();
     const colors = new Map<number, number>();
 
-    for (let id = 0; id < size; id++) {
-        pixels.set(id, { id, author: null, tag: null, placedAt: null });
-        colors.set(id, 0xffffff);
-    }
+    for (let x = 0; x < size; x++) colors.set(x, 0xffffff);
 
     const ctx = {
         config: { ...defaults, ...config },
         canvas: {
             width: size,
             height: 1,
-            getPixel: (id: number) => pixels.get(id),
-            getColor: (id: number) => colors.get(id) ?? 0xffffff,
+            minX: 0,
+            minY: 0,
+            getPixel: (x: number) => pixels.get(x),
+            getColor: (x: number) => colors.get(x) ?? 0xffffff,
         },
         log: { info: () => {}, warn: () => {}, error: () => {} },
         online: 5,
         author: SYSTEM_AUTHORS.decay,
         scratch: new Map(),
-        paint: (batch: Iterable<{ id: number; color: number }>) => {
+        paint: (batch: Iterable<{ x: number; y: number; color: number }>) => {
             let painted = 0;
             for (const pixel of batch) {
-                colors.set(pixel.id, pixel.color);
-                pixels.set(pixel.id, {
-                    id: pixel.id,
+                colors.set(pixel.x, pixel.color);
+                pixels.set(pixel.x, {
+                    x: pixel.x,
+                    y: pixel.y,
                     author: SYSTEM_AUTHORS.decay,
                     tag: null,
                     // As the real Painter does: a write restamps the pixel.
@@ -50,9 +51,9 @@ function harness(config: Partial<DecayConfig> = {}, size = 16) {
     return {
         ctx,
         colors,
-        paint: (id: number, color: number, placedAt: number | null) => {
-            colors.set(id, color);
-            pixels.set(id, { id, author: PLAYER, tag: null, placedAt });
+        paint: (x: number, color: number, placedAt: number | null) => {
+            colors.set(x, color);
+            pixels.set(x, { x, y: 0, author: PLAYER, tag: null, placedAt });
         },
     };
 }
@@ -140,14 +141,15 @@ describe("decay", () => {
     });
 
     /**
-     * A negative `placedAt` is a bound - "no later than" - which a pixel picks
-     * up from an expansion or a rollback. Ageing something out from under a
-     * player on a time the server only half knows is the wrong direction to
-     * guess in.
+     * A null `placedAt` is a pixel nobody can date - what a rollback restores,
+     * whose original paint time is long gone. Ageing something out from under
+     * a player on a time the server does not have is the wrong direction to
+     * guess in. (This used to be a *negative* time, the bound an expansion
+     * keyframe handed down; nothing produces one now.)
      */
-    test("leaves a pixel whose time is only a bound", () => {
+    test("leaves a pixel whose time is unknown", () => {
         const { ctx, colors, paint } = harness({ ageMs: 1000, scanTicks: 1 });
-        paint(0, 0x000000, -(NOW - 5000));
+        paint(0, 0x000000, null);
 
         at(NOW, () => decay.onTick!(ctx));
 

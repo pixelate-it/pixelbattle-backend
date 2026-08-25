@@ -25,7 +25,7 @@ afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
 });
 
-const px = (id: number, color: number) => ({ id, color });
+const px = (x: number, y: number, color: number) => ({ x, y, color });
 
 async function write(name: string, chunks: RecordingChunk[]): Promise<string> {
     const buffer = Buffer.concat(
@@ -44,45 +44,41 @@ async function write(name: string, chunks: RecordingChunk[]): Promise<string> {
 
 const header = () =>
     RecordingChunk.create({
-        header: {
-            version: 3,
-            name: "Season",
-            startedAt: Long.fromNumber(NOW),
-        },
+        timestamp: Long.fromNumber(NOW),
+        header: { version: 3, name: "Season", startedAt: Long.fromNumber(NOW) },
     });
 
-/* `at` defaults to the season start, which is right for the sizing keyframe.
- * A resize keyframe must be stamped when the expansion actually happened -
- * writeResize() uses Date.now() - or a rewind to before it would still see it. */
+/* `at` defaults to the season start, which is right for the opening one. A
+ * later resize must be stamped when it actually happened - writeResize() uses
+ * Date.now() - or a rewind to before it would still see it.
+ *
+ * No pixels: a Resize says where the canvas is, and everything already
+ * rendered keeps its coordinate. */
 const sized = (
     width: number,
     height: number,
-    pixels: object[] = [],
     at: number = NOW,
+    minX = 0,
+    minY = 0,
 ) =>
     RecordingChunk.create({
-        keyframe: {
-            timestamp: Long.fromNumber(at),
-            width,
-            height,
-            pixels: pixels as never,
-        },
+        timestamp: Long.fromNumber(at),
+        resize: { width, height, minX, minY },
     });
 
 /* Pixels carrying an offset back from the delta's own timestamp - what
  * writeDelta emits now that placement times are recorded per pixel. */
-const timed = (id: number, color: number, offset: number) => ({
-    id,
+const timed = (x: number, y: number, color: number, offset: number) => ({
+    x,
+    y,
     color,
     offset,
 });
 
 const delta = (at: number, changes: object[]) =>
     RecordingChunk.create({
-        delta: {
-            timestamp: Long.fromNumber(at),
-            changes: changes as never,
-        },
+        timestamp: Long.fromNumber(at),
+        delta: { changes: changes as never },
     });
 
 /** Reads one pixel's RGB back out of a rendered PNG. */
@@ -103,9 +99,9 @@ describe("ReplaySession", () => {
         write("a.mltn", [
             header(),
             sized(2, 2),
-            delta(NOW + MINUTE, [px(0, 0xff0000)]),
-            delta(NOW + 2 * MINUTE, [px(0, 0x00ff00)]),
-            delta(NOW + 3 * MINUTE, [px(0, 0x0000ff)]),
+            delta(NOW + MINUTE, [px(0, 0, 0xff0000)]),
+            delta(NOW + 2 * MINUTE, [px(0, 0, 0x00ff00)]),
+            delta(NOW + 3 * MINUTE, [px(0, 0, 0x0000ff)]),
         ]);
 
     test("renders the canvas as it was at a moment, not as it ended", async () => {
@@ -173,8 +169,8 @@ describe("ReplaySession", () => {
         const name = await write("start.mltn", [
             header(),
             // Written a second into the season, as a real one is.
-            sized(2, 2, [], NOW + 1000),
-            delta(NOW + MINUTE, [px(0, 0xff0000)]),
+            sized(2, 2, NOW + 1000),
+            delta(NOW + MINUTE, [px(0, 0, 0xff0000)]),
         ]);
 
         const png = await ReplaySession.open(name).render(NOW);
@@ -189,10 +185,13 @@ describe("ReplaySession", () => {
         const name = await write("b.mltn", [
             header(),
             sized(2, 2),
-            delta(NOW + MINUTE, [px(0, 0xff0000)]),
-            // Grown to 4x4 at 90s, carrying the old art at its new address.
-            sized(4, 4, [px(5, 0xff0000)], NOW + 1.5 * MINUTE),
-            delta(NOW + 2 * MINUTE, [px(6, 0x00ff00)]),
+            delta(NOW + MINUTE, [px(0, 0, 0xff0000)]),
+            /* Grown to 4x4 at 90s, away from the artwork - so the canvas now
+             * reaches two pixels up and left of where the season started, and
+             * the chunk says so in twenty bytes rather than restating a canvas
+             * the cursor is already holding. */
+            sized(4, 4, NOW + 1.5 * MINUTE, -2, -2),
+            delta(NOW + 2 * MINUTE, [px(1, 0, 0x00ff00)]),
         ]);
 
         const session = ReplaySession.open(name);
@@ -202,18 +201,20 @@ describe("ReplaySession", () => {
         expect(meta.width).toBe(4);
         expect(meta.height).toBe(4);
 
-        // (1,1) is id 5 on the grown canvas; (2,1) is id 6.
-        expect(await pixelAt(png, 1, 1, 4)).toEqual([255, 0, 0]);
-        expect(await pixelAt(png, 2, 1, 4)).toEqual([0, 255, 0]);
+        /* The pixel painted at (0, 0) before the expansion is still at (0, 0),
+         * which is now two in from the image's corner. Carried across by the
+         * cursor, since nothing in the file restated it. */
+        expect(await pixelAt(png, 2, 2, 4)).toEqual([255, 0, 0]);
+        expect(await pixelAt(png, 3, 2, 4)).toEqual([0, 255, 0]);
     });
 
     test("rewinding across an expansion restores the smaller canvas", async () => {
         const name = await write("c.mltn", [
             header(),
             sized(2, 2),
-            delta(NOW + MINUTE, [px(0, 0xff0000)]),
-            sized(4, 4, [px(5, 0xff0000)], NOW + 1.5 * MINUTE),
-            delta(NOW + 2 * MINUTE, [px(6, 0x00ff00)]),
+            delta(NOW + MINUTE, [px(0, 0, 0xff0000)]),
+            sized(4, 4, NOW + 1.5 * MINUTE, -2, -2),
+            delta(NOW + 2 * MINUTE, [px(1, 0, 0x00ff00)]),
         ]);
 
         const session = ReplaySession.open(name);
@@ -236,9 +237,9 @@ describe("ReplaySession", () => {
             header(),
             sized(2, 2),
             delta(NOW + MINUTE, [
-                timed(0, 0xff0000, 45_000), // placed at +15s
-                timed(1, 0x00ff00, 30_000), // placed at +30s
-                timed(2, 0x0000ff, 0), //     placed at +60s
+                timed(0, 0, 0xff0000, 45_000), // placed at +15s
+                timed(1, 0, 0x00ff00, 30_000), // placed at +30s
+                timed(0, 1, 0x0000ff, 0), //     placed at +60s
             ]),
         ]);
 
@@ -265,8 +266,8 @@ describe("ReplaySession", () => {
             header(),
             sized(2, 2),
             delta(NOW + MINUTE, [
-                timed(0, 0xff0000, 45_000),
-                timed(1, 0x00ff00, 0),
+                timed(0, 0, 0xff0000, 45_000),
+                timed(1, 0, 0x00ff00, 0),
             ]),
         ]);
 

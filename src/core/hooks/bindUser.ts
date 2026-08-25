@@ -1,5 +1,4 @@
 import fp from "fastify-plugin";
-import type { MongoUser } from "@modules/users";
 
 type jwt = {
     sub: string;
@@ -8,8 +7,11 @@ type jwt = {
 
 declare module "fastify" {
     interface FastifyRequest {
-        user: MongoUser | null;
-        /* Null until a token actually verifies - @fastify/jwt decorates the
+        /* `user` is declared where @fastify/jwt takes it from - see the
+         * FastifyJWT augmentation in core/app/plugins.ts. Declaring it here
+         * too was a second, disagreeing definition of the same property.
+         *
+         * Null until a token actually verifies - @fastify/jwt decorates the
          * request (as `auth`, see the plugin's decoratorName) with null, and
          * the hook below swallows every verification failure, so a request
          * with no cookie, an expired one or a forged one arrives here with

@@ -13,7 +13,7 @@ export default (function () {
     }).toString();
     const lines = art.split("\n");
 
-    if (process.stdout.columns < lines[0].length) {
+    if (process.stdout.columns < (lines[0]?.length ?? 0)) {
         const top: string[] = [];
         const bottom: string[] = [];
 

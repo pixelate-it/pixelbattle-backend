@@ -1,17 +1,13 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { config } from "@core/config";
-import {
-    RollbackBanDurationError,
-    RollbackTooLargeError,
-    RollbackUnavailableError,
-} from "../errors";
+import { RollbackBanDurationError, RollbackUnavailableError } from "../errors";
 import { EntityNotFoundError } from "@core/errors/api";
 import { InvalidDateError, NotAllowedError } from "@modules/bans/errors";
 import { EndedError } from "@modules/game/errors";
 // Leaf import - see the note in operations/pixel.op.ts.
-import { GameStatus } from "@modules/game/entity";
-import { issueBan } from "@modules/bans/issue";
+import { GameStatus } from "@modules/game";
+import { issueBan } from "@modules/bans";
 import { getIpAddress, webhook } from "@utils";
 import { revertPixels } from "../revert";
 

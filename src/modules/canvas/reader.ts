@@ -138,27 +138,21 @@ const fromLong = (value: Long | number | null | undefined): bigint | null => {
  */
 export type RecordingEvent =
     | { type: "header"; header: Header; gameId: bigint | null }
-    /** A sized keyframe: molten's only resize signal. Carries the whole canvas. */
+    /**
+     * The canvas' window changed - or, as the second chunk of every file, was
+     * established. Carries no pixels: a coordinate means the same pixel on
+     * both sides, so a reader keeps what it holds and moves it, dropping only
+     * what a cut put outside.
+     */
     | {
           type: "resize";
           width: number;
           height: number;
-          /**
-           * Where this canvas' local (0, 0) sits relative to the season's
-           * canonical (0, 0) - `canonical = local - origin`.
-           *
-           * The whole reason a reader can follow art across a resize: a local
-           * id means something different on either side of one, and this is
-           * what converts both sides into the coordinates that do not move.
-           * Zero for a pre-v4 recording, which is the only answer available
-           * and the right one for a season that never expanded.
-           */
-          originX: number;
-          originY: number;
-          pixels: PixelData[];
+          /** The canvas' top-left corner, in the pixels' own coordinates. */
+          minX: number;
+          minY: number;
           at: number | null;
       }
-    | { type: "keyframe"; pixels: PixelData[]; at: number | null }
     | {
           type: "delta";
           changes: PixelData[];
@@ -170,8 +164,8 @@ export type RecordingEvent =
  * When a pixel in a delta was actually painted.
  *
  * `PixelData.offset` counts milliseconds back from the delta's own timestamp,
- * which is the flush rather than the placement. Absent - every recording
- * written before the field - the flush is the best answer available.
+ * which is the flush rather than the placement. Zero means the flush itself,
+ * and the flush is a real instant - the pixel was on the canvas by then.
  */
 export function pixelPlacedAt(
     deltaAt: number | null,
@@ -179,10 +173,10 @@ export function pixelPlacedAt(
 ): number | null {
     if (deltaAt === null) return null;
 
-    const offset = pixel.offset;
-    if (!offset) return deltaAt;
-
-    const placed = deltaAt - offset;
+    /* Zero is the delta's own timestamp, and since format v11 it is the only
+     * thing an undated pixel can say - `PixelData.offset` has no presence bit
+     * to distinguish "none recorded" with. */
+    const placed = deltaAt - (pixel.offset ?? 0);
 
     return placed > 0 ? placed : deltaAt;
 }
@@ -190,8 +184,15 @@ export function pixelPlacedAt(
 /**
  * Normalises one decoded chunk into the events it represents.
  *
- * One event per chunk, except that a sized keyframe is a `resize` rather than a
- * `keyframe` - the size is what makes it one.
+ * The timestamp is read once, off the chunk, because that is where it lives -
+ * it used to be repeated on each payload and read in each branch. `timestamp`
+ * has implicit presence, so 0 and "absent" are the same bytes: read as 0 it
+ * would claim the epoch, read as null it says the time is unknown, which is
+ * the only honest reading of a chunk that never carried one.
+ *
+ * One event per chunk. Deliberately still a list: a chunk that ever expands to
+ * several events costs nothing to add here and everything to add at each call
+ * site.
  *
  * Exposed separately from `readRecordingEvents` for readers that need to keep
  * each event paired with the byte range it came from (see ReplaySession).
@@ -207,40 +208,24 @@ export function toRecordingEvents(chunk: RecordingChunk): RecordingEvent[] {
         ];
     }
 
-    if (chunk.keyframe) {
-        const { width, height, pixels } = chunk.keyframe;
-        const stamp = fromLong(chunk.keyframe.timestamp);
-        const at = stamp ? Number(stamp) : null;
+    const stamp = fromLong(chunk.timestamp);
+    const at = stamp ? Number(stamp) : null;
 
+    if (chunk.resize) {
         return [
-            width != null && height != null
-                ? {
-                      type: "resize",
-                      width,
-                      height,
-                      originX: chunk.keyframe.originX ?? 0,
-                      originY: chunk.keyframe.originY ?? 0,
-                      pixels: pixels ?? [],
-                      at,
-                  }
-                : { type: "keyframe", pixels: pixels ?? [], at },
+            {
+                type: "resize",
+                width: chunk.resize.width ?? 0,
+                height: chunk.resize.height ?? 0,
+                minX: chunk.resize.minX ?? 0,
+                minY: chunk.resize.minY ?? 0,
+                at,
+            },
         ];
     }
 
     if (chunk.delta) {
-        const at = fromLong(chunk.delta.timestamp);
-
-        return [
-            {
-                type: "delta",
-                changes: chunk.delta.changes ?? [],
-                /* `timestamp` has implicit presence, so 0 and "absent" are
-                 * the same bytes. Read as 0 it would claim the epoch; read as
-                 * null it says the time is unknown, which is the only honest
-                 * reading of a chunk that never carried one. */
-                at: at ? Number(at) : null,
-            },
-        ];
+        return [{ type: "delta", changes: chunk.delta.changes ?? [], at }];
     }
 
     return [];

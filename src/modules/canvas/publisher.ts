@@ -2,6 +2,7 @@ import { chunk, throttle, type ThrottledFunction } from "es-toolkit";
 import { Envelope } from "@proto";
 import { LagMonitor, metrics } from "@utils";
 import { broadcast } from "@core/websocket";
+import { unpackX, unpackY } from "./coordinates";
 import { BROADCAST_CHUNK } from "./types";
 import type { CanvasService } from "./service";
 import type { FastifyBaseLogger } from "fastify";
@@ -37,7 +38,7 @@ export class PlacementPublisher {
 
     constructor(
         private readonly canvas: CanvasService,
-        private readonly intervalMs: number,
+        intervalMs: number,
     ) {
         this.lag = new LagMonitor(intervalMs);
         this.throttled = throttle(() => this.flush(), intervalMs);
@@ -71,10 +72,16 @@ export class PlacementPublisher {
                     timestamp: Date.now(),
                     server: {
                         batch: {
-                            pixels: frame.map((id) => ({
-                                id,
-                                color: this.canvas.getColor(id),
-                            })),
+                            pixels: frame.map((key) => {
+                                const x = unpackX(key);
+                                const y = unpackY(key);
+
+                                return {
+                                    x,
+                                    y,
+                                    color: this.canvas.getColor(x, y),
+                                };
+                            }),
                         },
                     },
                 }).finish(),
@@ -91,10 +98,11 @@ export class PlacementPublisher {
     /**
      * Throws the queue away without sending it.
      *
-     * For when the ids stop meaning what they meant: a pixel id is
-     * `y * width + x`, so a resize re-addresses every one of them, and an id
-     * queued before it would name a different pixel afterwards. Losing the
-     * frame is safe - a resize sends the canvas anew regardless.
+     * For when the queue stops describing anything worth sending: a new season
+     * blanks the canvas, so what is pending belongs to artwork that no longer
+     * exists. A *resize* used to need this too, back when a queued id would
+     * name a different pixel on the far side of one - it does not any more,
+     * which is the point of naming a pixel by a coordinate.
      */
     public clear() {
         this.throttled.cancel();

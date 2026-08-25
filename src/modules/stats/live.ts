@@ -1,6 +1,26 @@
 import { orderBy } from "es-toolkit";
 import type { CanvasService } from "@modules/canvas";
-import { readRecordingEvents, recordingPath } from "@modules/canvas/reader";
+import {
+    pack,
+    pixelPlacedAt,
+    readRecordingEvents,
+    recordingPath,
+} from "@modules/canvas";
+import { unpackX, unpackY } from "@modules/canvas";
+import { isSystemAuthor } from "@modules/modes";
+import {
+    colorEntropy,
+    emptyBehavior,
+    recordColor,
+    recordInterval,
+    recordReclaim,
+    recordTrajectory,
+    sprtBehavior,
+    stdDev,
+    trajectoryCorrelation,
+    type BehaviorAccumulator,
+    type LiveSprtFlags,
+} from "./behavior";
 import { Heatmap } from "./heatmap";
 
 export interface LiveStanding {
@@ -8,6 +28,60 @@ export interface LiveStanding {
     placed: number;
     survived: number;
     tag: bigint | null;
+}
+
+/** The read-only, finalised shape of a live behaviour snapshot - the same
+ * numbers `MongoUserSeasonStats.behavior` holds at season end, computed on
+ * demand from the running accumulator instead of read back from Mongo. */
+export interface LiveBehavior {
+    colorEntropy: number;
+    distinctColors: number;
+    sameColorRuns: number;
+    runOpportunities: number;
+    intervalStdDevMs: number | null;
+    reclaimCount: number;
+    fastReclaimCount: number;
+    reclaimLatencyMeanMs: number | null;
+    trajectoryCorrelation: number | null;
+    /** The live side's SPRT read on this account - see `sprtBehavior`. */
+    sprt: LiveSprtFlags;
+}
+
+/* Sentinel for "no owner" in `LiveStats`' own ownership map - a real author
+ * is a snowflake, which is never 0. Same convention as aggregate.ts. */
+const NONE = 0n;
+
+/**
+ * Reads every number here off `acc` alone, deliberately - not off the
+ * caller's own `placed` counter. `LiveStats.seed()`'s merge boundary is
+ * additive for `placed` but "replay wins" for `acc` (see the comment there),
+ * so the two can disagree right at a restart; a run-rate or an entropy that
+ * mixed one count from each would be answering a question about two
+ * different, disagreeing histories at once. `acc.placementCount` is this
+ * accumulator's own tally, always in step with everything else in it.
+ */
+function finalizeBehavior(acc: BehaviorAccumulator): LiveBehavior {
+    return {
+        colorEntropy: colorEntropy(acc.colorCounts),
+        distinctColors: acc.colorCounts.size,
+        sameColorRuns: acc.sameColorRuns,
+        runOpportunities: Math.max(0, acc.placementCount - 1),
+        intervalStdDevMs: stdDev(acc.intervalCount, acc.intervalM2),
+        reclaimCount: acc.reclaimCount,
+        fastReclaimCount: acc.fastReclaimCount,
+        reclaimLatencyMeanMs:
+            acc.reclaimLatencyCount > 0 ? acc.reclaimLatencyMean : null,
+        trajectoryCorrelation: trajectoryCorrelation(acc),
+        /* Same self-containment rule as the rest of this function -
+         * acc.placementCount, not the caller's placed counter, is what
+         * reclaimRate's denominator reads. */
+        sprt: sprtBehavior(
+            acc.reclaimCount,
+            acc.placementCount,
+            acc.sameColorRuns,
+            Math.max(0, acc.placementCount - 1),
+        ),
+    };
 }
 
 /**
@@ -27,6 +101,29 @@ export interface LiveStanding {
 export class LiveStats {
     private placed = new Map<bigint, number>();
 
+    /**
+     * Bot-detection accumulators, one per author who has placed this season -
+     * see plans/unsteady-hand-plan.md. Same math as the season-end replay
+     * (`./behavior`), updated incrementally here instead of computed from a
+     * full replay, so a moderator can see a live signal instead of only a
+     * post-mortem one.
+     */
+    private behavior = new Map<bigint, BehaviorAccumulator>();
+
+    /**
+     * Who owns each contested pixel, and who owned it before that - the
+     * per-pixel state a reclaim is judged against. Keyed by `pack(x, y)`
+     * rather than a rectangle: unlike `aggregate.ts`'s flat arrays (sized for
+     * one full-season replay's performance), this only ever holds entries for
+     * pixels that have actually changed hands, and a packed key needs no
+     * special handling across a resize - the coordinate it names does not
+     * move, only where the canvas' own rectangle sits does.
+     */
+    private ownership = new Map<
+        number,
+        { owner: bigint; previousOwner: bigint; takenAt: number }
+    >();
+
     /** Per-pixel placement counts for the running season. */
     public readonly heat = new Heatmap();
 
@@ -35,9 +132,98 @@ export class LiveStats {
 
     private seeding: Promise<void> | null = null;
 
-    /** Counts one placement against its author. Called from the pixel op. */
-    public record(author: bigint) {
+    /**
+     * Counts one placement against its author, live - both the plain total
+     * and the behaviour accumulators. Called from the pixel op.
+     *
+     * `at` defaults to now rather than being required: unlike the replay
+     * paths (`aggregate.ts`, `seed()` below), which read a possibly-absent
+     * recorded timestamp off a delta, a placement reaching this method is
+     * happening as it is called.
+     */
+    public record(
+        author: bigint,
+        x: number,
+        y: number,
+        color: number,
+        at: number = Date.now(),
+    ) {
         this.placed.set(author, (this.placed.get(author) ?? 0) + 1);
+
+        let acc = this.behavior.get(author);
+        if (!acc) {
+            acc = emptyBehavior();
+            this.behavior.set(author, acc);
+        }
+
+        recordColor(acc, color);
+        recordInterval(acc, at);
+        recordTrajectory(acc, x, y);
+
+        const id = pack(x, y);
+        const previous = this.ownership.get(id);
+        const oldOwner = previous?.owner ?? NONE;
+        const oldPreviousOwner = previous?.previousOwner ?? NONE;
+        const oldTakenAt = previous?.takenAt ?? 0;
+
+        /* Same rule as aggregate.ts's reclaim detection: a different real
+         * author has to have held the pixel in between, or this is not a
+         * reclaim - just an ordinary placement, or a mod fill everyone
+         * repainting over would otherwise be flagged for. */
+        if (
+            author !== oldOwner &&
+            author === oldPreviousOwner &&
+            oldOwner !== NONE &&
+            !isSystemAuthor(oldOwner)
+        ) {
+            recordReclaim(acc, at - oldTakenAt);
+        }
+
+        if (author !== oldOwner) {
+            this.ownership.set(id, {
+                owner: author,
+                previousOwner: oldOwner,
+                takenAt: at,
+            });
+        }
+    }
+
+    /**
+     * The live behaviour signal for one account, if they have placed this
+     * season. `null` for anyone `record()` has never seen - not "clean", just
+     * "nothing to show yet".
+     */
+    public behaviorFor(user: bigint): LiveBehavior | null {
+        const acc = this.behavior.get(user);
+        if (!acc) return null;
+
+        return finalizeBehavior(acc);
+    }
+
+    /**
+     * Every account the running season's SPRT read calls `"suspicious"` on
+     * at least one of the two signals, with the full evidence behind that
+     * call - not just the verdict. This is the *only* place this module's
+     * signals surface at all: a persisted, Wilson-interval equivalent for a
+     * season already over used to exist too, but a moderator can only ever
+     * act on the season still running, so a verdict nobody could act on had
+     * nowhere left to be read and was retired along with the profile view
+     * that rendered it (plans/unsteady-hand-plan.md).
+     */
+    public flaggedLive(): ({ user: bigint } & LiveBehavior)[] {
+        const flagged: ({ user: bigint } & LiveBehavior)[] = [];
+
+        for (const [user, acc] of this.behavior) {
+            const behavior = finalizeBehavior(acc);
+            if (
+                behavior.sprt.reclaimRate === "suspicious" ||
+                behavior.sprt.runRate === "suspicious"
+            ) {
+                flagged.push({ user, ...behavior });
+            }
+        }
+
+        return flagged;
     }
 
     /**
@@ -55,50 +241,71 @@ export class LiveStats {
      * rather than one person spamming a single pixel.
      */
     public recordWindow(ids: Iterable<number>) {
-        for (const id of ids) this.heat.record(id);
+        for (const id of ids) this.heat.record(unpackX(id), unpackY(id));
     }
 
     /** Drops everything, for a season that has just started. */
-    public reset(game: bigint | null, width = 0, height = 0) {
+    public reset(
+        game: bigint | null,
+        width = 0,
+        height = 0,
+        minX = 0,
+        minY = 0,
+    ) {
         this.placed = new Map();
+        this.behavior = new Map();
+        this.ownership = new Map();
         this.game = game;
         this.seeding = null;
-        this.heat.reset(width, height);
+        this.heat.reset(width, height, minX, minY);
     }
 
     /**
-     * Rebuilds `placed` by replaying the running season's recording.
+     * Rebuilds `placed` and the behaviour accumulators by replaying the
+     * running season's recording.
      *
-     * Without this a restart mid-season resets everyone's placement count to
-     * zero while their surviving pixels stay on the canvas, which reads as the
-     * numbers being broken rather than merely stale.
+     * Without this a restart mid-season resets everyone's placement count (and
+     * every bot-detection signal) to zero while their surviving pixels stay on
+     * the canvas, which reads as the numbers being broken rather than merely
+     * stale.
      *
      * Single-flight: several callers awaiting the same seed share one replay.
      */
     public seed(
         game: bigint,
         filename: string,
-        size: { width: number; height: number },
+        size: { width: number; height: number; minX: number; minY: number },
     ): Promise<void> {
         if (this.game === game && this.seeding) return this.seeding;
 
-        this.reset(game, size.width, size.height);
+        this.reset(game, size.width, size.height, size.minX, size.minY);
 
         this.seeding = (async () => {
             const counts = new Map<bigint, number>();
+            const behavior = new Map<bigint, BehaviorAccumulator>();
+            const ownership = new Map<
+                number,
+                { owner: bigint; previousOwner: bigint; takenAt: number }
+            >();
 
             for await (const event of readRecordingEvents(
                 recordingPath(filename),
             )) {
                 if (event.type === "resize") {
-                    this.heat.resize(event.width, event.height);
+                    this.heat.resize(
+                        event.width,
+                        event.height,
+                        event.minX,
+                        event.minY,
+                    );
                     continue;
                 }
 
                 if (event.type !== "delta") continue;
 
                 for (const pixel of event.changes) {
-                    if (pixel.id != null) this.heat.record(pixel.id);
+                    if (pixel.x != null && pixel.y != null)
+                        this.heat.record(pixel.x, pixel.y);
                     if (pixel.author == null) continue;
 
                     const author =
@@ -109,6 +316,46 @@ export class LiveStats {
                     if (!author) continue;
 
                     counts.set(author, (counts.get(author) ?? 0) + 1);
+
+                    if (pixel.x == null || pixel.y == null) continue;
+
+                    // Mirrors record()'s own bookkeeping - see there for why
+                    // each step happens where it does.
+                    const at = pixelPlacedAt(event.at, pixel);
+
+                    let acc = behavior.get(author);
+                    if (!acc) {
+                        acc = emptyBehavior();
+                        behavior.set(author, acc);
+                    }
+
+                    recordColor(acc, pixel.color);
+                    recordInterval(acc, at);
+                    recordTrajectory(acc, pixel.x, pixel.y);
+
+                    const id = pack(pixel.x, pixel.y);
+                    const previous = ownership.get(id);
+                    const oldOwner = previous?.owner ?? NONE;
+                    const oldPreviousOwner = previous?.previousOwner ?? NONE;
+                    const oldTakenAt = previous?.takenAt ?? 0;
+
+                    if (
+                        at !== null &&
+                        author !== oldOwner &&
+                        author === oldPreviousOwner &&
+                        oldOwner !== NONE &&
+                        !isSystemAuthor(oldOwner)
+                    ) {
+                        recordReclaim(acc, at - oldTakenAt);
+                    }
+
+                    if (author !== oldOwner) {
+                        ownership.set(id, {
+                            owner: author,
+                            previousOwner: oldOwner,
+                            takenAt: at ?? 0,
+                        });
+                    }
                 }
             }
 
@@ -116,6 +363,24 @@ export class LiveStats {
              * ran are already in `this.placed` and must not be dropped. */
             for (const [author, count] of counts) {
                 this.placed.set(author, (this.placed.get(author) ?? 0) + count);
+            }
+
+            /* Behaviour and ownership do not get the same additive merge -
+             * an accumulator is not a counter, and correctly combining two
+             * of them (Welford's parallel-variance formula, extended to the
+             * trajectory covariance too) is real enough machinery that it is
+             * not worth it for what this buys: the replay's version simply
+             * wins for any author or pixel it touched. The gap this leaves is
+             * narrow and one-sided - only a placement landing in the few
+             * hundred milliseconds a boot's replay takes, for an author or
+             * pixel the replay also covers, has its contribution to these
+             * two maps (not to `placed`, which stays exact) quietly
+             * overwritten rather than merged in. */
+            for (const [author, acc] of behavior) {
+                this.behavior.set(author, acc);
+            }
+            for (const [id, state] of ownership) {
+                this.ownership.set(id, state);
             }
         })();
 

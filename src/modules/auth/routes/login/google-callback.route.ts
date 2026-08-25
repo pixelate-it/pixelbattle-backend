@@ -3,7 +3,6 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { GoogleAuthHelper } from "../../helpers/google.helper";
 import { NotVerifiedEmailError } from "../../errors";
 import { BaseOAuthHandler } from "./base-callback";
-import { type MongoUser } from "@modules/users";
 import type { GoogleUser } from "@types";
 
 export const googleCallback: RouteOptions<

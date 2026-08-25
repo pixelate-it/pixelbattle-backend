@@ -1,4 +1,4 @@
-import type { MongoUser } from "@modules/users/entity";
+import type { MongoUser } from "@modules/users";
 import { createdAt } from "@utils";
 import type { MongoTag, MongoTagRequest } from "../entity";
 

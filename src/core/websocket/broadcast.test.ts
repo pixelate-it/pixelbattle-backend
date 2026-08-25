@@ -37,8 +37,8 @@ describe("broadcast", () => {
 
         broadcast(frame);
 
-        expect(a.sent).toEqual([frame]);
-        expect(b.sent).toEqual([frame]);
+        expect(a!.sent).toEqual([frame]);
+        expect(b!.sent).toEqual([frame]);
     });
 
     it("skips a socket that is not open", () => {
@@ -46,7 +46,7 @@ describe("broadcast", () => {
 
         broadcast(frame);
 
-        expect(closing.sent).toEqual([]);
+        expect(closing!.sent).toEqual([]);
     });
 
     /* The seam the transport swap rides on: callers keep calling broadcast(),
@@ -61,11 +61,11 @@ describe("broadcast", () => {
         broadcast(frame);
 
         expect(elsewhere).toEqual([frame]);
-        expect(client.sent).toEqual([]);
+        expect(client!.sent).toEqual([]);
 
         setFanout(socketFanout);
         broadcast(frame);
 
-        expect(client.sent).toEqual([frame]);
+        expect(client!.sent).toEqual([frame]);
     });
 });

@@ -1,4 +1,4 @@
-import { common, molten } from "./proto";
+import { common, molten, pixelbattle } from "./proto";
 
 // common.v1
 
@@ -34,14 +34,23 @@ export type GameStatus = common.v1.GameStatus;
 
 export const RecordingChunk = molten.ore.RecordingChunk;
 export const Header = molten.ore.Header;
-export const Keyframe = molten.ore.Keyframe;
 export const Delta = molten.ore.Delta;
 export const Footer = molten.ore.Footer;
 export const PixelData = molten.ore.PixelData;
 
 export type RecordingChunk = molten.ore.RecordingChunk.$Properties;
 export type Header = molten.ore.Header.$Properties;
-export type Keyframe = molten.ore.Keyframe.$Properties;
 export type Delta = molten.ore.Delta.$Properties;
 export type Footer = molten.ore.Footer.$Properties;
 export type PixelData = molten.ore.PixelData.$Properties;
+
+/* pixelbattle.recover - ours, not the format's. A snapshot beside a recording
+ * is a cache belonging to the canvas module's restart path; molten never reads
+ * one. The schema lives with its only user, in modules/canvas/recover.proto. */
+
+export const RecoverChunk = pixelbattle.recover.RecoverChunk;
+export const RecoverPoint = pixelbattle.recover.RecoverPoint;
+
+export type RecoverChunk = pixelbattle.recover.RecoverChunk.$Properties;
+export type RecoverPoint = pixelbattle.recover.RecoverPoint.$Properties;
+export type SnapshotPixel = pixelbattle.recover.SnapshotPixel.$Properties;

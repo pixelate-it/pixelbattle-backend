@@ -1,4 +1,4 @@
-import type { MongoUser } from "@modules/users/entity";
+import type { MongoUser } from "@modules/users";
 import { achievements, normalizeAchievements } from "../achievements";
 import type { MongoUserSeasonStats, MongoUserStats } from "../entity";
 
@@ -32,6 +32,16 @@ export function serializeStanding(
     };
 }
 
+/**
+ * A season row for a profile to show. Deliberately carries none of
+ * `row.behavior` - the bot-detection signals (`plans/unsteady-hand-plan.md`)
+ * only ever mattered for a season a moderator could still act on, which is
+ * the running one; a verdict on a season already over has nowhere left to
+ * be read, so that surface (a persisted Wilson-interval flag, once rendered
+ * here) was retired along with the profile UI that showed it. The live
+ * side's read on the *current* season is `GET /stats/seasons/:id/flagged`
+ * (`flagged.route.ts`), a different route for a different question.
+ */
 export function serializeSeasonRow(row: MongoUserSeasonStats) {
     return {
         game: row.game,

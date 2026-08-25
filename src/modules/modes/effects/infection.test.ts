@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { MODE_MANIFESTS } from "@shared";
-import type { PixelMeta } from "@modules/canvas/types";
+import { pack } from "@modules/canvas";
+import type { PixelMeta } from "@modules/canvas";
 import { SYSTEM_AUTHORS } from "../authors";
 import type { ModeContext } from "../types";
 import { infection, type InfectionConfig } from "./infection";
@@ -28,35 +29,59 @@ function harness({
     budget?: number;
     config?: Partial<InfectionConfig>;
 } = {}) {
+    /* The fixture canvas sits at the origin, so a cell index is a row-major
+     * coordinate on it - which is all the callers below want to say. */
+    const at = (cell: number) => ({
+        x: cell % width,
+        y: Math.floor(cell / width),
+    });
+
     const pixels = new Map<number, PixelMeta>();
-    for (let id = 0; id < width * height; id++)
-        pixels.set(id, { id, author: null, tag: null, placedAt: null });
+    for (let cell = 0; cell < width * height; cell++) {
+        const { x, y } = at(cell);
+        pixels.set(pack(x, y), {
+            x,
+            y,
+            author: null,
+            tag: null,
+            placedAt: null,
+        });
+    }
 
     let remaining = budget;
+
+    const contains = (x: number, y: number) =>
+        x >= 0 && y >= 0 && x < width && y < height;
+
+    const own = (cell: number, author: bigint | null) => {
+        const { x, y } = at(cell);
+        pixels.set(pack(x, y), { x, y, author, tag: null, placedAt: 0 });
+    };
 
     const ctx = {
         config: { ...defaults, ...config },
         canvas: {
             width,
             height,
-            getPixel: (id: number) => pixels.get(id),
-            startPointXY: (id: number) => ({
-                x: id % width,
-                y: Math.floor(id / width),
-            }),
+            minX: 0,
+            minY: 0,
+            pixels,
+            contains,
+            getPixel: (x: number, y: number) => pixels.get(pack(x, y)),
         },
         log: { info: () => {}, warn: () => {}, error: () => {} },
         online,
         author: AUTHOR,
         scratch: new Map(),
-        paint: (batch: Iterable<{ id: number; color: number }>) => {
+        paint: (batch: Iterable<{ x: number; y: number; color: number }>) => {
             let painted = 0;
             for (const pixel of batch) {
                 if (remaining <= 0) break;
-                if (!pixels.has(pixel.id)) continue;
+                if (!contains(pixel.x, pixel.y)) continue;
 
-                pixels.set(pixel.id, {
-                    id: pixel.id,
+                pixels.set(pack(pixel.x, pixel.y), {
+                    x: pixel.x,
+                    y: pixel.y,
                     author: AUTHOR,
                     tag: null,
                     placedAt: 0,
@@ -71,23 +96,11 @@ function harness({
     return {
         ctx,
         pixels,
-        infect: (...ids: number[]) => {
-            for (const id of ids)
-                pixels.set(id, {
-                    id,
-                    author: AUTHOR,
-                    tag: null,
-                    placedAt: 0,
-                });
+        infect: (...cells: number[]) => {
+            for (const cell of cells) own(cell, AUTHOR);
         },
-        cure: (...ids: number[]) => {
-            for (const id of ids)
-                pixels.set(id, {
-                    id,
-                    author: PLAYER,
-                    tag: null,
-                    placedAt: 0,
-                });
+        cure: (...cells: number[]) => {
+            for (const cell of cells) own(cell, PLAYER);
         },
         count: () =>
             [...pixels.values()].filter((pixel) => pixel.author === AUTHOR)
@@ -130,12 +143,12 @@ describe("infection", () => {
         run(ctx, 3);
 
         expect(count()).toBeGreaterThan(1);
-        for (const [id, pixel] of pixels) {
+        for (const pixel of pixels.values()) {
             if (pixel.author !== AUTHOR) continue;
-            const x = id % 8;
-            const y = Math.floor(id / 8);
-            expect(x).toBeLessThan(8);
-            expect(y).toBeLessThan(8);
+            expect(pixel.x).toBeGreaterThanOrEqual(0);
+            expect(pixel.y).toBeGreaterThanOrEqual(0);
+            expect(pixel.x).toBeLessThan(8);
+            expect(pixel.y).toBeLessThan(8);
         }
     });
 
@@ -239,22 +252,18 @@ describe("infection", () => {
         expect(count()).toBe(4);
     });
 
-    /* An expansion re-addresses every pixel, and `resize` carries authorship
-     * across - so re-deriving is both simpler and more obviously right than
-     * remapping ids by hand. */
-    test("re-derives itself after the canvas grows", () => {
+    /* A resize no longer moves anything the mode holds, but a cut can destroy
+     * it - so the hook stays, and re-deriving from the canvas is still both
+     * simpler and more obviously right than reconciling by hand. */
+    test("re-derives itself after the canvas changes size", () => {
         const { ctx, infect } = harness({ width: 16, height: 16 });
         infect(50, 51);
 
-        infection.onExpand!(ctx, {
-            width: 8,
-            height: 8,
-            offset: { x: 4, y: 4 },
-        });
+        infection.onExpand!(ctx);
 
         run(ctx, 1);
 
-        // Found them at their new addresses without being told the old width.
+        // Found them without being told anything about the old canvas.
         expect(ctx.scratch.size).toBeGreaterThan(0);
     });
 

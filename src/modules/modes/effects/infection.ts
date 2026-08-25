@@ -1,4 +1,5 @@
 import type { GameMode, ModeContext } from "../types";
+import { pack, unpackX, unpackY } from "@modules/canvas";
 
 export interface InfectionConfig {
     color: number;
@@ -93,7 +94,7 @@ function drop(s: State, id: number) {
 }
 
 const isInfected = (ctx: Ctx, id: number) =>
-    ctx.canvas.getPixel(id)?.author === ctx.author;
+    ctx.canvas.getPixel(unpackX(id), unpackY(id))?.author === ctx.author;
 
 /**
  * Rebuilds the blot from the canvas.
@@ -108,10 +109,11 @@ function derive(ctx: Ctx) {
     s.infected = [];
     s.index = new Map();
 
-    const total = ctx.canvas.width * ctx.canvas.height;
-    for (let id = 0; id < total; id++) {
-        if (isInfected(ctx, id)) add(s, id);
-    }
+    /* Walks what is painted rather than every addressable pixel: `pixels` is
+     * sparse, an infected pixel is by definition one somebody painted, and its
+     * key is already the key this mode holds its blot by. */
+    for (const [key, meta] of ctx.canvas.pixels)
+        if (meta.author === ctx.author) add(s, key);
 
     /* Deliberately not reset: a blot that came back from the recording is not
      * extinct, and one that was extinct before the restart restarts its wait
@@ -173,15 +175,18 @@ function target(
     from: number,
     queued: ReadonlySet<number>,
 ): number | null {
-    const { width, height } = ctx.canvas;
-    const { x, y } = ctx.canvas.startPointXY(from);
+    const x = unpackX(from);
+    const y = unpackY(from);
 
+    /* Asked of the canvas rather than compared against width/height: the
+     * canvas no longer starts at (0, 0) once a season has been expanded left
+     * or up, so an edge is wherever `contains` says it is. */
     const options: number[] = [];
 
-    if (x > 0) options.push(from - 1);
-    if (x < width - 1) options.push(from + 1);
-    if (y > 0) options.push(from - width);
-    if (y < height - 1) options.push(from + width);
+    if (ctx.canvas.contains(x - 1, y)) options.push(pack(x - 1, y));
+    if (ctx.canvas.contains(x + 1, y)) options.push(pack(x + 1, y));
+    if (ctx.canvas.contains(x, y - 1)) options.push(pack(x, y - 1));
+    if (ctx.canvas.contains(x, y + 1)) options.push(pack(x, y + 1));
 
     /* Shuffled rather than scanned in order: always trying left first gives
      * the blot a direction, and a blot that drifts is a blot that walks off
@@ -241,34 +246,33 @@ function budget(ctx: Ctx): number {
  * somebody's finished piece, and a mechanic that is supposed to feel like
  * weather starts feeling like it picked a target.
  */
-function seedSite(ctx: Ctx): number {
-    const { width, height } = ctx.canvas;
-    let best = -1;
+function seedSite(ctx: Ctx): number | null {
+    const { width, height, minX, minY } = ctx.canvas;
+    let best: number | null = null;
     let bestArt = Infinity;
 
     for (let candidate = 0; candidate < SEED_CANDIDATES; candidate++) {
-        const x = Math.floor(Math.random() * width);
-        const y = Math.floor(Math.random() * height);
+        const x = minX + Math.floor(Math.random() * width);
+        const y = minY + Math.floor(Math.random() * height);
 
         let art = 0;
         for (let dy = -SEED_PROBE_RADIUS; dy <= SEED_PROBE_RADIUS; dy++) {
             for (let dx = -SEED_PROBE_RADIUS; dx <= SEED_PROBE_RADIUS; dx++) {
                 const nx = x + dx;
                 const ny = y + dy;
-                if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+                if (!ctx.canvas.contains(nx, ny)) continue;
 
-                const id = ny * width + nx;
                 /* `!= null` catches the absent entry too: a blank pixel is
                  * not art, and reading `undefined !== null` as art made every
                  * empty stretch of canvas look exactly as busy as a finished
                  * drawing - which is the whole judgement this is making. */
-                if (ctx.canvas.getPixel(id)?.author != null) art++;
+                if (ctx.canvas.getPixel(nx, ny)?.author != null) art++;
             }
         }
 
         if (art < bestArt) {
             bestArt = art;
-            best = y * width + x;
+            best = pack(x, y);
         }
     }
 
@@ -287,10 +291,11 @@ function respawn(ctx: Ctx) {
     if (now - s.extinctSince < ctx.config.respawnDelayMs) return;
 
     const origin = seedSite(ctx);
-    if (origin < 0) return;
+    if (origin === null) return;
 
-    const { x, y } = ctx.canvas.startPointXY(origin);
-    const painted: { id: number; color: number }[] = [];
+    const x = unpackX(origin);
+    const y = unpackY(origin);
+    const painted: { x: number; y: number; color: number }[] = [];
 
     /* A small clump rather than one pixel: a single pixel is invisible on a
      * canvas this size, and players would only notice the outbreak once it had
@@ -298,17 +303,14 @@ function respawn(ctx: Ctx) {
     for (let i = 0; i < ctx.config.seedCount; i++) {
         const nx = x + (i % 2);
         const ny = y + Math.floor(i / 2);
-        if (nx >= ctx.canvas.width || ny >= ctx.canvas.height) continue;
+        if (!ctx.canvas.contains(nx, ny)) continue;
 
-        painted.push({
-            id: ny * ctx.canvas.width + nx,
-            color: ctx.config.color,
-        });
+        painted.push({ x: nx, y: ny, color: ctx.config.color });
     }
 
     if (!ctx.paint(painted)) return;
 
-    for (const pixel of painted) add(s, pixel.id);
+    for (const pixel of painted) add(s, pack(pixel.x, pixel.y));
     s.extinctSince = null;
 
     ctx.log.info({ x, y, seeded: painted.length }, "infection.outbreak");
@@ -354,7 +356,7 @@ export const infection: GameMode<InfectionConfig> = {
         if (!wanted) return;
 
         const attempts = wanted * SAMPLE_ATTEMPTS_PER_PIXEL;
-        const spread: { id: number; color: number }[] = [];
+        const spread: { x: number; y: number; color: number }[] = [];
         const queued = new Set<number>();
         let used = 0;
 
@@ -370,7 +372,11 @@ export const infection: GameMode<InfectionConfig> = {
             if (to === null) continue;
 
             queued.add(to);
-            spread.push({ id: to, color: ctx.config.color });
+            spread.push({
+                x: unpackX(to),
+                y: unpackY(to),
+                color: ctx.config.color,
+            });
         }
 
         if (!spread.length) {
@@ -384,7 +390,8 @@ export const infection: GameMode<InfectionConfig> = {
          * from what actually landed - `paint` refuses anything another mode
          * owns or anything past the sweep's allowance. */
         const painted = ctx.paint(spread);
-        for (const pixel of spread.slice(0, painted)) add(s, pixel.id);
+        for (const pixel of spread.slice(0, painted))
+            add(s, pack(pixel.x, pixel.y));
     },
 
     publicState(ctx) {

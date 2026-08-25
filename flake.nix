@@ -12,10 +12,10 @@
                 inherit system;
             };
             bun = pkgs.bun.overrideAttrs(oldAttrs: rec {
-                version = "1.3.14";
+                version = "1.4.0";
                 src = pkgs.fetchurl {
-                    url = "https://github.com/oven-sh/bun/releases/download/bun-v${version}/bun-linux-x64-baseline.zip";
-                    hash = "sha256-oGOQiuCLeFLKEJObvcbO7T3avOj7lALc6D1l1zs25sc=";
+                    url = "https://github.com/oven-sh/bun/releases/download/bun-v${version}/bun-linux-x64.zip";
+                    hash = "sha256-LQP7X7g6yLVnrKCigbLOGhoZ1Ij1bClo2Iw/Jekv5FI=";
                 };
             });
 

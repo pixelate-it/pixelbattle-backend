@@ -2,7 +2,7 @@ import fp from "fastify-plugin";
 import { config } from "@core/config";
 import { metrics } from "@utils";
 // Leaf import, not the barrel: the game module's routes import this one.
-import { GameStatus } from "@modules/game/entity";
+import { GameStatus } from "@modules/game";
 import { CanvasService } from "./service";
 import { RecordingService } from "./record";
 import { PlacementPublisher } from "./publisher";

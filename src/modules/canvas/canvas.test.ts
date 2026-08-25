@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { CanvasService } from "./service";
 import { anchorOffset, type CanvasAnchor } from "./types";
+import { pack } from "./coordinates";
 
 /* CanvasService.create() arms two intervals and renders a PNG; the resize
  * logic itself needs none of that, so tests drive a bare instance through the
@@ -61,41 +62,40 @@ const PLACED_AT = 1_700_000_000_000;
 
 describe("CanvasService.resize", () => {
     /* One red pixel at (1, 1) of a 4x4 canvas, with author/tag metadata so the
-     * remap of `pixels` is covered alongside the color buffer. */
+     * pixel map is covered alongside the color buffer. */
     const seeded = () => {
         const canvas = makeCanvas(4, 4);
 
         canvas.setPixel(
-            {
-                id: canvas.startPoint({ x: 1, y: 1 }),
-                color: 0xff0000,
-                author: 7n,
-                tag: 9n,
-            },
+            { x: 1, y: 1, color: 0xff0000, author: 7n, tag: 9n },
             PLACED_AT,
         );
 
         return canvas;
     };
 
-    test.each<[CanvasAnchor, number, number]>([
-        ["top-left", 1, 1],
-        ["top-right", 5, 1],
-        ["bottom-left", 1, 3],
-        ["bottom-right", 5, 3],
-        ["center", 3, 2],
-    ])("moves artwork to (%i, %i) when anchored %s", (anchor, x, y) => {
+    /* The heart of the coordinate change, and the inversion of what this suite
+     * used to assert: the artwork does **not** move. It used to be re-addressed
+     * to a new local (x, y) under every anchor but top-left, which is what the
+     * origin existed to undo. Now the canvas grows around a pixel that keeps
+     * the coordinate it was painted at, whichever way it grew. */
+    test.each<CanvasAnchor>([
+        "top-left",
+        "top-right",
+        "bottom-left",
+        "bottom-right",
+        "center",
+    ])("leaves artwork where it was painted when anchored %s", (anchor) => {
         const canvas = seeded();
         canvas.resize(8, 6, anchor);
 
         expect(canvas.width).toBe(8);
         expect(canvas.height).toBe(6);
 
-        const id = canvas.startPoint({ x, y });
-
-        expect(canvas.getColor(id)).toBe(0xff0000);
-        expect(canvas.getPixel(id)).toEqual({
-            id,
+        expect(canvas.getColor(1, 1)).toBe(0xff0000);
+        expect(canvas.getPixel(1, 1)).toEqual({
+            x: 1,
+            y: 1,
             author: 7n,
             tag: 9n,
             placedAt: PLACED_AT,
@@ -110,11 +110,9 @@ describe("CanvasService.resize", () => {
         const canvas = seeded();
         canvas.resize(8, 6, "top-left");
 
-        const id = canvas.startPoint({ x: 7, y: 5 });
-
-        expect(canvas.contains(id)).toBe(true);
-        expect(canvas.getColor(id)).toBe(0xffffff);
-        expect(canvas.getPixel(id)).toBeUndefined();
+        expect(canvas.contains(7, 5)).toBe(true);
+        expect(canvas.getColor(7, 5)).toBe(0xffffff);
+        expect(canvas.getPixel(7, 5)).toBeUndefined();
     });
 
     test("carries only the pixels somebody painted", () => {
@@ -127,14 +125,15 @@ describe("CanvasService.resize", () => {
         expect(canvas.pixels.size).toBe(painted);
     });
 
-    test("keeps every pre-existing pixel addressable after the remap", () => {
+    test("keeps every pre-existing pixel where it was painted", () => {
         const canvas = makeCanvas(3, 2);
 
         // Distinct color per pixel so a mis-mapped row is unmissable.
         for (let y = 0; y < 2; y++) {
             for (let x = 0; x < 3; x++) {
                 canvas.setPixel({
-                    id: canvas.startPoint({ x, y }),
+                    x,
+                    y,
                     color: (x + 1) * 0x010000 + (y + 1),
                     author: null,
                     tag: null,
@@ -146,8 +145,9 @@ describe("CanvasService.resize", () => {
 
         for (let y = 0; y < 2; y++) {
             for (let x = 0; x < 3; x++) {
-                const id = canvas.startPoint({ x: x + 1, y: y + 1 });
-                expect(canvas.getColor(id)).toBe((x + 1) * 0x010000 + (y + 1));
+                expect(canvas.getColor(x, y)).toBe(
+                    (x + 1) * 0x010000 + (y + 1),
+                );
             }
         }
     });
@@ -163,13 +163,17 @@ describe("CanvasService.resize", () => {
 
     test("is a no-op at the same size", () => {
         const canvas = seeded();
-        const before = canvas.startPoint({ x: 1, y: 1 });
 
         expect(canvas.resize(4, 4, "center")).toEqual({ x: 0, y: 0 });
-        expect(canvas.getColor(before)).toBe(0xff0000);
+        expect(canvas.getColor(1, 1)).toBe(0xff0000);
     });
 
-    test("remaps pending changes instead of recording stale ids", async () => {
+    /* This is what the change bought. A pending change used to be an id
+     * against the old width, so a resize before the flush would have written
+     * it out naming a different pixel - which is why the publisher and the
+     * canvas both had to be emptied inside the resize lock. Nothing moves any
+     * more, so nothing has to be thrown away. */
+    test("leaves pending changes queued under the same coordinate", async () => {
         const canvas = seeded();
 
         const written: number[][] = [];
@@ -182,8 +186,7 @@ describe("CanvasService.resize", () => {
         canvas.resize(8, 6, "bottom-right");
         await canvas.sync();
 
-        // (1,1) of the old 4x4 is (5,3) of the new 8x6 -> 3*8 + 5.
-        expect(written).toEqual([[29]]);
+        expect(written).toEqual([[pack(1, 1)]]);
     });
 });
 
@@ -215,7 +218,8 @@ describe("CanvasService.buildImage", () => {
         expect(
             await renders(canvas, () =>
                 canvas.setPixel({
-                    id: 3,
+                    x: 3,
+                    y: 0,
                     color: 0x00ff00,
                     author: 1n,
                     tag: null,
@@ -233,7 +237,7 @@ describe("CanvasService.buildImage", () => {
 describe("CanvasService.flush", () => {
     test("re-queues the batch when the recording write fails", async () => {
         const canvas = makeCanvas(4, 4);
-        canvas.setPixel({ id: 5, color: 0x00ff00, author: 1n, tag: null });
+        canvas.setPixel({ x: 1, y: 1, color: 0x00ff00, author: 1n, tag: null });
 
         let attempts = 0;
         const written: number[][] = [];
@@ -253,37 +257,32 @@ describe("CanvasService.flush", () => {
         await canvas.sync();
 
         expect(attempts).toBe(2);
-        expect(written).toEqual([[5]]);
+        expect(written).toEqual([[pack(1, 1)]]);
     });
 });
 
 describe("CanvasService.contract", () => {
-    /* Grown from 4x4 to 8x8 first, so there is origin to give back - a canvas
-     * that never grew cannot legally shrink (see the uint32 note below). Then
-     * one red pixel dead centre at (4, 4) and one out at (1, 1): the first
-     * survives a centred cut, the second does not. */
+    /* Grown from 4x4 to 8x8 centred first, so the canvas reaches two pixels
+     * out past the origin on every side. Then one red pixel at (2, 2), which
+     * survives a centred cut back to 4x4, and one at (-1, -1) - out in the
+     * space the expansion added - which does not. */
     const seeded = () => {
         const canvas = makeCanvas(4, 4);
         canvas.resize(8, 8, "center");
 
-        for (const point of [
-            { x: 4, y: 4 },
-            { x: 1, y: 1 },
+        for (const { x, y } of [
+            { x: 2, y: 2 },
+            { x: -1, y: -1 },
         ])
             canvas.setPixel(
-                {
-                    id: canvas.startPoint(point),
-                    color: 0xff0000,
-                    author: 7n,
-                    tag: 9n,
-                },
+                { x, y, color: 0xff0000, author: 7n, tag: 9n },
                 PLACED_AT,
             );
 
         return canvas;
     };
 
-    test("keeps the anchored area and re-addresses what survived", () => {
+    test("keeps the anchored area without moving what survived", () => {
         const canvas = seeded();
 
         const { offset, destroyed } = canvas.contract(4, 4, "center");
@@ -293,10 +292,10 @@ describe("CanvasService.contract", () => {
         expect(offset).toEqual({ x: -2, y: -2 });
         expect(destroyed).toBe(1);
 
-        const moved = canvas.startPoint({ x: 2, y: 2 });
-        expect(canvas.getColor(moved)).toBe(0xff0000);
-        expect(canvas.getPixel(moved)).toMatchObject({
-            id: moved,
+        expect(canvas.getColor(2, 2)).toBe(0xff0000);
+        expect(canvas.getPixel(2, 2)).toMatchObject({
+            x: 2,
+            y: 2,
             author: 7n,
             tag: 9n,
             // Carried across, exactly as growing does.
@@ -310,36 +309,43 @@ describe("CanvasService.contract", () => {
         canvas.contract(4, 4, "center");
 
         expect(canvas.pixels.size).toBe(1);
-        for (const [id] of canvas.pixels) expect(id).toBeLessThan(16);
+        expect([...canvas.pixels.keys()]).toEqual([pack(2, 2)]);
     });
 
-    /* The mirror of growing: art moved towards the origin, so the origin moves
-     * back by the same amount and a canonical coordinate keeps meaning what it
-     * meant. */
-    test("winds the origin back exactly as far as growing wound it on", () => {
+    /* The mirror of growing: the canvas gave back the space it had added, so
+     * its corner is back where the season started. */
+    test("winds the corner back exactly as far as growing wound it out", () => {
         const canvas = makeCanvas(8, 8);
 
         canvas.resize(16, 16, "center");
-        expect([canvas.originX, canvas.originY]).toEqual([4, 4]);
+        expect([canvas.minX, canvas.minY]).toEqual([-4, -4]);
 
         canvas.contract(8, 8, "center");
-        expect([canvas.originX, canvas.originY]).toEqual([0, 0]);
+        expect([canvas.minX, canvas.minY]).toEqual([0, 0]);
     });
 
     /**
-     * `Canvas.origin_x` on the wire and molten's `Keyframe.origin_x` are both
-     * uint32, so a canvas cut into the space its season started in has an
-     * origin it cannot express - and every permalink built against it would be
-     * wrong by the difference.
+     * This used to throw. The corner went out to clients as an unsigned
+     * number, so a canvas cut inside the space its season started in had no
+     * way to say where it was - and every coordinate a client held would have
+     * been wrong by the difference. A signed coordinate has no such gap, so
+     * there is nothing left to refuse.
      */
-    test("refuses to cut into the season's own canonical space", () => {
+    test("allows a cut that takes the corner past the season's origin", () => {
         const canvas = makeCanvas(8, 8);
+        canvas.setPixel({
+            x: 5,
+            y: 5,
+            color: 0x00ff00,
+            author: null,
+            tag: null,
+        });
 
-        expect(() => canvas.contract(4, 4, "center")).toThrow(
-            /origin before the season/,
-        );
-        // Nothing moved: it throws before touching anything.
-        expect(canvas.width).toBe(8);
+        canvas.contract(4, 4, "bottom-right");
+
+        expect([canvas.minX, canvas.minY]).toEqual([4, 4]);
+        expect(canvas.contains(0, 0)).toBe(false);
+        expect(canvas.getColor(5, 5)).toBe(0x00ff00);
     });
 
     test("refuses to grow, and refuses to vanish", () => {
@@ -349,24 +355,14 @@ describe("CanvasService.contract", () => {
         expect(() => canvas.contract(0, 0, "center")).toThrow(/vanish/);
     });
 
-    /* A pending id that did not survive has no pixel left to describe, and
-     * writing it would encode whatever now lives at that address. */
+    /* A pending coordinate that did not survive has no pixel left to describe,
+     * and writing it would encode whatever the buffer now holds there. */
     test("drops pending changes that were cut away", async () => {
         const canvas = makeCanvas(8, 8);
         canvas.resize(16, 16, "center");
 
-        canvas.setPixel({
-            id: canvas.startPoint({ x: 0, y: 0 }),
-            color: 0x00ff00,
-            author: 7n,
-            tag: null,
-        });
-        canvas.setPixel({
-            id: canvas.startPoint({ x: 8, y: 8 }),
-            color: 0x0000ff,
-            author: 7n,
-            tag: null,
-        });
+        canvas.setPixel({ x: 0, y: 0, color: 0x00ff00, author: 7n, tag: null });
+        canvas.setPixel({ x: 8, y: 8, color: 0x0000ff, author: 7n, tag: null });
 
         canvas.contract(8, 8, "center");
 
@@ -380,19 +376,14 @@ describe("CanvasService.contract", () => {
         await canvas.sync();
 
         // Only the pixel that was inside the surviving window.
-        expect(written).toEqual([[canvas.startPoint({ x: 4, y: 4 })]]);
+        expect(written).toEqual([[pack(0, 0)]]);
     });
 });
 
 describe("CanvasService.reset", () => {
     test("blanks the canvas at a new size and drops pending changes", async () => {
         const canvas = makeCanvas(4, 4);
-        canvas.setPixel({
-            id: 5,
-            color: 0x00ff00,
-            author: 1n,
-            tag: null,
-        });
+        canvas.setPixel({ x: 1, y: 1, color: 0x00ff00, author: 1n, tag: null });
 
         let wrote = false;
         canvas.recording = {
@@ -404,9 +395,9 @@ describe("CanvasService.reset", () => {
         canvas.reset(6, 6);
 
         expect(canvas.width).toBe(6);
-        expect(canvas.getColor(5)).toBe(0xffffff);
+        expect(canvas.getColor(1, 1)).toBe(0xffffff);
         // Blank is an absent entry - see resize above.
-        expect(canvas.getPixel(5)).toBeUndefined();
+        expect(canvas.getPixel(1, 1)).toBeUndefined();
         expect(canvas.pixels.size).toBe(0);
 
         await canvas.sync();
@@ -441,36 +432,34 @@ describe("CanvasService.exclusive", () => {
     });
 });
 
-describe("CanvasService canonical coordinates", () => {
-    test("starts with local and canonical coordinates identical", () => {
+describe("CanvasService corner", () => {
+    test("starts on the origin", () => {
         const canvas = makeCanvas(10, 10);
 
-        expect(canvas.originX).toBe(0);
-        expect(canvas.originY).toBe(0);
-        expect(canvas.toCanonical({ x: 3, y: 4 })).toEqual({ x: 3, y: 4 });
+        expect([canvas.minX, canvas.minY]).toEqual([0, 0]);
+        expect(canvas.contains(0, 0)).toBe(true);
+        expect(canvas.contains(-1, 0)).toBe(false);
     });
 
-    test("keeps a canonical point on the same artwork across a resize", () => {
+    test("keeps a coordinate on the same artwork across a resize", () => {
         const canvas = makeCanvas(10, 10);
 
         canvas.setPixel({
-            id: canvas.startPoint({ x: 2, y: 3 }),
+            x: 2,
+            y: 3,
             color: 0x00ff00,
             author: null,
             tag: null,
         });
 
-        const canonical = canvas.toCanonical({ x: 2, y: 3 });
-
         canvas.resize(20, 20, "bottom-right");
 
-        // The artwork moved to (12, 13) locally, but is still canonical (2, 3).
-        expect(canvas.originX).toBe(10);
-        expect(canvas.originY).toBe(10);
-        expect(canvas.toLocal(canonical)).toEqual({ x: 12, y: 13 });
-        expect(
-            canvas.getColor(canvas.startPoint(canvas.toLocal(canonical))),
-        ).toBe(0x00ff00);
+        /* The canvas grew away from the artwork, so its corner moved out by
+         * ten on both axes - and the artwork is still at (2, 3), because that
+         * is where somebody painted it. Nothing to convert, which is the whole
+         * of what this replaced. */
+        expect([canvas.minX, canvas.minY]).toEqual([-10, -10]);
+        expect(canvas.getColor(2, 3)).toBe(0x00ff00);
     });
 
     test("accumulates across expansions", () => {
@@ -480,36 +469,46 @@ describe("CanvasService canonical coordinates", () => {
         canvas.resize(30, 24, "center");
 
         // 10 from the first, then half of each remaining axis.
-        expect(canvas.originX).toBe(15);
-        expect(canvas.originY).toBe(12);
+        expect([canvas.minX, canvas.minY]).toEqual([-15, -12]);
     });
 
-    test("leaves the origin alone when nothing actually grows", () => {
+    test("leaves the corner alone when nothing actually grows", () => {
         const canvas = makeCanvas(10, 10);
 
         canvas.resize(20, 20, "bottom-right");
         canvas.resize(20, 20, "center");
 
-        expect(canvas.originX).toBe(10);
-        expect(canvas.originY).toBe(10);
+        expect([canvas.minX, canvas.minY]).toEqual([-10, -10]);
     });
 
-    test("goes negative for art painted into space a resize added", () => {
+    test("reaches into negative coordinates once it has grown left or up", () => {
         const canvas = makeCanvas(10, 10);
 
         canvas.resize(20, 20, "bottom-right");
-        // Local (0, 0) is now ten pixels left of and above where art started.
-        expect(canvas.toCanonical({ x: 0, y: 0 })).toEqual({ x: -10, y: -10 });
+
+        expect(canvas.contains(-10, -10)).toBe(true);
+        expect(canvas.contains(-11, -10)).toBe(false);
+        expect(canvas.contains(9, 9)).toBe(true);
+        expect(canvas.contains(10, 9)).toBe(false);
     });
 
-    test("a new season is a new canonical space", () => {
+    test("a new season starts on the origin again", () => {
         const canvas = makeCanvas(10, 10);
 
         canvas.resize(20, 20, "center");
         canvas.reset(10, 10);
 
-        expect(canvas.originX).toBe(0);
-        expect(canvas.originY).toBe(0);
+        expect([canvas.minX, canvas.minY]).toEqual([0, 0]);
+    });
+
+    test("a replayed resize keyframe restores the corner it was given", () => {
+        const canvas = makeCanvas(10, 10);
+
+        canvas.reset(20, 20, { x: -5, y: -3 });
+
+        expect([canvas.minX, canvas.minY]).toEqual([-5, -3]);
+        expect(canvas.contains(-5, -3)).toBe(true);
+        expect(canvas.contains(-6, -3)).toBe(false);
     });
 });
 
@@ -519,13 +518,7 @@ describe("CanvasService.checksum", () => {
         x: number,
         y: number,
         color: number,
-    ) =>
-        canvas.setPixel({
-            id: canvas.startPoint({ x, y }),
-            color,
-            author: null,
-            tag: null,
-        });
+    ) => canvas.setPixel({ x, y, color, author: null, tag: null });
 
     test("is blind to a resize that only moves the artwork", () => {
         const canvas = makeCanvas(10, 10);
@@ -537,9 +530,9 @@ describe("CanvasService.checksum", () => {
 
         canvas.resize(40, 40, "center");
 
-        /* The whole point: same art, same digest. A checksum over raw ids
-         * would change here purely because the width did, and the Go and C
-         * readers would have no way to agree with this one. */
+        /* The whole point: same art, same digest. A checksum over buffer
+         * offsets would change here purely because the width did, and the Go
+         * and C readers would have no way to agree with this one. */
         expect(canvas.checksum()).toBe(before);
     });
 
@@ -571,7 +564,8 @@ describe("CanvasService.checksum", () => {
         const painted = makeCanvas(10, 10);
 
         painted.setPixel({
-            id: painted.startPoint({ x: 5, y: 5 }),
+            x: 5,
+            y: 5,
             color: 0xffffff,
             author: 7n,
             tag: null,

@@ -1,6 +1,8 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
+import { MODE_MANIFESTS, type ModeId } from "@shared";
+import { isSystemAuthor, SYSTEM_AUTHORS } from "@modules/modes";
 
 /* What an unpainted pixel answers with. Frozen and shared: it is read and
  * never kept, and one object is cheaper than one per request for a canvas that
@@ -10,9 +12,6 @@ const BLANK = Object.freeze({
     tag: null,
     placedAt: null,
 });
-import { MODE_MANIFESTS, type ModeId } from "@shared";
-import { isSystemAuthor, SYSTEM_AUTHORS } from "@modules/modes/authors";
-import { placementTime } from "../types";
 
 /** The manifest behind a reserved author id, if this build still has one. */
 function modeFor(author: bigint | null) {
@@ -31,31 +30,22 @@ export const getOne: RouteOptions<
     Server,
     IncomingMessage,
     ServerResponse,
-    { Querystring: { x?: number; y?: number; id?: number } }
+    { Querystring: { x: number; y: number } }
 > = {
     method: "GET",
     url: "/",
     schema: {
         querystring: {
-            oneOf: [
-                {
-                    type: "object",
-                    properties: {
-                        x: { type: "integer" },
-                        y: { type: "integer" },
-                    },
-                    required: ["x", "y"],
-                    additionalProperties: false,
-                },
-                {
-                    type: "object",
-                    properties: {
-                        id: { type: "integer" },
-                    },
-                    required: ["id"],
-                    additionalProperties: false,
-                },
-            ],
+            type: "object",
+            /* Signed, and the schema has to say so: a season expanded left or
+             * up has artwork at negative coordinates, and an unsigned bound
+             * here would 400 on exactly the pixels the expansion added. */
+            properties: {
+                x: { type: "integer" },
+                y: { type: "integer" },
+            },
+            required: ["x", "y"],
+            additionalProperties: false,
         },
     },
     config: {
@@ -67,30 +57,16 @@ export const getOne: RouteOptions<
     async handler(request, response) {
         const canvas = request.server.canvas;
 
-        let point;
-        if (request.query.id === undefined)
-            point = canvas.startPoint({
-                x: request.query.x!,
-                y: request.query.y!,
-            });
-        else point = request.query.id;
+        /* The id form is gone from the query: a pixel is named by its
+         * coordinates, and those are the ones a permalink carries. */
+        const { x, y } = request.query;
 
         /* Bounds first, contents second: a pixel nobody has ever painted is a
          * real pixel that happens to be white, and `pixels` no longer stores
-         * one. Only an id off the canvas is a 404. */
-        if (!canvas.contains(point)) throw new EntityNotFoundError("pixel");
+         * one. Only a coordinate off the canvas is a 404. */
+        if (!canvas.contains(x, y)) throw new EntityNotFoundError("pixel");
 
-        const pixel = canvas.getPixel(point) ?? BLANK;
-
-        /* The address that survives an expansion. A local (x, y) is a position
-         * in the current buffer, and an expansion anchored anywhere but
-         * top-left re-addresses every pixel on the canvas without moving any
-         * of the art - so a permalink has to be canonical. Signed: anything
-         * painted into space an expansion added on the left or top sits before
-         * the origin. */
-        const canonical = canvas.toCanonical(canvas.startPointXY(point));
-
-        const placed = placementTime(pixel.placedAt);
+        const pixel = canvas.getPixel(x, y) ?? BLANK;
 
         /* A mode's pixels carry a reserved author that is not a user, so the
          * lookup would come back empty and the pixel would read as having no
@@ -110,11 +86,12 @@ export const getOne: RouteOptions<
             (await request.server.repository.tags.findById(pixel.tag));
 
         return response.code(200).send({
-            ...(request.query.id === undefined
-                ? { x: request.query.x, y: request.query.y }
-                : { id: request.query.id }),
-            canonicalX: canonical.x,
-            canonicalY: canonical.y,
+            /* One pair, echoed back as asked. There used to be a second one -
+             * `canonicalX`/`canonicalY`, the same pixel named in the space the
+             * season started in - because the first pair meant something
+             * different either side of an expansion. It does not any more. */
+            x,
+            y,
             author: author && {
                 _id: author._id,
                 username: author.username,
@@ -132,14 +109,16 @@ export const getOne: RouteOptions<
              * ownership and membership fields that have no business on a public
              * pixel lookup. */
             tag: tag && { _id: tag._id, name: tag.name, color: tag.color },
-            color: request.server.canvas.getColor(point),
-            /* Numbers, not Dates: the preSerialization hook turns Dates into
-             * epoch ms anyway, so the two are wire-identical. `placedAtExact`
-             * is false when the time is only an upper bound - a pixel that came
-             * back from a canvas-expansion keyframe is known to predate it but
-             * not when it was actually painted. */
-            placedAt: placed?.at ?? null,
-            placedAtExact: placed?.exact ?? false,
+            color: request.server.canvas.getColor(x, y),
+            /* A number, not a Date: the preSerialization hook turns Dates into
+             * epoch ms anyway, so the two are wire-identical.
+             *
+             * There used to be a `placedAtExact` beside it, false when the time
+             * was only an upper bound - what a pixel restated by an expansion
+             * keyframe came back with. Keyframes are gone and nothing produces
+             * a bound now, so a time is a time and null is all that is left to
+             * say. */
+            placedAt: pixel.placedAt,
         });
     },
 };

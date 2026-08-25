@@ -7,6 +7,7 @@ import { RollbackTooLargeError } from "./errors";
 import { planRollback } from "./rollback";
 import { readRecordingEvents, recordingPath } from "./reader";
 import { BROADCAST_CHUNK } from "./types";
+import { pack } from "./coordinates";
 
 export interface RevertOutcome {
     /** Pixels the plan covers - restored if `apply`, counted if not. */
@@ -23,8 +24,8 @@ export interface RevertOutcome {
  * canvas lock, announce it - and the parts that differ (whether to ban, what to
  * log) stay with the caller.
  *
- * Throws rather than returning a failure: an expansion inside the window makes
- * the whole operation meaningless, not partially possible.
+ * Throws rather than returning a failure when the plan is too large to be a
+ * moderation action: a partial revert is a worse outcome than none.
  */
 export async function revertPixels(
     app: FastifyInstance,
@@ -63,7 +64,8 @@ export async function revertPixels(
         for (const pixel of plan.restore) {
             canvas.setPixel(
                 {
-                    id: pixel.id,
+                    x: pixel.x,
+                    y: pixel.y,
                     color: pixel.color,
                     author: pixel.author,
                     tag: pixel.tag,
@@ -75,7 +77,9 @@ export async function revertPixels(
 
     /* A revert can hand pixels back to a player, or blank them - either way a
      * mode tracking the canvas needs to know they moved. */
-    app.modes?.notify(new Set(plan.restore.map((pixel) => pixel.id)));
+    app.modes?.notify(
+        new Set(plan.restore.map((pixel) => pack(pixel.x, pixel.y))),
+    );
 
     for (const pixels of chunk(plan.restore, BROADCAST_CHUNK)) {
         broadcast(
@@ -84,7 +88,11 @@ export async function revertPixels(
                 timestamp: Date.now(),
                 server: {
                     batch: {
-                        pixels: pixels.map(({ id, color }) => ({ id, color })),
+                        pixels: pixels.map(({ x, y, color }) => ({
+                            x,
+                            y,
+                            color,
+                        })),
                     },
                 },
             }).finish(),

@@ -1,4 +1,3 @@
-import { placementTime } from "@modules/canvas/types";
 import type { GameMode, ModeContext } from "../types";
 
 export interface DecayConfig {
@@ -79,27 +78,36 @@ export const decay: GameMode<DecayConfig> = {
         const start = ((ctx.scratch.get(CURSOR) as number) ?? 0) % total;
         const cutoff = Date.now() - config.ageMs;
 
-        const changes: { id: number; color: number }[] = [];
+        const changes: { x: number; y: number; color: number }[] = [];
 
         for (let offset = 0; offset < slice; offset++) {
             if (changes.length >= config.maxPerTick) break;
 
-            const id = (start + offset) % total;
-            const meta = canvas.getPixel(id);
+            /* The cursor walks the canvas as a rectangle, so it counts rows
+             * and columns rather than coordinates - the corner is what turns
+             * one into the other, and it is not the origin once a season has
+             * grown leftwards or upwards. */
+            const cell = (start + offset) % total;
+            const x = canvas.minX + (cell % canvas.width);
+            const y = canvas.minY + Math.floor(cell / canvas.width);
+
+            const meta = canvas.getPixel(x, y);
             if (!meta) continue;
 
-            const color = canvas.getColor(id);
+            const color = canvas.getColor(x, y);
             if (nearlyWhite(color)) continue;
 
-            /* A bound rather than an instant means the pixel predates an
-             * expansion or came back from a rollback, and the only honest
-             * reading is "no later than" - not enough to start ageing
-             * something out from under a player. Left alone; one touch gives
-             * it a real time. */
-            const time = placementTime(meta.placedAt);
-            if (!time?.exact || time.at > cutoff) continue;
+            /* No time at all means the pixel came back from a rollback,
+             * whose original paint time is long gone - not enough to start
+             * ageing something out from under a player. Left alone; one touch
+             * gives it a real time. */
+            if (meta.placedAt === null || meta.placedAt > cutoff) continue;
 
-            changes.push({ id, color: step(color, config.stepFraction) });
+            changes.push({
+                x: meta.x,
+                y: meta.y,
+                color: step(color, config.stepFraction),
+            });
         }
 
         ctx.scratch.set(CURSOR, (start + slice) % total);

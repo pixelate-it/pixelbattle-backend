@@ -6,15 +6,22 @@ import {
     setSystemTime,
     test,
 } from "bun:test";
-import { appendFile, mkdtemp, readFile, rm, stat } from "fs/promises";
+import {
+    appendFile,
+    mkdtemp,
+    readFile,
+    rm,
+    stat,
+    truncate,
+    writeFile,
+} from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import type { FastifyBaseLogger } from "fastify";
-import { RecordingChunk } from "@proto";
+import { RecordingChunk, RecoverChunk } from "@proto";
 import { config } from "@core/config";
 import { CanvasService } from "./service";
 import { RecordingService, type RecordingMeta } from "./record";
-import { placementTime } from "./types";
 
 /* Same trick as canvas.test.ts: CanvasService.create() arms two intervals and
  * renders a PNG, none of which the recording format needs. */
@@ -53,6 +60,7 @@ async function attach(canvas: CanvasService, over?: Partial<RecordingMeta>) {
     const recording = await RecordingService.create(canvas, logger, meta(over));
 
     canvas.recording = recording;
+    created.push(recording);
 
     return recording;
 }
@@ -76,13 +84,74 @@ async function chunks(dir: string, filename: string) {
     return decoded;
 }
 
-async function only(dir: string) {
+async function only(dir: string, suffix = ".mltn") {
     const { readdir } = await import("fs/promises");
-    return (await readdir(dir)).filter((name) => name.endsWith(".mltn")).sort();
+    return (await readdir(dir)).filter((name) => name.endsWith(suffix)).sort();
+}
+
+/** Byte offset just past each length-prefixed chunk, in file order. */
+function frameEnds(buffer: Buffer) {
+    const ends: number[] = [];
+    let offset = 0;
+
+    while (offset + 4 <= buffer.length) {
+        offset += 4 + buffer.readUInt32BE(offset);
+        ends.push(offset);
+    }
+
+    return ends;
+}
+
+/**
+ * Rewrites the first `point` or `resize` chunk of a `.recover` file, leaving
+ * every other chunk's bytes untouched - so a test can break exactly one field
+ * of an otherwise-real snapshot instead of hand-rolling one from scratch.
+ */
+async function patchSnapshotChunk<K extends "point" | "resize">(
+    path: string,
+    field: K,
+    patch: (value: NonNullable<RecoverChunk[K]>) => Record<string, unknown>,
+) {
+    const buffer = await readFile(path);
+    const frames: Buffer[] = [];
+
+    let offset = 0;
+    let patched = false;
+
+    while (offset + 4 <= buffer.length) {
+        const length = buffer.readUInt32BE(offset);
+        const body = buffer.subarray(offset + 4, offset + 4 + length);
+        const chunk = RecoverChunk.decode(body);
+        const value = chunk[field];
+
+        if (value && !patched) {
+            const encoded = RecoverChunk.encode({
+                [field]: { ...value, ...patch(value as never) },
+            } as RecoverChunk).finish();
+
+            const frame = Buffer.allocUnsafe(4 + encoded.byteLength);
+            frame.writeUInt32BE(encoded.byteLength);
+            frame.set(encoded, 4);
+            frames.push(frame);
+            patched = true;
+        } else {
+            frames.push(Buffer.from(buffer.subarray(offset, offset + 4 + length)));
+        }
+
+        offset += 4 + length;
+    }
+
+    await writeFile(path, Buffer.concat(frames));
 }
 
 let dir: string;
 let previousDir: string;
+
+// Every RecordingService `attach()` opens, so afterEach can close whichever
+// file handle it currently holds - a test only closes the ones its
+// assertions care about, and Bun 1.4 turns a FileHandle collected by the GC
+// still open into a hard error rather than a swallowed deprecation warning.
+let created: RecordingService[];
 
 beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "pixelbattle-record-"));
@@ -91,21 +160,25 @@ beforeEach(async () => {
     // directory is enough to keep the suite off the real recordings.
     previousDir = config.recording.dir;
     config.recording.dir = dir;
+
+    created = [];
 });
 
 afterEach(async () => {
+    await Promise.all(created.map((recording) => recording.close()));
+
     config.recording.dir = previousDir;
     await rm(dir, { recursive: true, force: true });
 });
 
 describe("RecordingService.roll", () => {
-    test("opens with a header followed by a sized keyframe", async () => {
+    test("opens with a header followed by the canvas' window", async () => {
         const canvas = makeCanvas(4, 3);
         const recording = await attach(canvas);
 
         await recording.close();
 
-        const [header, keyframe, ...rest] = await chunks(
+        const [header, opening, ...rest] = await chunks(
             dir,
             (await only(dir))[0]!,
         );
@@ -114,40 +187,66 @@ describe("RecordingService.roll", () => {
         expect(header!.header).toBeTruthy();
         expect(header!.header!.name).toBe("Season 1");
         expect(header!.header!.gameId!.toString()).toBe("1");
-        /* Nothing parses by this, but it is what `molten info` reports and how
-         * anyone tells a frozen-spec recording from a pre-v5 one. */
-        expect(header!.header!.version).toBe(5);
+        /* Load-bearing since v6: v5 and v6 are structurally identical and
+         * differ only in what the numbers in a PixelData mean, so this is the
+         * only thing standing between an old reader and a season laid out
+         * wrong without a single complaint. */
+        expect(header!.header!.version).toBe(11);
         /* The size lives on the keyframe and nowhere else. Header.width and
          * Header.height are reserved field numbers now, so there is not even a
          * property to assert against - which is the point of retiring them. */
         expect("width" in header!.header!).toBe(false);
 
-        expect(keyframe!.keyframe).toBeTruthy();
-        expect(keyframe!.keyframe!.width).toBe(4);
-        expect(keyframe!.keyframe!.height).toBe(3);
+        expect(opening!.resize).toBeTruthy();
+        expect(opening!.resize!.width).toBe(4);
+        expect(opening!.resize!.height).toBe(3);
+        // A season starts on its own origin, so the corner is zero.
+        expect(opening!.resize!.minX).toBe(0);
+        expect(opening!.resize!.minY).toBe(0);
+
+        /* The timestamp lives on the chunk now, so the header chunk has one
+         * too: when the recording was opened, which `started_at` is not. */
+        expect(Number(header!.timestamp)).toBeGreaterThan(0);
+        expect(Number(opening!.timestamp)).toBeGreaterThan(0);
+
         expect(rest).toHaveLength(0);
     });
 
-    test("records a resize as a sized keyframe carrying the canvas", async () => {
+    /**
+     * The change this chunk exists for.
+     *
+     * A resize used to be a Keyframe restating the whole painted canvas,
+     * because a pixel was addressed by an offset into it and every offset
+     * moved. On a real season that was 91% of the file - 5.05 MB of
+     * restatement against 0.47 MB of history. It carries a window now, and
+     * nothing else.
+     */
+    test("records a resize as a window, carrying no pixels", async () => {
         const canvas = makeCanvas(2, 2);
         const recording = await attach(canvas);
 
-        canvas.setPixel({ id: 0, color: 0x00ff00, author: 7n, tag: null });
+        canvas.setPixel({ x: 0, y: 0, color: 0x00ff00, author: 7n, tag: null });
         await canvas.flush();
 
-        canvas.resize(4, 4, "top-left");
+        canvas.resize(4, 4, "bottom-right");
         await recording.writeResize();
         await recording.close();
 
         const decoded = await chunks(dir, (await only(dir))[0]!);
-        const sized = decoded.filter((chunk) => chunk.keyframe?.width != null);
+        const resizes = decoded.filter((chunk) => chunk.resize);
 
-        // The opening keyframe plus exactly one for the resize - molten cuts a
+        // The opening one plus exactly one for the expansion - molten cuts a
         // new video segment for each, so a spurious one is visible damage.
-        expect(sized).toHaveLength(2);
-        expect(sized[1]!.keyframe!.width).toBe(4);
-        expect(sized[1]!.keyframe!.pixels).toHaveLength(1);
-        expect(sized[1]!.keyframe!.pixels![0]!.color).toBe(0x00ff00);
+        expect(resizes).toHaveLength(2);
+        expect(resizes[1]!.resize!.width).toBe(4);
+        expect(resizes[1]!.resize!.minX).toBe(-2);
+        expect(resizes[1]!.resize!.minY).toBe(-2);
+
+        /* Nothing restates the canvas - a recording is four kinds of chunk and
+         * a resize is not one that carries pixels. */
+        expect(resizes.every((chunk) => !("pixels" in chunk.resize!))).toBe(
+            true,
+        );
     });
 });
 
@@ -156,7 +255,7 @@ describe("RecordingService.recover", () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
         await one.close();
 
@@ -166,15 +265,53 @@ describe("RecordingService.recover", () => {
         expect(await only(dir)).toHaveLength(1);
         expect(second.width).toBe(4);
         expect(second.height).toBe(3);
-        expect(second.getColor(5)).toBe(0x0000ff);
-        expect(second.getPixel(5)!.author).toBe(9n);
+        expect(second.getColor(1, 1)).toBe(0x0000ff);
+        expect(second.getPixel(1, 1)!.author).toBe(9n);
+    });
+
+    /**
+     * The gate that makes every other break on this format safe, and the one
+     * case where reading is worse than refusing.
+     *
+     * A v5 file is structurally a v6 file - same chunks, same field numbers,
+     * only the meaning of the two numbers inside a PixelData changed - so it
+     * replays without erroring, into a canvas laid out wrong, and `attach()`
+     * writes that canvas' size and corner into the game document afterwards.
+     * Each break since has been quieter still: v7 put a Resize on a field that
+     * was free, v8 moved every payload's timestamp onto the chunk.
+     */
+    test("refuses a recording written by a version it does not read", async () => {
+        const first = makeCanvas(4, 3);
+        const one = await attach(first);
+
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
+        await first.flush();
+        await one.close();
+
+        // Bend the header's version by one, leaving every other byte alone.
+        const filename = (await only(dir))[0]!;
+        const path = join(dir, filename);
+        const bytes = await readFile(path);
+        const at = bytes.indexOf(Buffer.from([0x08, 11]));
+
+        expect(at).toBeGreaterThan(-1);
+        bytes[at + 1] = 10;
+        await writeFile(path, bytes);
+
+        const second = makeCanvas(2, 2);
+        await attach(second);
+
+        // Rolled a fresh recording instead of replaying the old one.
+        expect(await only(dir)).toHaveLength(2);
+        expect(second.width).toBe(2);
+        expect(second.getColor(1, 1)).toBe(0xffffff);
     });
 
     test("starts a new file rather than adopting another game's recording", async () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
         await one.close();
 
@@ -185,14 +322,20 @@ describe("RecordingService.recover", () => {
         expect(await only(dir)).toHaveLength(2);
         // Nothing of the foreign season leaked into the new canvas.
         expect(second.width).toBe(2);
-        expect(second.getColor(0)).toBe(0xffffff);
+        expect(second.getColor(0, 0)).toBe(0xffffff);
     });
 
     test("truncates a half-written tail so appends stay reachable", async () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 1, color: 0x123456, author: null, tag: null });
+        first.setPixel({
+            x: 1,
+            y: 0,
+            color: 0x123456,
+            author: null,
+            tag: null,
+        });
         await first.flush();
         await one.close();
 
@@ -208,10 +351,16 @@ describe("RecordingService.recover", () => {
         const two = await attach(second);
 
         expect((await stat(path)).size).toBe(good);
-        expect(second.getColor(1)).toBe(0x123456);
+        expect(second.getColor(1, 0)).toBe(0x123456);
 
         // And the file is still a valid recording once appended to.
-        second.setPixel({ id: 2, color: 0x654321, author: null, tag: null });
+        second.setPixel({
+            x: 2,
+            y: 0,
+            color: 0x654321,
+            author: null,
+            tag: null,
+        });
         await second.flush();
         await two.close();
 
@@ -227,8 +376,8 @@ describe("RecordingService.writeDelta", () => {
     test("collapses repeated paints of one pixel into a single change", async () => {
         /* This is what a delta *is*: the state of every changed pixel at flush
          * time, not a log of the placements that got it there. `changes` is a
-         * Set of ids, so five repaints inside one syncTime window leave one
-         * entry carrying only the final color.
+         * Set of coordinates, so five repaints inside one syncTime window
+         * leave one entry carrying only the final color.
          *
          * Anything counting placements from a recording is therefore counting
          * flush windows in which a pixel changed - see the heatmap. */
@@ -236,14 +385,14 @@ describe("RecordingService.writeDelta", () => {
         const recording = await attach(canvas);
 
         for (const color of [0xff0000, 0x00ff00, 0x0000ff, 0xffff00]) {
-            canvas.setPixel({ id: 5, color, author: 7n, tag: null });
+            canvas.setPixel({ x: 1, y: 1, color, author: 7n, tag: null });
         }
-        canvas.setPixel({ id: 6, color: 0x123456, author: 7n, tag: null });
+        canvas.setPixel({ x: 2, y: 1, color: 0x123456, author: 7n, tag: null });
 
         await canvas.flush();
 
-        // A second window, touching pixel 5 once more.
-        canvas.setPixel({ id: 5, color: 0x000000, author: 7n, tag: null });
+        // A second window, touching (1, 1) once more.
+        canvas.setPixel({ x: 1, y: 1, color: 0x000000, author: 7n, tag: null });
         await canvas.flush();
 
         const filename = recording.filename!;
@@ -255,10 +404,10 @@ describe("RecordingService.writeDelta", () => {
 
         expect(deltas).toHaveLength(2);
 
-        // Five paints of pixel 5, but the first window records it once.
+        // Five paints of (1, 1), but the first window records it once.
         const first = deltas[0]!.delta!.changes!;
         expect(first).toHaveLength(2);
-        expect(first.find((c) => c.id === 5)!.color).toBe(0xffff00);
+        expect(first.find((c) => c.x === 1 && c.y === 1)!.color).toBe(0xffff00);
 
         const second = deltas[1]!.delta!.changes!;
         expect(second).toHaveLength(1);
@@ -277,10 +426,10 @@ describe("RecordingService per-pixel offsets", () => {
 
         // Two placements ten seconds apart, flushed together.
         setSystemTime(PAINTED);
-        canvas.setPixel({ id: 1, color: 0xff0000, author: 7n, tag: null });
+        canvas.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
 
         setSystemTime(new Date(PAINTED.getTime() + 10_000));
-        canvas.setPixel({ id: 2, color: 0x00ff00, author: 7n, tag: null });
+        canvas.setPixel({ x: 2, y: 0, color: 0x00ff00, author: 7n, tag: null });
 
         setSystemTime(new Date(PAINTED.getTime() + 15_000));
         await canvas.flush();
@@ -292,8 +441,8 @@ describe("RecordingService per-pixel offsets", () => {
         const changes = delta!.delta!.changes!;
 
         // Offsets count back from the flush: 15s and 5s respectively.
-        expect(changes.find((c) => c.id === 1)!.offset).toBe(15_000);
-        expect(changes.find((c) => c.id === 2)!.offset).toBe(5_000);
+        expect(changes.find((c) => c.x === 1)!.offset).toBe(15_000);
+        expect(changes.find((c) => c.x === 2)!.offset).toBe(5_000);
     });
 
     test("recovers exact placement times through a replay", async () => {
@@ -301,10 +450,10 @@ describe("RecordingService per-pixel offsets", () => {
         const one = await attach(first);
 
         setSystemTime(PAINTED);
-        first.setPixel({ id: 1, color: 0xff0000, author: 7n, tag: null });
+        first.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
 
         setSystemTime(new Date(PAINTED.getTime() + 10_000));
-        first.setPixel({ id: 2, color: 0x00ff00, author: 7n, tag: null });
+        first.setPixel({ x: 2, y: 0, color: 0x00ff00, author: 7n, tag: null });
 
         setSystemTime(new Date(PAINTED.getTime() + 15_000));
         await first.flush();
@@ -317,17 +466,26 @@ describe("RecordingService per-pixel offsets", () => {
 
         /* Both were in one flush, so before offsets these came back sharing
          * the flush timestamp. */
-        expect(second.getPixel(1)!.placedAt).toBe(PAINTED.getTime());
-        expect(second.getPixel(2)!.placedAt).toBe(PAINTED.getTime() + 10_000);
+        expect(second.getPixel(1, 0)!.placedAt).toBe(PAINTED.getTime());
+        expect(second.getPixel(2, 0)!.placedAt).toBe(
+            PAINTED.getTime() + 10_000,
+        );
     });
 
-    test("omits the offset when it would say nothing", async () => {
+    /**
+     * Zero is the flush instant, and the only thing an undated pixel can say.
+     *
+     * The field lost its presence bit at format v11, so there is no longer an
+     * "absent" to tell it apart from - which is the point: with keyframes gone
+     * nothing hands a timestamp down as a bound, so the two named the same
+     * moment anyway.
+     */
+    test("reads a zero offset as the chunk's own timestamp", async () => {
         const canvas = makeCanvas(4, 4);
         const recording = await attach(canvas);
 
         setSystemTime(PAINTED);
-        // Placed and flushed at the same instant - the chunk timestamp says it.
-        canvas.setPixel({ id: 1, color: 0xff0000, author: 7n, tag: null });
+        canvas.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
         await canvas.flush();
 
         const filename = recording.filename!;
@@ -335,7 +493,29 @@ describe("RecordingService per-pixel offsets", () => {
 
         const [delta] = (await chunks(dir, filename)).filter((c) => c.delta);
 
-        expect(delta!.delta!.changes![0]!.offset).toBeNull();
+        expect(delta!.delta!.changes![0]!.offset).toBe(0);
+    });
+
+    /* A clock that went backwards between the placement and the flush. An
+     * offset counts back from the chunk, so there is no such offset to write -
+     * the pixel falls back to the flush, which it was certainly on the canvas
+     * by. */
+    test("falls back to the flush when the clock moved backwards", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+
+        setSystemTime(new Date(PAINTED.getTime() + 5_000));
+        canvas.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
+
+        setSystemTime(PAINTED);
+        await canvas.flush();
+
+        const filename = recording.filename!;
+        await recording.close();
+
+        const [delta] = (await chunks(dir, filename)).filter((c) => c.delta);
+
+        expect(delta!.delta!.changes![0]!.offset).toBe(0);
     });
 });
 
@@ -353,7 +533,7 @@ describe("RecordingService.recover placement times", () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
         await one.close();
 
@@ -362,20 +542,23 @@ describe("RecordingService.recover placement times", () => {
         const second = makeCanvas(1, 1);
         await attach(second);
 
-        expect(second.getPixel(5)!.placedAt).toBe(PAINTED.getTime());
+        expect(second.getPixel(1, 1)!.placedAt).toBe(PAINTED.getTime());
     });
 
-    test("carries an exact placement time through a resize keyframe", async () => {
+    test("carries a placement time through a resize", async () => {
         setSystemTime(PAINTED);
 
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
 
         setSystemTime(REPAINTED);
-        first.resize(8, 6, "top-left");
+        /* Anchored so the canvas grows *around* the artwork - which used to
+         * mean the pixel changed address, and now means only that the canvas'
+         * corner did. (1, 1) is still (1, 1) on both sides. */
+        first.resize(8, 6, "bottom-right");
         await one.writeResize();
         await one.close();
 
@@ -383,39 +566,37 @@ describe("RecordingService.recover placement times", () => {
 
         const second = makeCanvas(1, 1);
         await attach(second);
-
-        // (1, 1) of the old 4x3 canvas, anchored top-left into 8x6.
-        const id = second.startPoint({ x: 1, y: 1 });
 
         expect(second.width).toBe(8);
-        expect(second.getPixel(id)!.author).toBe(9n);
+        expect(second.getPixel(1, 1)!.author).toBe(9n);
 
-        /* A keyframe restates the whole canvas, so without per-pixel offsets
-         * on it every pixel of a season came back bounded by whenever the
-         * expansion happened - a whole season's history flattened onto one
-         * instant. The offset it now carries counts back to the real one. */
-        expect(second.getPixel(id)!.placedAt).toBe(PAINTED.getTime());
-        expect(placementTime(second.getPixel(id)!.placedAt)).toEqual({
-            at: PAINTED.getTime(),
-            exact: true,
-        });
+        /* A resize used to restate the whole canvas, which flattened a
+         * season's history onto the moment of the expansion. It carries no
+         * pixels at all now, so there is nothing to flatten. */
+        expect(second.getPixel(1, 1)!.placedAt).toBe(PAINTED.getTime());
     });
 
-    test("bounds a keyframe pixel that had no exact time to offer", async () => {
+    /**
+     * A resize does not touch placement times, because it does not touch
+     * pixels.
+     *
+     * It used to. A resize keyframe restated the whole canvas, and every pixel
+     * it could not date came back bounded by the moment of the expansion
+     * instead - so an expansion quietly rewrote part of the season's history
+     * as "no later than now". Offsets on keyframe pixels reduced that;
+     * carrying no pixels removed it, and with it the last bound in the format.
+     */
+    test("an expansion leaves every placement time exactly as it was", async () => {
         setSystemTime(PAINTED);
 
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        /* What a pixel recovered from an *earlier* keyframe looks like: known
-         * to exist, not known when. An offset says "exactly this long ago" and
-         * cannot express that, so the keyframe falls back to its own timestamp
-         * as a fresh bound. */
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null }, null);
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
 
         setSystemTime(REPAINTED);
-        first.resize(8, 6, "top-left");
+        first.resize(8, 6, "bottom-right");
         await one.writeResize();
         await one.close();
 
@@ -424,13 +605,8 @@ describe("RecordingService.recover placement times", () => {
         const second = makeCanvas(1, 1);
         await attach(second);
 
-        const id = second.startPoint({ x: 1, y: 1 });
-
-        expect(second.getPixel(id)!.author).toBe(9n);
-        expect(placementTime(second.getPixel(id)!.placedAt)).toEqual({
-            at: REPAINTED.getTime(),
-            exact: false,
-        });
+        expect(second.getPixel(1, 1)!.author).toBe(9n);
+        expect(second.getPixel(1, 1)!.placedAt).toBe(PAINTED.getTime());
     });
 
     test("a delta after an expansion puts the time back", async () => {
@@ -439,16 +615,14 @@ describe("RecordingService.recover placement times", () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
 
-        first.resize(8, 6, "top-left");
+        first.resize(8, 6, "bottom-right");
         await one.writeResize();
 
-        const id = first.startPoint({ x: 1, y: 1 });
-
         setSystemTime(REPAINTED);
-        first.setPixel({ id, color: 0x00ff00, author: 4n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x00ff00, author: 4n, tag: null });
         await first.flush();
         await one.close();
 
@@ -457,8 +631,387 @@ describe("RecordingService.recover placement times", () => {
         const second = makeCanvas(1, 1);
         await attach(second);
 
-        expect(second.getPixel(id)!.author).toBe(4n);
-        expect(second.getPixel(id)!.placedAt).toBe(REPAINTED.getTime());
+        expect(second.getPixel(1, 1)!.author).toBe(4n);
+        expect(second.getPixel(1, 1)!.placedAt).toBe(REPAINTED.getTime());
+    });
+});
+
+describe("RecordingService snapshots", () => {
+    /* Non-zero on purpose: setSystemTime(new Date(0)) does not engage Bun's
+     * fake clock. */
+    const AT = new Date("2026-07-26T15:00:00.000Z");
+
+    afterEach(() => setSystemTime());
+
+    const withSnapshots = async (ms: number, run: () => Promise<void>) => {
+        const previous = config.recording.snapshotMs;
+        config.recording.snapshotMs = ms;
+        setSystemTime(AT);
+
+        try {
+            await run();
+        } finally {
+            config.recording.snapshotMs = previous;
+            setSystemTime();
+        }
+    };
+
+    /** Moves the clock on, so the next flush is past the snapshot interval. */
+    const later = (seconds: number) =>
+        setSystemTime(new Date(AT.getTime() + seconds * 1000));
+
+    /**
+     * The whole point: a restart replays what came after the snapshot instead
+     * of the season from byte 0. Boot costs about a second per 620,000
+     * placements (BENCHMARKS §1), and this is what bounds it.
+     */
+    test("recovers the canvas without replaying what came before", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await first.flush();
+
+            // Past the interval, so this flush leaves a snapshot behind.
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+
+            later(120);
+            first.setPixel({
+                x: 3,
+                y: 3,
+                color: 0x0000ff,
+                author: 7n,
+                tag: null,
+            });
+            await first.flush();
+            await one.close();
+
+            expect((await only(dir, ".mltn.recover")).length).toBe(1);
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            // Everything, whichever side of the snapshot it was written.
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0x00ff00);
+            expect(second.getColor(3, 3)).toBe(0x0000ff);
+            expect(second.getPixel(1, 1)!.author).toBe(9n);
+        });
+    });
+
+    /* A snapshot is a cache, so every doubt about it costs a full replay and
+     * nothing else. That asymmetry is what makes it safe to have at all. */
+    test("falls back to a full replay when the snapshot is unusable", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await first.flush();
+
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+            await one.close();
+
+            const [snapshot] = await only(dir, ".mltn.recover");
+            await writeFile(
+                join(dir, snapshot!),
+                Buffer.from("not a snapshot"),
+            );
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0x00ff00);
+        });
+    });
+
+    /* Unlike the previous test, this snapshot parses cleanly - it is a real
+     * one, from this exact build, missing only the version bump a schema
+     * change would carry. Discarded anyway: a version match is what lets a
+     * byte offset be trusted at all, and nothing here may fall back to
+     * "close enough". */
+    test("discards a snapshot from a different RECOVER_VERSION", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await first.flush();
+
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+            await one.close();
+
+            const path = join(dir, (await only(dir, ".mltn.recover"))[0]!);
+
+            await patchSnapshotChunk(path, "point", (point) => ({
+                version: (point.version ?? 0) + 1,
+            }));
+
+            /* A version bump alone would leave the rest of a real snapshot
+             * intact, and a real snapshot's baked-in pixels already match
+             * what a full replay produces - so a test that only checks the
+             * final colours can't tell "discarded, fell back to the
+             * recording" from "trusted anyway". Corrupting the window too
+             * makes the two paths disagree: applied, it renders a 9-wide
+             * canvas; discarded, the recording's own Resize puts it back
+             * at 4. */
+            await patchSnapshotChunk(path, "resize", () => ({ width: 9 }));
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.width).toBe(4);
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0x00ff00);
+        });
+    });
+
+    /* The offset itself is the one field nothing but the recording can
+     * confirm - a plausible-looking snapshot naming a byte offset that is
+     * not actually where a chunk starts must not be trusted, since resuming
+     * inside one decodes its body as a length prefix. */
+    test("discards a snapshot whose offset is not a chunk boundary", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await first.flush();
+
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+            await one.close();
+
+            const path = join(dir, (await only(dir, ".mltn.recover"))[0]!);
+
+            // One byte off a real boundary is not "close enough" - the
+            // framing is self-delimiting forwards only, so this reads as the
+            // first byte of the next chunk's length prefix.
+            await patchSnapshotChunk(path, "point", (point) => {
+                const offset = Number(point.byteOffset?.toString() ?? 0);
+
+                return { byteOffset: offset + 1 };
+            });
+
+            // Same reasoning as the version test above: a snapshot's own
+            // baked-in pixels already match a correct replay, so only a
+            // corrupted window can tell "trusted anyway" apart from
+            // "rejected, fell back to the recording".
+            await patchSnapshotChunk(path, "resize", () => ({ width: 9 }));
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.width).toBe(4);
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0x00ff00);
+        });
+    });
+
+    /* A snapshot's offset is only ever durable up to what the recording
+     * itself still holds. A crash, a restore, anything that leaves the file
+     * shorter than the snapshot last saw must not seek past the end of it -
+     * `isChunkBoundary` treats "past the end" the same as "not a boundary",
+     * and the replay falls back to whatever the file still has. */
+    test("discards a snapshot whose offset lands past a truncated recording", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await first.flush();
+
+            // Past the interval, so this flush's delta is what the snapshot
+            // names as its offset.
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+
+            const filename = one.filename!;
+            await one.close();
+
+            const path = join(dir, filename);
+            const ends = frameEnds(await readFile(path));
+
+            // header, resize, delta #1 - cut the second delta off entirely,
+            // so the file is shorter than what the snapshot's offset names
+            // but still ends on a clean boundary.
+            await truncate(path, ends[2]);
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0xffffff);
+        });
+    });
+
+    /* The counter the footer carries is rebuilt by replaying every delta, so a
+     * reader that skips some has to be handed what they came to - or the
+     * season under-reports itself by however much the snapshot covered. */
+    test("carries the placement count across the part it skipped", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            let at = 0;
+            for (const [x, y] of [
+                [0, 0],
+                [1, 0],
+                [2, 0],
+            ] as const) {
+                later((at += 60));
+                first.setPixel({
+                    x,
+                    y,
+                    color: 0x112233,
+                    author: 9n,
+                    tag: null,
+                });
+                await first.flush();
+            }
+            await one.close();
+
+            const second = makeCanvas(1, 1);
+            const two = await attach(second);
+
+            const filename = two.filename!;
+            await two.finalize();
+
+            const footer = (await chunks(dir, filename)).at(-1)!.footer!;
+
+            expect(footer.totalPixelsPlaced!.toString()).toBe("3");
+        });
+    });
+
+    /**
+     * The ceiling that made this worth doing.
+     *
+     * A snapshot used to borrow the delta's encoding - an offset back from the
+     * chunk, `uint32`, so ~49.7 days. A delta spans one flush window and never
+     * comes close; a snapshot restates the whole canvas, so its offsets span
+     * the season, and anything older than that came back bounded. It stores
+     * times absolutely now, which has no ceiling and nothing to reconstruct.
+     */
+    test("keeps a real time past the old offset ceiling", async () => {
+        await withSnapshots(1, async () => {
+            const DAY = 86_400_000;
+            const ancient = AT.getTime() - 80 * DAY;
+
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel(
+                { x: 1, y: 1, color: 0xff0000, author: 9n, tag: null },
+                ancient,
+            );
+            await first.flush();
+
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+            await one.close();
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.getPixel(1, 1)!.placedAt).toBe(ancient);
+        });
+    });
+
+    test("writes none at all when the interval is zero", async () => {
+        await withSnapshots(0, async () => {
+            const canvas = makeCanvas(4, 4);
+            const recording = await attach(canvas);
+
+            later(600);
+            canvas.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await canvas.flush();
+            await recording.close();
+
+            expect(await only(dir, ".mltn.recover")).toEqual([]);
+        });
     });
 });
 
@@ -467,11 +1020,11 @@ describe("RecordingService.finalize", () => {
         const canvas = makeCanvas(4, 4);
         const recording = await attach(canvas);
 
-        canvas.setPixel({ id: 1, color: 0xff0000, author: 7n, tag: null });
-        canvas.setPixel({ id: 2, color: 0x00ff00, author: 7n, tag: null });
+        canvas.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
+        canvas.setPixel({ x: 2, y: 0, color: 0x00ff00, author: 7n, tag: null });
         await canvas.flush();
 
-        canvas.setPixel({ id: 1, color: 0x0000ff, author: 7n, tag: null });
+        canvas.setPixel({ x: 1, y: 0, color: 0x0000ff, author: 7n, tag: null });
         await canvas.flush();
 
         const filename = recording.filename!;
@@ -509,7 +1062,7 @@ describe("RecordingService.recover sealed recordings", () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
 
-        first.setPixel({ id: 5, color: 0x0000ff, author: 9n, tag: null });
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
         await first.flush();
 
         const filename = one.filename!;
@@ -523,13 +1076,19 @@ describe("RecordingService.recover sealed recordings", () => {
         const two = await attach(second);
 
         expect(second.width).toBe(4);
-        expect(second.getColor(5)).toBe(0x0000ff);
+        expect(second.getColor(1, 1)).toBe(0x0000ff);
 
         // No second file invented, and the sealed one untouched.
         expect(await only(dir)).toEqual([filename]);
         expect(two.filename).toBeNull();
 
-        second.setPixel({ id: 6, color: 0x123456, author: null, tag: null });
+        second.setPixel({
+            x: 2,
+            y: 1,
+            color: 0x123456,
+            author: null,
+            tag: null,
+        });
         await second.flush();
 
         expect((await stat(join(dir, filename))).size).toBe(sealed);
@@ -550,14 +1109,22 @@ describe("RecordingService.recover sealed recordings", () => {
     });
 });
 
-describe("RecordingService canonical origin", () => {
-    test("survives a restart, so canonical coordinates keep meaning one thing", async () => {
+describe("RecordingService canvas corner", () => {
+    test("survives a restart, so a coordinate keeps meaning one pixel", async () => {
         const first = makeCanvas(4, 4);
         const one = await attach(first);
 
-        first.setPixel({ id: 0, color: 0x00ff00, author: null, tag: null });
+        first.setPixel({
+            x: 0,
+            y: 0,
+            color: 0x00ff00,
+            author: null,
+            tag: null,
+        });
         await first.flush();
 
+        /* Grows away from the artwork, so the canvas now reaches four pixels
+         * further up and to the left than the season started. */
         first.resize(8, 8, "bottom-right");
         await one.writeResize();
         await one.close();
@@ -566,28 +1133,65 @@ describe("RecordingService canonical origin", () => {
         await attach(second);
 
         expect(second.width).toBe(8);
-        expect(second.originX).toBe(4);
-        expect(second.originY).toBe(4);
+        expect(second.minX).toBe(-4);
+        expect(second.minY).toBe(-4);
 
-        /* Same physical pixel, same canonical address, either side of a
-         * process boundary - which is what a stencil or a permalink relies on.
-         */
-        expect(second.toCanonical({ x: 4, y: 4 })).toEqual({ x: 0, y: 0 });
+        /* The pixel did not move, and neither did its name - which is the
+         * whole property, and the one a stencil or a permalink relies on.
+         * Nothing but the keyframe's corner could have said so: the pixel at
+         * (0, 0) is the only one in the file, and it sits four columns into a
+         * canvas whose keyframe skipped every white pixel around it. */
+        expect(second.getColor(0, 0)).toBe(0x00ff00);
         expect(first.checksum()).toBe(second.checksum());
     });
 
-    test("a recording with no resize keeps the origin at zero", async () => {
+    test("a recording with no resize keeps the corner on the origin", async () => {
         const first = makeCanvas(4, 4);
         const one = await attach(first);
 
-        first.setPixel({ id: 3, color: 0x00ff00, author: null, tag: null });
+        first.setPixel({
+            x: 3,
+            y: 0,
+            color: 0x00ff00,
+            author: null,
+            tag: null,
+        });
         await first.flush();
         await one.close();
 
         const second = makeCanvas(1, 1);
         await attach(second);
 
-        expect(second.originX).toBe(0);
-        expect(second.originY).toBe(0);
+        expect(second.minX).toBe(0);
+        expect(second.minY).toBe(0);
+    });
+
+    test("a cut can take the corner past where the season started", async () => {
+        const first = makeCanvas(8, 8);
+        const one = await attach(first);
+
+        first.setPixel({
+            x: 4,
+            y: 4,
+            color: 0x00ff00,
+            author: null,
+            tag: null,
+        });
+        await first.flush();
+
+        /* Keeping the bottom-right quadrant throws away the origin itself.
+         * This used to be refused outright, because the corner went out as an
+         * unsigned number and had nowhere to put the answer. */
+        first.contract(4, 4, "bottom-right");
+        await one.writeResize();
+        await one.close();
+
+        const second = makeCanvas(1, 1);
+        await attach(second);
+
+        expect(second.minX).toBe(4);
+        expect(second.minY).toBe(4);
+        expect(second.getColor(4, 4)).toBe(0x00ff00);
+        expect(second.contains(0, 0)).toBe(false);
     });
 });

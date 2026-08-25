@@ -11,8 +11,10 @@ export class TwitchAuthHelper extends AuthHelper<TwitchUser> {
     }
 
     protected getAuthHeaders(token: Token): Record<string, string> {
+        // Same guard as the GitHub helper; see the note there.
         const tokenType =
-            token.token_type[0].toUpperCase() + token.token_type.slice(1);
+            (token.token_type[0]?.toUpperCase() ?? "") +
+            token.token_type.slice(1);
         return {
             "Content-Type": "application/json",
             Authorization: `${tokenType} ${token.access_token}`,

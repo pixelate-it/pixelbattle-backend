@@ -5,7 +5,11 @@ what a canvas costs to hold, and what an expansion costs to perform.
 
 **Hardware:** Intel Xeon E5-2630 v2 @ 2.60 GHz (12 threads), 31 GB RAM, Bun
 1.3.14, Linux 7.1.5. Single run per data point unless noted — treat these as
-orders of magnitude, not precision figures.
+orders of magnitude, not precision figures. **§1–§9 are pinned to 1.3.14; §9.5
+and §10 are on 1.4.0** (the devshell moved between them). §9.5 rebuilds §9's
+own method to make that comparison a controlled one; §10 changes several
+things at once (engine, and the real server rather than a clean harness), so
+read its numbers as that combination rather than as an engine comparison.
 
 **Method:** throwaway scripts driving `CanvasService` and `RecordingService`
 directly, through the private-constructor cast used in `canvas.test.ts` (the
@@ -19,24 +23,70 @@ resizes the canvas before the run starts.
 
 ## 1. Season loading (`RecordingService.recover`)
 
-Replaying the delta log on boot, onto a 1000×1000 canvas.
+Replaying the delta log on boot. Re-measured on the coordinate format, where a
+recording is a pure log of placements and there is nothing in the file to seek
+to - see §4.
 
-| deltas        | px/delta | total px |        file |      recover |
-| ------------- | -------: | -------: | ----------: | -----------: |
-| 1,000         |        1 |       1K |      0.0 MB |       396 ms |
-| 10,000        |        1 |      10K |      0.3 MB |       368 ms |
-| 100,000       |        1 |     100K |      2.6 MB |       534 ms |
-| **1,000,000** |    **1** |   **1M** | **25.6 MB** | **2,395 ms** |
-| 10,000        |      100 |       1M |     13.3 MB |     1,265 ms |
-| 1,000         |    1,000 |       1M |     13.2 MB |     1,176 ms |
+| canvas    | deltas | px/delta | total px |     file |      recover |
+| --------- | -----: | -------: | -------: | -------: | -----------: |
+| 200×200   |  1,000 |       20 |      20K |   0.5 MB |        76 ms |
+| 200×200   |  5,760 |       20 |     115K |   2.9 MB |       199 ms |
+| 500×500   |  5,760 |      100 |     576K |  14.4 MB |       995 ms |
+| 1000×1000 |  6,000 |      500 |       3M |  77.0 MB |     4,948 ms |
+| 1000×1000 |  6,000 |    1,000 |   **6M** | 156.9 MB | **9,606 ms** |
 
-A million deltas recovers in **~2.4 s**. Subtracting the ~375 ms canvas
-allocation, replay runs at roughly **500K chunks/s** or **1.1M pixels/s**.
+**Placements are what costs, not chunks.** The two 5,760-delta rows differ only
+in pixels per delta, and time tracks pixels almost exactly. The old measurement
+had framing dominating because it was taken at one pixel per delta, which no
+real season looks like.
 
-Chunk framing dominates at one pixel per delta: the same million pixels packed
-into realistically-sized ticks costs about half as much. For scale, one delta
-per `config.syncTime` means 1M deltas is ~173 days of continuous play — this is
-far past any real season, and loading is not a concern at any plausible size.
+The whole range is one line:
+
+```
+boot ≈ total placements / 620,000 per second
+```
+
+Independent of canvas size, delta count and file size - a pixel costs a decode,
+a `pack`, a Map entry and three array writes, and nothing else in the loop
+scales.
+
+### When this stops being free
+
+| season                             | placements |     boot |
+| ---------------------------------- | ---------: | -------: |
+| a real test season here (measured) |        29K |   ~50 ms |
+| 10 players, 1s cooldown, 7 days    |       6.0M |    ~10 s |
+| 50 players, 1s cooldown, 7 days    |        30M |    ~48 s |
+| r/place 2022, for scale            |       160M | ~4.3 min |
+
+A boot is a window with no server in it: a redeploy, and every crash. Five
+seconds nobody notices; a minute makes every deploy an outage.
+
+**At the scale this game actually runs at, loading is free** - two orders of
+magnitude short of mattering. It becomes worth fixing somewhere north of a
+sustained ten concurrent painters for a week.
+
+### The fix, when it is needed
+
+A **snapshot beside the file** - never in it. The recording keeps being a pure
+log; a sidecar holds a full canvas plus the byte offset it corresponds to, and
+boot loads the snapshot and replays only the deltas after it. Written every few
+minutes, boot becomes constant no matter how long the season has run.
+
+It is safe precisely because it is derived: missing, stale or corrupt, the
+reader falls back to replaying from byte 0 and is merely slow. Nothing in the
+format changes, and no reader that does not know about it is affected.
+
+Note what that is: the full-canvas keyframe, moved out of the format and into
+a file that gets overwritten. Removing it from the recording was right - inside
+the file it cost 91% of every season, forever, to buy nothing (§4). Beside the
+file it costs one snapshot at a time and buys the whole of this section.
+
+> **§4, §5 and §6.5 were re-run after the coordinate change and the `Resize`
+> chunk, on the same Xeon as the original figures.** What remains stale: §2's
+> per-pixel memory, which changed when `PixelMeta` started carrying a
+> coordinate, and §7's mode-delta costs, which predate the same change. §1, §3,
+> §8 and §9 are current.
 
 ## 2. Canvas allocation and memory
 
@@ -118,94 +168,128 @@ throughout, so none of this ever blocked the event loop — it was just burning 
 core. The old numbers (355 ms at 1000², 530 ms at 1224², 1,510 ms at 2000²) were
 level 9 on a noise-heavy fixture and are superseded by the table above.
 
-## 4. Resize keyframe size
+## 4. What the largest chunk in a recording is
 
-A resize keyframe carries the whole painted canvas in **one chunk**, and both
-`readRecording` and molten's reader reject anything over 64 MiB as corrupt —
-truncating the recording from that offset on.
+Both `readRecording` and molten's reader reject anything over **64 MiB** as
+corrupt — truncating the recording from that offset on, so the failure mode is
+silent data loss rather than an error. Which chunk gets closest to that is the
+question, and the answer changed.
 
-Fully painted, and split by whether pixels carry a tag — the single biggest
-variable in the chunk, since a tag is a snowflake and adds ~10 B/pixel alone.
+It used to be the resize keyframe, which carried the whole painted canvas
+(67% of the ceiling at `MAX_CANVAS_AREA`, tagged). Keyframes are gone: a
+`Resize` is **17 bytes framed**, whatever the canvas. The largest chunk a
+recording can now hold is a **delta** — every pixel that changed inside one
+15 s flush window, which at its worst is the whole canvas at once
+(`POST /pixels/fill`, or a mode sweeping everything).
+
+Measured by filling a canvas entirely inside one window and reading the framed
+chunk lengths back off disk. Authors and tags are **real snowflakes**, not small
+integers — an id near 2^62 is an 8–9 byte varint where `1000` is two, and that
+difference is most of the table:
 
 | canvas                  |   pixels |    untagged |      tagged | tagged vs 64 MiB |
 | ----------------------- | -------: | ----------: | ----------: | ---------------: |
-| 500×500                 |     250K |      4.7 MB |      7.1 MB |              11% |
-| 1000×1000               |       1M |     19.0 MB |     28.6 MB |              45% |
-| **1224×1224 (the cap)** | **1.5M** | **28.5 MB** | **42.8 MB** |          **67%** |
-| 1414×1414               |       2M |     38.1 MB |     57.2 MB |              89% |
+| 500×500                 |     250K |      6.1 MB |      8.4 MB |              13% |
+| 1000×1000               |       1M |     24.5 MB |     34.1 MB |              53% |
+| **1224×1224 (the cap)** | **1.5M** | **36.8 MB** | **51.1 MB** |          **80%** |
+| 1414×1414               |       2M |     49.2 MB |     68.2 MB |         **107%** |
 
-Measured cost is **20.0 B/pixel untagged and 30.0 tagged**, flat across every
-size. The true ceiling is **~3.3M pixels untagged but only ~2.2M tagged**.
+**25.8 B/pixel untagged, 35.7 tagged**, flat across every size. The true ceiling
+is ~2.6M pixels untagged, ~1.9M tagged.
 
-> **This section previously read ~21 B/px and 47% at the cap.** That figure was
-> measured when nothing ever wrote `MongoUser.tag` — the tags module was
-> commented out of the router and had no route that created anything, so every
-> `PixelData` had an empty tag field. The untagged column above reproduces it
-> exactly. Now that tags are real, the cap sits at **67%, not 47%**, and
-> headroom is ~1.5×, not ~2×.
+So the margin at the cap is **thinner than the keyframe's was**, not wider —
+80% against 67% — because a delta carries the same fields plus a per-pixel
+`offset`. What bought the headroom back is that the worst case is now reachable
+only by _changing every pixel inside 15 seconds_, where a keyframe wrote itself
+on every resize regardless of what anybody did.
 
-`MAX_CANVAS_AREA` (1.5M, `src/modules/canvas/types.ts`) is still comfortably
-inside the limit, but the margin is thinner than the old number implied, and a
-fully-tagged 2M-pixel canvas would be at 89% — close enough that a future field
-on `PixelData` could push it over. Past the limit both `readRecording` and
-molten's reader reject the chunk as corrupt and **truncate the recording from
-that offset on**, so the failure mode is silent data loss rather than an error.
+The realistic worst case is a full-canvas moderator fill, which writes one
+author and no tag: **38.7 MB, 60% of the ceiling** at the cap. The 80% row needs
+1.5M pixels that are each both tagged and repainted in the same window.
 
-Deltas carry an `offset` per pixel now (see §6), which adds ~3 B/pixel there.
-Keyframes deliberately do not: their pixels were painted at arbitrary points in
-the past, so a keyframe offers a bound rather than a time, and the field would
-cost ~6 B/pixel to say nothing — pushing the cap from 67% to ~80%.
+`MAX_CANVAS_AREA` (1.5M, `src/modules/canvas/types.ts`) is what keeps that true.
+A fully-tagged 2M-pixel canvas would be **over the limit outright**, which is
+worth knowing before anyone raises the constant.
+
+### The snapshot splits rather than refusing
+
+The snapshot beside a recording (`<name>.mltn.recover`) restates the whole
+canvas by definition, so it would blow the ceiling on any large season. It does
+not, because `SNAPSHOT_PIXELS` (500K) splits the contents across `Contents`
+chunks:
+
+| canvas    | snapshot file | largest chunk |
+| --------- | ------------: | ------------: |
+| 500×500   |        9.4 MB |        9.4 MB |
+| 1000×1000 |       37.9 MB |       19.0 MB |
+| 1224×1224 |       56.8 MB |       19.0 MB |
+| 1414×1414 |       75.9 MB |       19.0 MB |
+
+The file grows with the canvas; the chunk does not. That is the point of the
+constant — a canvas is split rather than refused, so the ceiling never becomes a
+bound on how large a canvas may be.
 
 ---
 
 ## 5. Canvas expansion
 
 `GameService.expand()` is `flush → resize → writeResize` under one
-`exclusive()` lock, then `buildImage()` outside it. Center anchor.
+`exclusive()` lock, then `buildImage()` outside it. Center anchor, tagged
+pixels, same Xeon as the rest of this document.
 
-| expansion     | painted | resize | keyframe |  **locked** | buildImage |   total |
-| ------------- | ------: | -----: | -------: | ----------: | ---------: | ------: |
-| 100² → 200²   |    100% |  12 ms |    18 ms |   **30 ms** |      18 ms |   48 ms |
-| 500² → 700²   |    100% | 195 ms |   249 ms |  **445 ms** |      69 ms |  514 ms |
-| 500² → 1000²  |    100% | 604 ms |   353 ms |  **957 ms** |      73 ms | 1031 ms |
-| 1000² → 1224² |     10% | 590 ms |   421 ms | **1011 ms** |     168 ms | 1179 ms |
-| 1000² → 1224² |     50% | 621 ms |   719 ms | **1340 ms** |    974 ms¹ | 2314 ms |
-| 1000² → 1224² |    100% | 626 ms |   987 ms | **1613 ms** |     200 ms | 1813 ms |
-| 1100² → 1224² |    100% | 700 ms |  1136 ms | **1836 ms** |     195 ms | 2032 ms |
+| expansion     | painted |  flush |   resize |   chunk |   **locked** | buildImage |  total |
+| ------------- | ------: | -----: | -------: | ------: | -----------: | ---------: | -----: |
+| 100² → 200²   |    100% | 0.1 ms |   5.9 ms |  0.4 ms |   **6.5 ms** |     7.7 ms |  14 ms |
+| 500² → 700²   |    100% | 0.1 ms |  99.5 ms |  1.0 ms | **100.6 ms** |    24.7 ms | 125 ms |
+| 500² → 1000²  |    100% | 0.1 ms |  83.2 ms |  1.0 ms |  **84.3 ms** |    25.9 ms | 110 ms |
+| 1000² → 1224² |     10% | 0.0 ms |  47.7 ms |  0.3 ms |  **48.0 ms** |    14.9 ms |  63 ms |
+| 1000² → 1224² |     50% | 0.0 ms | 220.0 ms |  8.1 ms | **228.2 ms** |    50.6 ms | 279 ms |
+| 1000² → 1224² |    100% | 0.1 ms | 434.8 ms | 10.6 ms | **445.5 ms** |    97.6 ms | 543 ms |
+| 1100² → 1224² |    100% | 0.1 ms | 436.2 ms | 10.5 ms | **446.8 ms** |   114.9 ms | 562 ms |
 
-¹ GC outlier; every other row is ~200 ms.
+Against the first version of this table — same machine, same cases — the locked
+window at the cap went from **1,613 ms to 445 ms**, and the phase that wrote the
+chunk from **987 ms to 10.6 ms**. Two changes did it, and they are different in
+kind:
 
-`resize` costs the same at 10%, 50% and 100% painted — it scales with the **new
-canvas area**, not with how much art exists. Only the keyframe phase tracks the
-painted fraction. Anchor choice is irrelevant (606–784 ms across all five, which
-is noise):
+- **The chunk stopped carrying the canvas.** A `Resize` is 17 bytes, so what was
+  the second-most expensive phase of an expansion is now a write and an fsync.
+  The 10.6 ms is the fsync of the _preceding_ delta's bytes, not encoding.
+- **`resize()` stopped re-addressing anything.** 626 ms → 435 ms at the cap,
+  from `pixels` becoming sparse (§5's own note below) and from a pixel naming a
+  coordinate rather than an offset into the canvas — an expansion no longer
+  rewrites a key per pixel, it moves the window.
+
+`resize` still scales with the **painted** count rather than the new area
+(47.7 ms at 10%, 434.8 ms at 100%), which is `Map` growth and is inherent.
+Anchor choice remains irrelevant (643–827 ms in an isolated loop, which is
+noise):
 
 | anchor       | resize |
 | ------------ | -----: |
-| top-left     | 641 ms |
-| top-right    | 784 ms |
-| bottom-left  | 638 ms |
-| bottom-right | 627 ms |
-| center       | 606 ms |
+| top-left     | 827 ms |
+| top-right    | 763 ms |
+| bottom-left  | 643 ms |
+| bottom-right | 755 ms |
+| center       | 696 ms |
 
-### Expansion freezes the event loop
+### Expansion still freezes the event loop, for a quarter as long
 
-`resize()` is synchronous by design, and `sparsePixels()` + `RecordingChunk.encode`
-inside `writeResize()` are synchronous too. So an expansion is not "placements
-queue up" — it is the event loop stopping. Measured with a 5 ms heartbeat:
+`resize()` is synchronous by design. So an expansion is not "placements queue
+up" — it is the event loop stopping. Measured with a 5 ms heartbeat, fully
+painted, against the same table's earlier run:
 
-| expansion         |         wall | **worst single stall** | stalls >20 ms | total blocked |
-| ----------------- | -----------: | ---------------------: | ------------: | ------------: |
-| 200² → 400²       |       122 ms |              **91 ms** |             1 |         98 ms |
-| 500² → 700²       |       506 ms |             **429 ms** |             1 |        443 ms |
-| 700² → 1000²      |     1,037 ms |             **924 ms** |             1 |        936 ms |
-| **1000² → 1224²** | **1,962 ms** |           **1,756 ms** |         **1** |  **1,776 ms** |
+| expansion         |       wall | **worst single stall** | was (keyframe) |
+| ----------------- | ---------: | ---------------------: | -------------: |
+| 200² → 400²       |      36 ms |              **17 ms** |          91 ms |
+| 500² → 700²       |     117 ms |              **90 ms** |         429 ms |
+| 700² → 1000²      |     261 ms |             **213 ms** |         924 ms |
+| **1000² → 1224²** | **485 ms** |             **375 ms** |   **1,756 ms** |
 
-One uninterrupted **1.76 second** stall at the cap. Nothing runs during it:
-HTTP, WebSocket frames, pings, PoW handshakes. Given the frontend has a
-`CLIENT_ACK_TIMEOUT` close code, an expansion may be disconnecting clients.
-`buildImage` is the only part that does not block — sharp is off-thread, which
-is why wall (1,962 ms) exceeds blocked (1,776 ms).
+One 375 ms stall at the cap instead of 1.76 seconds. Still one uninterrupted
+stall — nothing runs during it — but it is now short enough that a client's
+`CLIENT_ACK_TIMEOUT` is not the thing to worry about. At 200² → 400² there is no
+stall over the 20 ms threshold at all.
 
 ### It was one line — and it is gone
 
@@ -262,8 +346,7 @@ for (let id = 0; id < width * height; id++) {
 ```
 
 One object plus a Map entry per pixel, allocated for every id whether or not
-anyone ever painted it. The same structure is behind the 190 B/px in §2 and the
-full-Map scan in §4.
+anyone ever painted it. The same structure is behind the 190 B/px in §2.
 
 ---
 
@@ -294,40 +377,30 @@ since the top 40 bits are identical for every pixel in the file.
 
 ## 6.5. What a mode that resizes the canvas costs the recording
 
-A `relocates` mode changes the canvas size as part of how its season is played,
-and **every size change writes a keyframe carrying the whole painted canvas**.
-Measured by writing one resize keyframe into a real `.mltn` and diffing the file
-size (Ryzen laptop, Bun 1.3.14):
+**Nothing worth measuring, as of the keyframe removal.** This section used to
+say the opposite, and the size of the correction is the point.
 
-| canvas  | painted | pixels | keyframe |  per pixel |
-| ------- | ------: | -----: | -------: | ---------: |
-| 100×100 |    100% |    10K |  215 KiB | **22.0 B** |
-| 100×100 |     25% |   2.5K |   54 KiB |     22.0 B |
-| 200×200 |    100% |    40K |  882 KiB |     22.6 B |
-| 320×320 |    100% |   102K |  2.3 MiB |     23.8 B |
+A `relocates` mode changes the canvas size as part of how its season is played.
+Every size change wrote a keyframe carrying the whole painted canvas — 22 B per
+painted pixel, measured — which for Inflation breathing between 96² and 100² at
+its default ceiling came to:
 
-It tracks the **painted** count, not the area - a quarter-painted canvas costs a
-quarter as much - which is the same sparseness `sparsePixels` always had and
-which §5's change made cheap to walk.
+| cut every | resizes/day | per day, **then** | per day, **now** |
+| --------- | ----------: | ----------------: | ---------------: |
+| 1 minute  |       1,440 |            300 MB |        **24 KB** |
+| 2 minutes |         720 |            150 MB |        **12 KB** |
+| 5 minutes |         288 |             60 MB |       **4.9 KB** |
 
-22 B/px against the 12.3 B/px a mode's _delta_ pixel costs (§7), because a
-keyframe carries an absolute id per pixel where a delta packs a run of them.
+A `Resize` is 17 bytes framed regardless of the canvas, so a three-day season at
+one cut per minute costs 73 KB of resize chunks against ~450 MB before. The
+conclusion that "the keyframes are the recording" is simply no longer true —
+the deltas are the recording again, as they always should have been.
 
-What that means for Inflation at its default 100×100 ceiling, breathing between
-96 and 100 as it does at equilibrium:
-
-| cut every | keyframes/day | per day (full canvas) |
-| --------- | ------------: | --------------------: |
-| 1 minute  |         1,440 |            **300 MB** |
-| 2 minutes |           720 |                150 MB |
-| 5 minutes |           288 |                 60 MB |
-
-A three-day season at two minutes is ~450 MB, against ~40 MB for the deltas of
-the same season. **The keyframes are the recording.** Two consequences worth
-stating before such a season is announced: the shrink delay is a storage knob as
-much as a gameplay one, and molten's per-resize video segment has to be dealt
-with (a single canvas scaled to a fixed frame) or a season produces thousands of
-segments.
+One consequence survives the change and still has to be dealt with before such a
+season is announced: **molten cuts a new video segment on every resize**, since
+an encoder cannot change frame size mid-stream. A thousand resizes is a thousand
+segments, whatever they cost on disk. The shrink delay stopped being a storage
+knob; it is still a rendering one.
 
 ---
 
@@ -618,6 +691,151 @@ the same at a 500 ms cooldown as at a 5 s one. Which is why the next thing to do
 is `server.publish` (§8): at 0.78 µs against 11.5 µs per client it is aimed
 exactly at the number that runs out here.
 
+## 9.5. The same harness, on Bun 1.4
+
+§9's numbers are pinned to Bun 1.3.14 (see the file header). Between then and
+now the devshell moved to 1.4.0, and §10 below — which measures the real
+server end to end — cannot isolate the engine bump from everything else it
+changes at the same time. This section can: it rebuilds §9's exact method
+(the real `broadcast()`/`setFanout()`/`PlacementPublisher`, no PoW, no auth, no
+canvas beyond a blank `CanvasService` to read colours off, clients placing
+once per cooldown, round-robin, unicast ack + queued to the publisher — same
+as `announce()`) as a bare `Bun.serve` harness, and runs it on 1.4.0 for a
+controlled before/after.
+
+One difference from §9's own harness, deliberately: this one's clients do not
+decode anything they receive (`onmessage` is empty). §9 already flagged its
+harness as sharing the machine with the server it measures; a client that also
+protobuf-decodes every `Batch` broadcast adds a second, client-side cost that
+scales with the same `clients × tick-rate` term the server pays, and confused
+an earlier, unrelated measurement in this repo's history (§10 below hits
+exactly that trap). A harness client that only has to hold a socket open is
+what keeps this section honest about which side is doing the work.
+
+| clients | offered | achieved (1.4.0)  | CPU (1.4.0) | achieved (1.3.14, §9) | CPU (1.3.14, §9) |
+| ------: | ------: | -----------------: | ----------: | ---------------------: | ----------------: |
+|   1,000 | 1,000/s |            1,000.7/s |       30.5% |                       — |                  — |
+|   2,000 | 2,000/s |            1,997.0/s |       59.4% |                       — |                  — |
+|   3,000 | 3,000/s |          **3,000.3/s** |   **85.4%** |                 2,989/s |            **104%** |
+|   5,000 | 5,000/s |            5,001.1/s |      100.0% |                 4,987/s |               101% |
+|   8,000 | 8,000/s | 5,842/s (**73%**) |       99.7% |     6,040/s (**75%**) |               100% |
+
+**Below the knee, 1.4.0 costs meaningfully less core.** At 3,000 clients — the
+one point where §9's own numbers show 1.3.14 just past full: 104% of a core to
+hold the offered rate — 1.4.0 holds the same rate at 85%. Whatever changed
+between the two Bun versions, it shows up as headroom before the ceiling, not
+as the ceiling moving.
+
+**The knee itself has not moved.** At 8,000 offered, 1.4.0 delivers 73% of it
+against 1.3.14's 75% — the same shape, within run-to-run noise, both already
+past 100% CPU. Writing a frame to a socket is a syscall either version of Bun
+makes the same way, and that is what saturates first.
+
+**Past ~9,900 clients, the harness stopped being able to ask the server
+anything.** The next stage (10,000) never finished ramping, and the orchestrator's
+plain HTTP `GET /stats` — an ordinary Fastify-free route, not a WebSocket frame
+— simply stopped getting answered. This is §9's own finding
+("a saturated tick does not yield at all") reproduced from the outside: once
+the fanout loop is the only thing the process's one thread has time for, *any*
+other work waiting on that thread stalls with it, including a plain HTTP
+request that has nothing to do with sockets. The real ceiling sits somewhere
+between 8,000 and 9,900; this run did not get a clean number for it, because
+the thing being measured stopped being able to report its own measurement.
+
+---
+
+## 10. Off the harness: the real dev server, not a clean one
+
+§8–§9 measure `broadcast()` and `PlacementPublisher` in isolation — "no PoW, no
+auth, no canvas", by design, to find the fanout's own ceiling. This section
+measures the opposite: `src/core/index.ts` itself, unmodified, behind the full
+stack §8's method note lists as excluded — origin check, PoW, `bindUser`'s
+socket-side equivalent, the real `sessions`/`users` lookups against the real
+dev MongoDB Atlas cluster, the real `CanvasService` and `RecordingService`.
+
+**Hardware:** same machine as §1–§9, but **Bun 1.4.0, not 1.3.14** — the
+devshell (`flake.nix`) moved between when those sections were written and this
+one. Nothing here isolates the engine bump from everything else that changed,
+so read every number in this section against §1–§9 as "newer Bun *and* a
+different thing being measured", not as a controlled comparison.
+
+**Method:** `bun run src/core/index.ts` (no `--watch`), talking to the real dev
+Atlas database. Clients are Bun's own `WebSocket`, several worker processes
+sharding the load, authenticating exactly as a browser would — solving the
+real PoW challenge, carrying a real `access_token` cookie whose JWT and
+session were minted straight into the `users`/`sessions` collections for the
+run and deleted after. Each client sets a unique `cf-connecting-ip` header,
+which the server believes unconditionally (see `AGENTS.md` on the
+`cloudflared`-only ingress assumption) — the same trust that makes
+`WEBSOCKET_MAX_CONNECTIONS_PER_IP` (25 here) a non-issue for a local load
+generator, without anything being spoofed past the server's actual security
+boundary.
+
+### Connection capacity: what an idle socket costs
+
+500 to ~12,000 concurrent sockets, each completing the full handshake and then
+sitting idle (a 45 s keepalive ping only, well under the 120 s `idleTimeout`),
+RSS sampled after a settle:
+
+| clients | RSS        | Δclients | Δrss      | ~KiB/client |
+| ------: | ---------: | -------: | --------: | -----------: |
+|     500 |  171.6 MiB |        — |         — |             — |
+|   1,500 |  173.1 MiB |    1,000 |  1.55 MiB |          1.6 |
+|   3,498 |  177.3 MiB |    1,998 |  4.24 MiB |          2.2 |
+|   6,480 |  188.6 MiB |    2,982 | 11.21 MiB |          3.9 |
+|   9,980 |  191.2 MiB |    3,500 |  2.68 MiB |          0.8 |
+|  11,979 |  193.1 MiB |    1,999 |  1.87 MiB |          1.0 |
+
+**~2.2 KiB/client on average**, 0 to ~12,000 — the base cost (Fastify, the
+loaded canvas, the Mongo pool) is ~172 MiB and holding a socket open barely
+moves it, because `AppSocket` is a thin wrapper and Bun's own buffers are
+allocated lazily. **Zero `ws.violation`s, zero lockouts, zero
+`ws.backpressure_drop`s** across the whole ramp — the PoW/origin/rate-limit
+stack adds no failures of its own at this connection count. This part of the
+run has no per-tick broadcast traffic in it, so it is not subject to the
+confound the next section runs into.
+
+### Real placements: dev logging vs prod logging, and what actually gates it
+
+Same shape as §9's table — clients placing once per cooldown (1,000 ms, this
+game's actual `cooldown`, not a harness constant), 15 s measurement window —
+but through the real `pixel.op.ts`, run twice: once as `.env` leaves it
+(`NODE_ENV=development`, so `pino-pretty` formats every `pixel.place` log line
+across several lines) and once with `NODE_ENV=production` (single-line JSON,
+same call site):
+
+| clients | dev achieved | dev CPU | prod achieved | prod CPU |
+| ------: | -----------: | ------: | -------------: | -------: |
+|   1,000 |      130.1/s |   25.8% |        123.1/s |    23.0% |
+|   2,000 |      147.7/s |   28.5% |        118.9/s |    29.8% |
+|   3,000 |      103.4/s |   36.7% |        134.6/s |    38.6% |
+|   4,000 |      134.4/s |   44.8% |        121.0/s |    49.1% |
+|   5,000 |      113.3/s |   52.2% |        121.7/s |    56.3% |
+|   6,000 |      112.8/s |   58.3% |        101.0/s |    61.7% |
+
+The two columns are the same run twice — **`pino-pretty` is not the
+bottleneck**, which was the working theory before this table existed. What
+sinks both of them the same way is visible in `ps`, not in either log format:
+at 6,000 clients the harness was **36 client processes summing ~340% CPU**
+against the server's **47% of one core**. §9 already named this failure mode
+for its own harness ("the clients share the machine... at 5,000+ the harness
+is near saturation itself") — it is worse here, because a real client (unlike
+§9's harness socket) is subscribed to the `canvas` topic and has to decode
+**every** `Batch` `PlacementPublisher` sends, not only its own correlated ack,
+so client-side decode cost scales with `clients × broadcast-tick-rate`, not
+just with what that client itself placed.
+
+**What this sub-experiment does and does not show.** It does not produce a
+server-side placements/s ceiling — both columns are measuring the harness's
+own saturation, not `pixel.op.ts`'s. It does cleanly show **zero
+`UserCooldownError`s, zero protocol violations, and no queue building up
+anywhere** at up to 6,000 concurrently-placing, fully-authenticated players
+against the real database, in both logging modes — the auth/session/cooldown
+path that §8–§9 explicitly exclude adds no failures of its own at this volume.
+A real ceiling on the placement path itself would need either a client that
+discards a `Batch` frame without decoding it, or load generated from more than
+one machine.
+
 ## Recommendations
 
 **Done:** the dirty flag and `compressionLevel: 6` (§3).
@@ -643,20 +861,16 @@ in exchange for refactoring the structure read on every single pixel placement.
 
 Revisit when one of these becomes true:
 
-- `MAX_CANVAS_AREA` is raised past ~2M — note §4 now puts the tagged ceiling
-  at ~2.2M, so this is nearer than it was;
+- `MAX_CANVAS_AREA` is raised past ~1.9M — §4 now puts the tagged ceiling
+  there, and a fully-tagged 2M-pixel canvas is over the chunk limit outright;
 - per-instance memory starts mattering (several canvases, tighter containers);
 - production shows `CLIENT_ACK_TIMEOUT` disconnects correlated with expansions.
 
-**If the expansion freeze itself is the problem**, the higher-leverage target is
-the keyframe encode (61% of the locked span), not the Map. The buffer can be
-built incrementally across microtasks and still written as one chunk — the
-format needs one chunk on disk, not one synchronous encode.
-
-A cheaper middle option for the Map: make it _sparse_ (only touched pixels).
-`blank()` becomes instant, which also helps every `canvas.reset()` at season
-start (~480 ms inside the lock in `start()`), and a 10%-painted expansion drops
-to ~60 ms. A fully-painted one does not improve.
+**The expansion freeze is a quarter of what it was** (§5: 1.76 s → 375 ms at
+the cap) and the chunk encode that was 61% of the locked span is 17 bytes. What
+is left is `Map` growth inside `resize()`, which is inherent to a structure
+keyed per painted pixel — the sparse-map option below was taken, and it is what
+the current numbers already include.
 
 Loading (§1) needs no work at any plausible season size.
 
@@ -691,7 +905,7 @@ Two candidates for the 10-minute memory, neither verified:
   this changeset). A change might not have been durably snapshotted for up to
   that long.
 
-Also note the ~2 s figure is bounded by `MAX_CANVAS_AREA`. The routes as
-originally written allowed 4096×4096 (16.7M pixels), where the pre-seed alone
-extrapolates to ~5.3 s of blocking, the keyframe to ~500 MB at the tagged rate
-(unreadable — 8× over the 64 MiB chunk limit), and the canvas to ~3 GB of RSS.
+Also note the figure is bounded by `MAX_CANVAS_AREA`. The routes as originally
+written allowed 4096×4096 (16.7M pixels), where the canvas alone is ~3 GB of
+RSS and a single full-canvas delta would be ~570 MB at the tagged rate —
+unreadable, 9× over the 64 MiB chunk limit (§4).

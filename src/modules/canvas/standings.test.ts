@@ -80,7 +80,7 @@ describe("tag standings", () => {
 
         const { tags } = await build(app);
 
-        expect(tags[0].disbanded).toBe(false);
+        expect(tags[0]!.disbanded).toBe(false);
     });
 
     test("still counts a dissolved tag's pixels as attributed", async () => {

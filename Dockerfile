@@ -1,4 +1,4 @@
-FROM oven/bun:1.3-alpine
+FROM oven/bun:1.4-alpine
 
 RUN apk add --no-cache libstdc++ libgcc
 

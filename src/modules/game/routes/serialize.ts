@@ -35,14 +35,14 @@ export function serializeGame(game: MongoGame) {
         canvas: {
             width: game.width,
             height: game.height,
-            /* Where this season's local (0, 0) sits relative to the canonical
-             * (0, 0) it started at - `canonical = local - origin`. A client
-             * that keeps a coordinate past an expansion (a shared link, a
-             * saved stencil) stores the canonical one and converts through
-             * this. Same defensive read as tagsEnabled: zero is what a
-             * document written before the field means. */
-            originX: game.originX ?? 0,
-            originY: game.originY ?? 0,
+            /* The canvas' top-left corner, in the coordinates a pixel is
+             * named by. With the size it says which part of the plane this
+             * season covers, which is what a client needs to place the served
+             * image and to tell a paintable coordinate from one off the edge.
+             * Same defensive read as tagsEnabled: zero is what a document
+             * written before the field means. */
+            minX: game.minX ?? 0,
+            minY: game.minY ?? 0,
         },
     };
 }

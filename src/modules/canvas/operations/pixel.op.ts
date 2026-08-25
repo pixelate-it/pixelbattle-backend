@@ -5,13 +5,12 @@ import type {
 } from "@core/websocket";
 // Leaf import: the barrel re-exports `./types` as types only, and this is a value.
 import { SOCKET_OPEN } from "@core/websocket/types";
-import { EntityNotFoundError } from "@core/errors/api";
 import { UserCooldownError, UserNotFoundError } from "@modules/users/errors.ws";
 import { PixelOutOfBoundsError } from "../errors.ws";
 import { GameNotRunningError } from "@modules/game/errors.ws";
 // Leaf import, not the barrel: the game module's routes import the canvas
 // module, so going through @modules/game would close an import cycle.
-import { GameStatus } from "@modules/game/entity";
+import { GameStatus } from "@modules/game";
 import { UserRole, type MongoUser } from "@modules/users";
 import { Envelope } from "@proto";
 import { metrics, translate } from "@utils";
@@ -19,6 +18,7 @@ import type { PlacementPublisher } from "../publisher";
 import type { TemporaryId } from "@utils";
 // Leaf import: the barrel pulls in the route tree, and this file is loaded from
 // the websocket plugin.
+import { pack } from "../coordinates";
 import { placementCooldown as cooldown } from "../cooldown";
 import { composePlacement } from "@modules/modes";
 import { expectCooldown, timingPenalty } from "./timing";
@@ -123,9 +123,9 @@ function announce({
     tid,
     publisher,
 }: {
-    pixel: { id: number; color: number };
+    pixel: { x: number; y: number; color: number };
     /** Pixels a mode added to this placement. Usually empty. */
-    extra: readonly { id: number; color: number }[];
+    extra: readonly { x: number; y: number; color: number }[];
     cooldownUntil: number | undefined;
     /** The envelope this answers. Nullable exactly as the wire type is. */
     correlationId: number | null | undefined;
@@ -152,8 +152,8 @@ function announce({
             }).finish(),
         );
 
-    publisher.add(pixel.id);
-    for (const one of extra) publisher.add(one.id);
+    publisher.add(pack(pixel.x, pixel.y));
+    for (const one of extra) publisher.add(pack(one.x, one.y));
 
     metrics.canvas.pixelsPlaced.inc(1 + extra.length);
 }
@@ -170,14 +170,15 @@ export const pixel: WebSocketOperation = {
         const { pixel } = message.client!;
         if (!pixel) return;
 
-        const { id, color } = pixel;
+        const { x, y, color } = pixel;
 
-        if (typeof id !== "number" || typeof color !== "number")
-            return console.error("Invalid pixel data");
         if (
-            id < 0 ||
-            id >= connection.app.canvas.width * connection.app.canvas.height
+            typeof x !== "number" ||
+            typeof y !== "number" ||
+            typeof color !== "number"
         )
+            return console.error("Invalid pixel data");
+        if (!connection.app.canvas.contains(x, y))
             throw new PixelOutOfBoundsError(
                 connection.app.canvas.width * connection.app.canvas.height - 1,
             );
@@ -194,7 +195,7 @@ export const pixel: WebSocketOperation = {
         const composed = composePlacement(
             connection.app.modes?.active() ?? [],
             connection.app.game.cooldown,
-            { id, color, user },
+            { x, y, color, user },
         );
 
         const cooldownUntil = charge(user, connection, composed.cooldown);
@@ -213,7 +214,8 @@ export const pixel: WebSocketOperation = {
         const tag = tagsEnabled ? user.tag : null;
 
         connection.app.canvas.setPixel({
-            id,
+            x,
+            y,
             color: composed.color,
             tag,
             author: user._id,
@@ -223,7 +225,8 @@ export const pixel: WebSocketOperation = {
          * extra is their placement too, just somewhere a mode decided. */
         for (const extra of composed.extra) {
             connection.app.canvas.setPixel({
-                id: extra.id,
+                x: extra.x,
+                y: extra.y,
                 color: extra.color,
                 tag,
                 author: user._id,
@@ -234,17 +237,20 @@ export const pixel: WebSocketOperation = {
          * chaining for the same reason stats is: the operation has to keep
          * working without the plugin. */
         connection.app.modes?.notify(
-            new Set([id, ...composed.extra.map((extra) => extra.id)]),
+            new Set([
+                pack(x, y),
+                ...composed.extra.map((extra) => pack(extra.x, extra.y)),
+            ]),
         );
 
-        /* Live season totals. Counted here because an overwritten pixel leaves
-         * no trace on the canvas, so "placed" has no other live source. The
+        /* Live season totals, and the live mirror of the bot-detection
+         * signals (plans/unsteady-hand-plan.md) - both keyed off this same
+         * placement. Counted here because an overwritten pixel leaves no
+         * trace on the canvas, so neither has any other live source. The
          * heat map is deliberately *not* counted here - it follows flushes, so
          * that it matches a replay of the recording (see LiveStats). Optional
          * chaining: the operation must keep working without the stats plugin. */
-        connection.app.stats?.live.record(user._id);
-
-        const { x, y } = connection.app.canvas.startPointXY(id);
+        connection.app.stats?.live.record(user._id, x, y, composed.color);
 
         connection.log.info(
             {
@@ -260,7 +266,7 @@ export const pixel: WebSocketOperation = {
         );
 
         announce({
-            pixel: { id, color: composed.color },
+            pixel: { x, y, color: composed.color },
             extra: composed.extra,
             cooldownUntil,
             correlationId: message.id,

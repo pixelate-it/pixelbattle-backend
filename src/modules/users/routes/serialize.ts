@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { pickBy } from "es-toolkit";
 // Leaf import - the users module must not depend on the whole tags barrel.
-import { serializeTagRef } from "@modules/tags/routes/serialize";
+import { serializeTagRef } from "@modules/tags";
 import type { MongoUser } from "../entity";
 
 /**

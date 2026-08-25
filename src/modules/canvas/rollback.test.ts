@@ -3,6 +3,7 @@ import Long from "long";
 import type { PixelData } from "@proto";
 import type { RecordingEvent } from "./reader";
 import { BLANK_COLOR, planRollback, type LiveCanvas } from "./rollback";
+import { pack, unpackX, unpackY } from "./coordinates";
 import type { PixelMeta } from "./types";
 
 const NOW = 1_700_000_000_000;
@@ -12,12 +13,14 @@ const BOT = 66n;
 const HUMAN = 7n;
 
 const px = (
-    id: number,
+    x: number,
+    y: number,
     color: number,
     author: bigint | null = null,
     tag: bigint | null = null,
 ): PixelData => ({
-    id,
+    x,
+    y,
     color,
     ...(author === null ? {} : { author: Long.fromBigInt(author) }),
     ...(tag === null ? {} : { tag: Long.fromBigInt(tag) }),
@@ -31,50 +34,68 @@ async function* stream(events: RecordingEvent[]) {
  * The sizing keyframe every recording opens with.
  *
  * Prepended unless a case supplies its own: a file without one is refused
- * structurally by every reader, since it is the only chunk that says how wide
- * the canvas is.
+ * structurally by every reader, since it is the only chunk that says how big
+ * the canvas is and where.
  */
 const OPENING: RecordingEvent = {
     type: "resize",
-    originX: 0,
-    originY: 0,
+    minX: 0,
+    minY: 0,
     at: CUTOFF - 3_600_000,
     width: 4,
     height: 4,
-    pixels: [],
 };
 
 /**
  * A live canvas built by applying every event, offender included - which is
  * what the real one is: the recording played back in full.
  */
-function liveFrom(events: RecordingEvent[], width = 4, height = 4): LiveCanvas {
+function liveFrom(events: RecordingEvent[]): LiveCanvas {
     const colors = new Map<number, number>();
     const metas = new Map<number, PixelMeta>();
 
+    let width = 0;
+    let height = 0;
+    let minX = 0;
+    let minY = 0;
+
     for (const event of events) {
-        /* A sized keyframe restates the whole canvas at new addressing, so the
-         * canvas after one is exactly what it carries - the same reason the
-         * plan reframes rather than merging. Without this the stand-in keeps
-         * pre-resize ids that name somewhere else now. */
+        /* A resize moves the window and nothing else. Every pixel keeps its
+         * coordinate, so the stand-in keeps them all - minus whatever a cut
+         * put outside, which is the only thing a resize can destroy. */
         if (event.type === "resize") {
-            colors.clear();
-            metas.clear();
+            width = event.width;
+            height = event.height;
+            minX = event.minX;
+            minY = event.minY;
+
+            for (const key of [...colors.keys()]) {
+                const x = unpackX(key);
+                const y = unpackY(key);
+
+                if (
+                    x < minX ||
+                    y < minY ||
+                    x >= minX + width ||
+                    y >= minY + height
+                ) {
+                    colors.delete(key);
+                    metas.delete(key);
+                }
+            }
         }
 
-        const pixels =
-            event.type === "delta"
-                ? event.changes
-                : event.type === "resize" || event.type === "keyframe"
-                  ? event.pixels
-                  : [];
+        const pixels = event.type === "delta" ? event.changes : [];
 
         for (const pixel of pixels) {
-            if (pixel.id == null) continue;
+            if (pixel.x == null || pixel.y == null) continue;
 
-            colors.set(pixel.id, pixel.color ?? BLANK_COLOR);
-            metas.set(pixel.id, {
-                id: pixel.id,
+            const key = pack(pixel.x, pixel.y);
+
+            colors.set(key, pixel.color ?? BLANK_COLOR);
+            metas.set(key, {
+                x: pixel.x,
+                y: pixel.y,
                 author: pixel.author ? BigInt(pixel.author.toString()) : null,
                 tag: pixel.tag ? BigInt(pixel.tag.toString()) : null,
                 placedAt: event.type === "delta" ? (event.at ?? null) : null,
@@ -83,10 +104,10 @@ function liveFrom(events: RecordingEvent[], width = 4, height = 4): LiveCanvas {
     }
 
     return {
-        width,
-        height,
-        getColor: (id) => colors.get(id) ?? BLANK_COLOR,
-        getPixel: (id) => metas.get(id),
+        contains: (x, y) =>
+            x >= minX && y >= minY && x < minX + width && y < minY + height,
+        getColor: (x, y) => colors.get(pack(x, y)) ?? BLANK_COLOR,
+        getPixel: (x, y) => metas.get(pack(x, y)),
     };
 }
 
@@ -94,17 +115,10 @@ const plan = (
     events: RecordingEvent[],
     offender: bigint,
     live?: LiveCanvas,
-    width = 4,
-    height = 4,
 ) => {
     const full = events[0]?.type === "resize" ? events : [OPENING, ...events];
 
-    return planRollback(
-        stream(full),
-        offender,
-        CUTOFF,
-        live ?? liveFrom(full, width, height),
-    );
+    return planRollback(stream(full), offender, CUTOFF, live ?? liveFrom(full));
 };
 
 describe("planRollback", () => {
@@ -113,12 +127,12 @@ describe("planRollback", () => {
             {
                 type: "delta",
                 at: CUTOFF - 60_000,
-                changes: [px(5, 0x112233, HUMAN)],
+                changes: [px(1, 1, 0x112233, HUMAN)],
             },
             {
                 type: "delta",
                 at: CUTOFF + 60_000,
-                changes: [px(5, 0x000000, BOT)],
+                changes: [px(1, 1, 0x000000, BOT)],
             },
         ];
 
@@ -126,7 +140,8 @@ describe("planRollback", () => {
 
         expect(restore).toEqual([
             {
-                id: 5,
+                x: 1,
+                y: 1,
                 color: 0x112233,
                 author: HUMAN,
                 tag: null,
@@ -142,7 +157,7 @@ describe("planRollback", () => {
                 {
                     type: "delta",
                     at: CUTOFF + 60_000,
-                    changes: [px(9, 0x000000, BOT)],
+                    changes: [px(1, 2, 0x000000, BOT)],
                 },
             ],
             BOT,
@@ -150,7 +165,8 @@ describe("planRollback", () => {
 
         expect(restore).toEqual([
             {
-                id: 9,
+                x: 1,
+                y: 2,
                 color: BLANK_COLOR,
                 author: null,
                 tag: null,
@@ -172,22 +188,22 @@ describe("planRollback", () => {
             {
                 type: "delta",
                 at: CUTOFF - 60_000,
-                changes: [px(5, 0xff0000, HUMAN)],
+                changes: [px(1, 1, 0xff0000, HUMAN)],
             },
             {
                 type: "delta",
                 at: CUTOFF + 10_000,
-                changes: [px(5, 0x000000, BOT)],
+                changes: [px(1, 1, 0x000000, BOT)],
             },
             {
                 type: "delta",
                 at: CUTOFF + 20_000,
-                changes: [px(5, 0x0000ff, HUMAN)],
+                changes: [px(1, 1, 0x0000ff, HUMAN)],
             },
             {
                 type: "delta",
                 at: CUTOFF + 30_000,
-                changes: [px(5, 0x000000, BOT)],
+                changes: [px(1, 1, 0x000000, BOT)],
             },
         ];
 
@@ -195,7 +211,8 @@ describe("planRollback", () => {
 
         expect(restore).toEqual([
             {
-                id: 5,
+                x: 1,
+                y: 1,
                 color: 0x0000ff,
                 author: HUMAN,
                 tag: null,
@@ -209,7 +226,7 @@ describe("planRollback", () => {
             {
                 type: "delta",
                 at: CUTOFF - 60_000,
-                changes: [px(5, 0x000000, BOT)],
+                changes: [px(1, 1, 0x000000, BOT)],
             },
         ];
 
@@ -225,9 +242,9 @@ describe("planRollback", () => {
                 at: CUTOFF + 10_000,
                 changes: [
                     // Placed 11s before the flush, so 1s *before* the cutoff.
-                    { ...px(0, 0x112233, BOT), offset: 11_000 },
+                    { ...px(0, 0, 0x112233, BOT), offset: 11_000 },
                     // Placed 5s before the flush, so after it.
-                    { ...px(1, 0x000000, BOT), offset: 5_000 },
+                    { ...px(1, 0, 0x000000, BOT), offset: 5_000 },
                 ],
             },
         ];
@@ -236,7 +253,8 @@ describe("planRollback", () => {
 
         expect(restore).toEqual([
             {
-                id: 1,
+                x: 1,
+                y: 0,
                 color: BLANK_COLOR,
                 author: null,
                 tag: null,
@@ -246,50 +264,55 @@ describe("planRollback", () => {
     });
 
     /**
-     * A resize keyframe is a snapshot, not a diff, so replaying it as written
-     * would import the offender's pixels straight back. The geometry is taken
-     * from it and the contents stay the replay's own, shifted by the change in
-     * origin - which is why a rollback now works through any number of resizes.
+     * This used to be impossible, and answered 409.
+     *
+     * A resize re-addressed every pixel, the anchor it used was nowhere in the
+     * file, and so the replay and the live canvas had no way to agree on what
+     * a given id meant. Now a coordinate is a coordinate on both sides, and a
+     * resize keyframe is just another chunk carrying pixels - the geometry it
+     * announces changes what the canvas *covers*, never what anything in it is
+     * called.
      */
-    test("follows the artwork through a resize", async () => {
+    test("rolls back through a resize", async () => {
         const events: RecordingEvent[] = [
             {
                 type: "resize",
-                originX: 0,
-                originY: 0,
+                minX: 0,
+                minY: 0,
                 at: CUTOFF - 120_000,
                 width: 4,
                 height: 4,
-                pixels: [],
             },
             {
                 type: "delta",
                 at: CUTOFF - 60_000,
-                // Canonical (1, 1) - local id 5 on a 4-wide canvas.
-                changes: [px(5, 0xff0000, HUMAN)],
+                changes: [px(1, 1, 0xff0000, HUMAN)],
             },
             {
                 type: "delta",
                 at: CUTOFF + 10_000,
-                changes: [px(5, 0x000000, BOT)],
+                changes: [px(1, 1, 0x000000, BOT)],
             },
             {
+                /* Grown up and to the left, so the canvas now reaches two
+                 * pixels past where the season started - and the artwork is
+                 * still at (1, 1), which is the whole point. It carries no
+                 * pixels: there is nothing to restate. */
                 type: "resize",
-                originX: 2,
-                originY: 2,
+                minX: -2,
+                minY: -2,
                 at: CUTOFF + 60_000,
                 width: 8,
                 height: 8,
-                // The same art, now local (3, 3) - id 27 on an 8-wide canvas.
-                pixels: [px(27, 0x000000, BOT)],
             },
         ];
 
-        const { restore } = await plan(events, BOT, undefined, 8, 8);
+        const { restore } = await plan(events, BOT);
 
         expect(restore).toEqual([
             {
-                id: 27,
+                x: 1,
+                y: 1,
                 color: 0xff0000,
                 author: HUMAN,
                 tag: null,
@@ -298,25 +321,26 @@ describe("planRollback", () => {
         ]);
     });
 
-    /* Diffing a replay against a canvas of another size would "restore" every
-     * pixel on it to nonsense, so it answers with nothing at all. */
-    test("says nothing when the replay and the canvas disagree on size", async () => {
-        const { restore } = await plan(
-            [
-                {
-                    type: "delta",
-                    at: CUTOFF + 60_000,
-                    changes: [px(9, 0x000000, BOT)],
-                },
-            ],
-            BOT,
+    /* A cut destroys pixels outright, so the replay can know about somewhere
+     * the canvas no longer has. Nothing to restore onto. */
+    test("skips a pixel the canvas no longer covers", async () => {
+        const events: RecordingEvent[] = [
             {
-                width: 16,
-                height: 16,
-                getColor: () => BLANK_COLOR,
-                getPixel: () => undefined,
+                type: "delta",
+                at: CUTOFF + 60_000,
+                changes: [px(1, 1, 0x000000, BOT)],
             },
-        );
+            {
+                type: "resize",
+                minX: 2,
+                minY: 2,
+                at: CUTOFF + 90_000,
+                width: 2,
+                height: 2,
+            },
+        ];
+
+        const { restore } = await plan([OPENING, ...events], BOT);
 
         expect(restore).toEqual([]);
     });

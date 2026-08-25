@@ -1,17 +1,18 @@
 import type { FastifyInstance } from "fastify";
 import { chunk } from "es-toolkit";
+import { unpackX, unpackY } from "@modules/canvas";
 import { config } from "@core/config";
 import { Envelope, type ModeState } from "@proto";
 import { LagMonitor } from "@utils";
 import { broadcast } from "@core/websocket";
 import { GameStatus } from "@modules/game/entity";
-import { BROADCAST_CHUNK, type CanvasAnchor } from "@modules/canvas/types";
+import { BROADCAST_CHUNK, type CanvasAnchor } from "@modules/canvas";
 import type { ModeId } from "@shared";
 import { systemAuthorFor } from "./authors";
 import { releasePixels } from "./release";
 import { Painter } from "./painter";
 import { MODES, MODE_ORDER } from "./registry";
-import type { BoundMode, GameMode, ModeContext, PreviousCanvas } from "./types";
+import type { BoundMode, GameMode, ModeContext } from "./types";
 
 interface Slot {
     bound: BoundMode;
@@ -257,11 +258,9 @@ export class ModeService {
         this.forEach((slot) => slot.bound.def.onRecover?.(slot.bound.ctx));
     }
 
-    /** The canvas grew: every id a mode holds now names a different pixel. */
-    public expand(previous: PreviousCanvas) {
-        this.forEach((slot) =>
-            slot.bound.def.onExpand?.(slot.bound.ctx, previous),
-        );
+    /** The canvas changed size. */
+    public expand() {
+        this.forEach((slot) => slot.bound.def.onExpand?.(slot.bound.ctx));
     }
 
     public end() {
@@ -548,9 +547,13 @@ export class ModeService {
                     timestamp: Date.now(),
                     server: {
                         batch: {
-                            pixels: frame.map((id) => ({
-                                id,
-                                color: canvas.getColor(id),
+                            pixels: frame.map((key) => ({
+                                x: unpackX(key),
+                                y: unpackY(key),
+                                color: canvas.getColor(
+                                    unpackX(key),
+                                    unpackY(key),
+                                ),
                             })),
                         },
                     },

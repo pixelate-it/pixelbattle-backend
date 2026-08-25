@@ -1,4 +1,4 @@
-import type { CanvasService } from "@modules/canvas/service";
+import type { CanvasService } from "@modules/canvas";
 
 /**
  * Hands a stopped mode's pixels back to nobody.
@@ -17,13 +17,14 @@ import type { CanvasService } from "@modules/canvas/service";
 export function releasePixels(canvas: CanvasService, author: bigint): number {
     let released = 0;
 
-    for (const [id, meta] of canvas.pixels) {
+    for (const [, meta] of canvas.pixels) {
         if (meta.author !== author) continue;
 
         canvas.setPixel(
             {
-                id,
-                color: canvas.getColor(id),
+                x: meta.x,
+                y: meta.y,
+                color: canvas.getColor(meta.x, meta.y),
                 author: null,
                 tag: null,
             },

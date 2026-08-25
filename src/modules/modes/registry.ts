@@ -94,17 +94,17 @@ const crossChecks: Partial<
 /**
  * Refuses a season whose canvas is not the size its modes need it to be.
  *
- * Only Inflation cares, and it cares absolutely. It runs the canvas between a
- * floor and a ceiling by resizing it centred, which moves the origin - and the
- * origin is a `uint32` on the wire, both here (`Canvas.origin_x`) and in
- * molten's `Keyframe`. So the canvas can never be cut *inside* the coordinate
- * space the season started in, which makes the season's starting size a hard
- * floor underneath the configured one.
+ * Only Inflation cares, and it cares absolutely: it runs the canvas between a
+ * floor and a ceiling of its own, so a season handed to it at any other size
+ * spends its opening minutes resizing towards a range the admin never watched
+ * it leave - every step of it a keyframe in the recording and a rebuilt image
+ * for every viewer.
  *
- * Schedule a 100x100 season with `startSide: 8` and nothing errors: the mode
- * simply never gets below 100, and an admin is left watching a mode that
- * ignores three quarters of its own configuration. Caught here instead, at the
- * one moment the size is still free to be anything.
+ * This used to be a harder rule than a tidiness one, back when the canvas
+ * could not be cut inside the space its season started in. That restriction is
+ * gone with the coordinate scheme that caused it; the check stays because a
+ * mode and its season disagreeing about the size is still a mistake, and this
+ * is the one moment the size is free to be anything.
  */
 export function checkSeasonSize(
     modes: readonly GameModeConfig[],

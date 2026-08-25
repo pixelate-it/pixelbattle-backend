@@ -1,13 +1,43 @@
 import type { Algorithm } from "fast-jwt";
 
+/**
+ * Whether this process is `bun test`.
+ *
+ * `bun test` sets `NODE_ENV=test` and its value wins over the `.env` the
+ * project ships - which matters, because **Bun loads that `.env` into every
+ * script in the project, the test runner included**. So a unit test does not
+ * get a blank environment: it gets the developer's real credentials, real
+ * database string and real webhook URLs unless something says otherwise.
+ *
+ * This is what says otherwise, for the one class of them that reaches the
+ * outside world on its own.
+ */
+const TESTING = import.meta.env.NODE_ENV === "test";
+
+/**
+ * Silences a webhook under the test runner.
+ *
+ * `lifecycle.test.ts` drives real `violation()` calls to prove the lockout
+ * escalates, and every run of the suite posted "IP заблокирован — 203.0.113.1"
+ * to the real Discord channel. That address is RFC 5737 documentation space,
+ * so the alerts were self-evidently fictional to anyone reading closely - and
+ * self-evidently noise to everyone else, which is worse: an alert channel that
+ * cries wolf is an alert channel nobody reads.
+ *
+ * Blanked here rather than stubbed per test, because the next test to trip a
+ * webhook should not have to remember. `DiscordWebhook.send` already treats an
+ * empty URL as a no-op.
+ */
+const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
+
 export const config = {
     database: import.meta.env.DATABASE!,
     webhook: {
-        moderation: import.meta.env.DISCORD_MODERATION_WEBHOOK_URL!,
+        moderation: webhookUrl(import.meta.env.DISCORD_MODERATION_WEBHOOK_URL),
         // Optional - anti-bot telemetry (lockouts, suspicious timing) posts
         // here, separate from the human-actioned moderation channel. Unset =
         // the security webhook silently no-ops (see DiscordWebhook.send).
-        security: import.meta.env.DISCORD_SECURITY_WEBHOOK_URL ?? "",
+        security: webhookUrl(import.meta.env.DISCORD_SECURITY_WEBHOOK_URL),
     },
     oauth2: {
         discord: {
@@ -87,6 +117,50 @@ export const config = {
         heatmapTtlMs: import.meta.env.STATS_HEATMAP_TTL_MS
             ? parseInt(import.meta.env.STATS_HEATMAP_TTL_MS)
             : 2_000,
+        /* How soon a reclaimed pixel (taken back from whoever just took it)
+         * counts as *fast* - see AuthorTally.fastReclaimCount in
+         * aggregate.ts. Still a placeholder, and Phase 5's calibration run
+         * (plans/unsteady-hand-plan.md) explains why it stays one: the one
+         * real season available to calibrate against has no per-pixel
+         * offset at all, so every reclaim's latency is quantised to the 15s
+         * flush window it was recorded in and fastReclaimCount reads 0 for
+         * every account regardless of this value. Needs a season recorded
+         * under the current format (which does write offsets) before this
+         * number means anything. */
+        reclaimFastThresholdMs: import.meta.env.STATS_RECLAIM_FAST_THRESHOLD_MS
+            ? parseInt(import.meta.env.STATS_RECLAIM_FAST_THRESHOLD_MS)
+            : 3_000,
+        /* SPRT (behavior.ts's sprtBehavior/sprtVerdict) - the only verdict
+         * this module still produces, for `LiveStats` rather than a
+         * persisted season row (see the "пост-план" note in
+         * plans/unsteady-hand-plan.md for why the persisted, Wilson-interval
+         * side was retired rather than kept alongside it). p0/p1 come from
+         * the same real percentiles Phase 5 measured against 88 accounts
+         * from the "Summer 2026" season rather than invented numbers: p0 is
+         * "ordinary but active" (reclaimRate's p75, runRate's median), p1 is
+         * the p90/outlier-gap bar that used to also be the Wilson flag's
+         * threshold. alpha/beta (false-positive/false-negative rate) are the
+         * standard 0.05 each - convention, not measurement. */
+        sprt: {
+            reclaimRateP0: import.meta.env.STATS_SPRT_RECLAIM_RATE_P0
+                ? parseFloat(import.meta.env.STATS_SPRT_RECLAIM_RATE_P0)
+                : 0.046, // p75 of reclaimCount/placed
+            reclaimRateP1: import.meta.env.STATS_SPRT_RECLAIM_RATE_P1
+                ? parseFloat(import.meta.env.STATS_SPRT_RECLAIM_RATE_P1)
+                : 0.115, // p90 of reclaimCount/placed
+            runRateP0: import.meta.env.STATS_SPRT_RUN_RATE_P0
+                ? parseFloat(import.meta.env.STATS_SPRT_RUN_RATE_P0)
+                : 0.947, // median of sameColorRuns/runOpportunities
+            runRateP1: import.meta.env.STATS_SPRT_RUN_RATE_P1
+                ? parseFloat(import.meta.env.STATS_SPRT_RUN_RATE_P1)
+                : 0.3, // between the one real outlier (0.101) and the next cluster (0.37+)
+            alpha: import.meta.env.STATS_SPRT_ALPHA
+                ? parseFloat(import.meta.env.STATS_SPRT_ALPHA)
+                : 0.05,
+            beta: import.meta.env.STATS_SPRT_BETA
+                ? parseFloat(import.meta.env.STATS_SPRT_BETA)
+                : 0.05,
+        },
     },
     tags: {
         /* How long after dissolving a tag its owner must wait before founding
@@ -218,12 +292,40 @@ export const config = {
                 : 2000,
             enforcePenalty: import.meta.env.PIXEL_TIMING_ENFORCE === "true",
         },
+        /* The global HTTP rate limit (`plugins.ts`'s `@fastify/rate-limit`
+         * registration), keyed by `getIpAddress()`. Left unset before, which
+         * meant the library's own default (1000 req/60s) applied invisibly -
+         * same numbers, but nobody deploying this could see or tune them
+         * without reading the dependency's source. Explicit now, following
+         * every other anti-abuse knob's idiom. */
+        rateLimit: {
+            max: import.meta.env.RATE_LIMIT_MAX
+                ? parseInt(import.meta.env.RATE_LIMIT_MAX)
+                : 1000,
+            windowMs: import.meta.env.RATE_LIMIT_WINDOW_MS
+                ? parseInt(import.meta.env.RATE_LIMIT_WINDOW_MS)
+                : 60_000,
+        },
         tokenEntropyBytes: 32,
     },
     recording: {
         // The season name lives on the game document now and reaches the
         // recording header through RecordingMeta, not from here.
         dir: import.meta.env.RECORDING_DIR ?? "./recordings",
+
+        /**
+         * How often a canvas snapshot is written beside the recording, so a
+         * restart replays only what came after it rather than the whole
+         * season. Zero disables it and boot goes back to a full replay.
+         *
+         * Boot costs about one second per 620,000 placements (BENCHMARKS §1),
+         * so this is what bounds it: five minutes of play, whatever the season
+         * has been doing for the last month. The cost of writing one is the
+         * canvas itself, which is why it is minutes rather than seconds.
+         */
+        snapshotMs: import.meta.env.RECORDING_SNAPSHOT_MS
+            ? parseInt(import.meta.env.RECORDING_SNAPSHOT_MS)
+            : 300_000,
     },
     avatars: {
         dir: import.meta.env.AVATARS_DIR ?? "./avatars",

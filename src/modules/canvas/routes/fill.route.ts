@@ -3,10 +3,11 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { FillOutOfBoundsError, FillTooLargeError } from "../errors";
 import { EndedError } from "@modules/game/errors";
 // Leaf import - see the note in operations/pixel.op.ts.
-import { GameStatus } from "@modules/game/entity";
+import { GameStatus } from "@modules/game";
 import { Envelope } from "@proto";
 import { getIpAddress, translate, webhook } from "@utils";
 import { broadcast } from "@core/websocket";
+import { pack } from "../coordinates";
 
 const MAX_FILL_AREA = 4096;
 
@@ -31,11 +32,16 @@ export const fill: RouteOptions<
             type: "object",
             required: ["startX", "startY", "endX", "endY", "color"],
             additionalProperties: false,
+            /* Unbounded integers on purpose: a coordinate is signed, and a
+             * season expanded left or up keeps a good part of its canvas in
+             * the negative. The floor of 0 that used to be here would refuse
+             * exactly the area an expansion added. The real bounds are the
+             * canvas' own window, checked below where it is known. */
             properties: {
-                startX: { type: "integer", minimum: 0 },
-                startY: { type: "integer", minimum: 0 },
-                endX: { type: "integer", minimum: 1 },
-                endY: { type: "integer", minimum: 1 },
+                startX: { type: "integer" },
+                startY: { type: "integer" },
+                endX: { type: "integer" },
+                endY: { type: "integer" },
                 color: { type: "integer", minimum: 0, maximum: 0xffffff },
             },
         },
@@ -53,11 +59,15 @@ export const fill: RouteOptions<
         if (request.server.game.status !== GameStatus.Running)
             throw new EndedError();
 
+        /* Against the canvas' window rather than its size: `end` is exclusive,
+         * so the last fillable coordinate is one inside the far corner. */
         if (
             startX >= endX ||
             startY >= endY ||
-            endX > canvas.width ||
-            endY > canvas.height
+            startX < canvas.minX ||
+            startY < canvas.minY ||
+            endX > canvas.minX + canvas.width ||
+            endY > canvas.minY + canvas.height
         )
             throw new FillOutOfBoundsError();
 
@@ -82,8 +92,7 @@ export const fill: RouteOptions<
          * be told about. */
         const filled = new Set<number>();
         for (let y = startY; y < endY; y++)
-            for (let x = startX; x < endX; x++)
-                filled.add(canvas.startPoint({ x, y }));
+            for (let x = startX; x < endX; x++) filled.add(pack(x, y));
 
         request.server.modes?.notify(filled);
 

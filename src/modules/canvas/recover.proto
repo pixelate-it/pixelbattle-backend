@@ -1,0 +1,133 @@
+syntax = "proto3";
+
+package pixelbattle.recover;
+
+// The window is the recording's own chunk, imported rather than restated: two
+// declarations that had to stay identical would eventually not, and the failure
+// would be a canvas that recovers into something subtly other than what was
+// recorded.
+import "record.proto";
+
+/**
+ * A canvas snapshot, written beside a recording so a restart does not have to
+ * replay it from byte 0.
+ *
+ * **Deliberately not part of the recording format**, and deliberately living
+ * here rather than anywhere that sounds shared. molten never reads this and no
+ * second implementation ever will - it is a cache belonging to one module's
+ * restart path, not a record of what a season was. In `molten/ore` it would
+ * have meant every future reader carrying a message it must never produce, and
+ * a coordinated three-repo release to change a cache.
+ *
+ * So it sits next to `record.ts`, which is the only thing that writes or reads
+ * it. A file format private to one module is that module's business, the same
+ * way its entity or its errors are.
+ *
+ * The file is `<recording>.recover`, so which recording it belongs to is a fact
+ * about its name rather than a field anyone can get wrong.
+ *
+ * Everything about it is disposable. Missing, stale, from another build, or
+ * simply not parsing - a reader throws it away and replays, and is merely
+ * slower. Nothing here can make a recovery *wrong*, only fast, which is what
+ * makes it safe to add to a path that already works.
+ *
+ * Chunk order, in the same length-prefixed framing a recording uses:
+ *
+ *     RecoverPoint   (the bookmark; also what makes this not a recording)
+ *     Resize         (the window)
+ *     Keyframe       (the contents; may repeat)
+ */
+message RecoverChunk {
+    oneof payload {
+        RecoverPoint point = 1;
+
+        /* The window, which is the recording's own chunk - a canvas is a canvas
+         * whichever file describes it. */
+        molten.ore.Resize resize = 2;
+
+        /* The contents, which are not. May repeat, because a canvas larger
+         * than one chunk can hold is split rather than refused. */
+        Contents contents = 3;
+    }
+}
+
+// A slice of the canvas. Several in a row are one canvas.
+message Contents {
+    repeated SnapshotPixel pixels = 1;
+}
+
+/**
+ * A pixel as a snapshot stores it.
+ *
+ * Almost a recording's `PixelData`, and deliberately not it. A `PixelData`
+ * carries `offset` - milliseconds *back from the chunk that holds it* - which
+ * is the right encoding inside a recording, where a delta spans one flush
+ * window and a relative varint costs 2-3 bytes against 7 for an absolute one.
+ *
+ * A snapshot is not a delta. It restates the whole canvas, so its times span
+ * the season so far, and `offset` is a `uint32`: ~49.7 days. Borrowing an
+ * encoding tuned for seconds to express months is what that ceiling actually
+ * was.
+ *
+ * So this carries the time absolutely, which makes the snapshot **lossless with
+ * respect to the canvas**: what the canvas held is what comes back, with
+ * nothing to reconstruct and no base to apply it against. It costs a few bytes
+ * per pixel in a file that is overwritten every few minutes and read once per
+ * restart.
+ */
+message SnapshotPixel {
+    sint32 x = 1;
+    sint32 y = 2;
+    uint32 color = 3;
+
+    uint64 author = 4;
+    uint64 tag = 5;
+
+    /**
+     * `PixelMeta.placedAt` as the canvas holds it, in epoch ms - zero for a
+     * pixel whose time nobody knows, which is the canvas' null.
+     *
+     * It was `sint64` while a negative value meant an upper bound. Nothing
+     * produces one now (see molten's README on `PixelData.offset`), so a
+     * signed encoding would only zigzag a value that is never negative.
+     */
+    uint64 placed_at = 6;
+}
+
+// Where in the recording this snapshot was taken, and what the writer knew
+// there. Always the first chunk.
+message RecoverPoint {
+    /**
+     * Bumped whenever anything here changes meaning; a reader discards a
+     * snapshot it does not match.
+     *
+     * The same lesson as the recording's own version gate, with a different
+     * answer: a recording that cannot be read is an error, a cache that cannot
+     * be read is a cache miss. Without it, a schema change would decode an old
+     * file *successfully* into the new shape, with fields silently defaulted -
+     * which for a byte offset means resuming in the middle of a chunk.
+     */
+    uint32 version = 1;
+
+    uint64 timestamp = 2;
+
+    /**
+     * Bytes into the recording, past the last chunk this snapshot accounts for.
+     * A reader seeks here and replays only what follows.
+     *
+     * Checked against the recording's real length before it is trusted: a crash
+     * leaves a half-written tail that `init()` truncates away, and truncation
+     * moves the end of the file *backwards* past an offset already recorded.
+     */
+    uint64 byte_offset = 3;
+
+    /**
+     * What `Footer.total_pixels_placed` would say if the recording ended here.
+     *
+     * Not a convenience. The writer accumulates that counter and a reader
+     * rebuilds it by replaying every delta - so a reader that skips deltas
+     * loses it, and the season's footer would under-report by however much the
+     * snapshot covered.
+     */
+    uint64 total_pixels_placed = 4;
+}

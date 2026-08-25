@@ -1,4 +1,5 @@
-import type { CanvasService } from "@modules/canvas/service";
+import { pack } from "@modules/canvas";
+import type { CanvasService } from "@modules/canvas";
 import { isSystemAuthor } from "./authors";
 import type { ExtraPixel } from "./types";
 
@@ -67,17 +68,18 @@ export class Painter {
             if (this.remaining <= 0) break;
 
             // Out of bounds, or a stale id from before an expansion.
-            if (!this.canvas.contains(pixel.id)) continue;
+            if (!this.canvas.contains(pixel.x, pixel.y)) continue;
 
             /* A blank pixel has no entry and belongs to nobody, which is
              * exactly what a mode is usually painting onto - reading absence
              * as "not on the canvas" would have stopped Infection spreading
              * anywhere it had not already been. */
-            const current = this.canvas.getPixel(pixel.id);
+            const current = this.canvas.getPixel(pixel.x, pixel.y);
             if (!this.mayWrite(current?.author ?? null)) continue;
 
             this.canvas.setPixel({
-                id: pixel.id,
+                x: pixel.x,
+                y: pixel.y,
                 color: pixel.color,
                 author: this.author,
                 /* Never a tag. A mode is not a team, and letting one carry a
@@ -86,7 +88,7 @@ export class Painter {
                 tag: null,
             });
 
-            this.written.add(pixel.id);
+            this.written.add(pack(pixel.x, pixel.y));
             this.remaining--;
             painted++;
         }

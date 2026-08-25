@@ -17,3 +17,10 @@ dist/
 *.pem
 recordings/
 scripts/*.json
+
+# Local working notes: plans are written for review in the editor, not shipped.
+plans/
+
+# Scratch artefacts that land in the repo root while poking at a canvas.
+/*.png
+/*.mltn

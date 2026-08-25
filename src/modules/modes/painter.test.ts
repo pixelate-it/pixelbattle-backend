@@ -1,38 +1,52 @@
 import { describe, expect, test } from "bun:test";
-import type { CanvasService } from "@modules/canvas/service";
-import type { PixelMeta } from "@modules/canvas/types";
+import type { CanvasService } from "@modules/canvas";
+import type { PixelMeta } from "@modules/canvas";
+import { pack } from "@modules/canvas";
 import { SYSTEM_AUTHORS } from "./authors";
 import { Painter } from "./painter";
 
 const PLAYER = 900_000_000_000_000_001n;
 
+/** The fixture canvas is 4x4 at the origin, so a cell index is a coordinate. */
+const WIDTH = 4;
+const at = (cell: number) => ({ x: cell % WIDTH, y: Math.floor(cell / WIDTH) });
+
 /** Just enough canvas for ownership and bounds. */
 function fakeCanvas(owners: (bigint | null)[]) {
     const pixels = new Map<number, PixelMeta>(
-        owners.map((author, id) => [
-            id,
-            { id, author, tag: null, placedAt: null },
-        ]),
+        owners.map((author, cell) => {
+            const { x, y } = at(cell);
+
+            return [pack(x, y), { x, y, author, tag: null, placedAt: null }];
+        }),
     );
 
-    const writes: { id: number; color: number; author: bigint | null }[] = [];
+    const writes: {
+        x: number;
+        y: number;
+        color: number;
+        author: bigint | null;
+    }[] = [];
 
     return {
         writes,
         canvas: {
-            getPixel: (id: number) => pixels.get(id),
+            getPixel: (x: number, y: number) => pixels.get(pack(x, y)),
             /* Bounds, which used to be answered by whether the map held an
              * entry - it no longer does, since a blank pixel has none. */
-            contains: (id: number) => id >= 0 && id < 16,
+            contains: (x: number, y: number) =>
+                x >= 0 && y >= 0 && x < WIDTH && y < WIDTH,
             setPixel: (pixel: {
-                id: number;
+                x: number;
+                y: number;
                 color: number;
                 author: bigint | null;
                 tag: bigint | null;
             }) => {
                 writes.push(pixel);
-                pixels.set(pixel.id, {
-                    id: pixel.id,
+                pixels.set(pack(pixel.x, pixel.y), {
+                    x: pixel.x,
+                    y: pixel.y,
                     author: pixel.author,
                     tag: pixel.tag,
                     placedAt: 0,
@@ -42,7 +56,7 @@ function fakeCanvas(owners: (bigint | null)[]) {
     };
 }
 
-const px = (id: number) => ({ id, color: 0x4b2d5e });
+const px = (cell: number) => ({ ...at(cell), color: 0x4b2d5e });
 
 describe("Painter", () => {
     test("refuses to paint at all without a mode holding the brush", () => {
@@ -64,7 +78,11 @@ describe("Painter", () => {
         painter.bind(SYSTEM_AUTHORS.infection, new Set());
 
         expect(painter.paint([px(0), px(1), px(2)])).toBe(3);
-        expect(writes.map((write) => write.id)).toEqual([0, 1, 2]);
+        expect(writes.map((write) => [write.x, write.y])).toEqual([
+            [0, 0],
+            [1, 0],
+            [2, 0],
+        ]);
         expect(
             writes.every((write) => write.author === SYSTEM_AUTHORS.infection),
         ).toBe(true);
@@ -117,13 +135,13 @@ describe("Painter", () => {
         expect(painter.paint([px(2)])).toBe(0);
     });
 
-    test("skips an id the canvas does not have", () => {
+    test("skips a coordinate the canvas does not have", () => {
         const { canvas } = fakeCanvas([null]);
 
         const painter = new Painter(canvas, 10);
         painter.bind(SYSTEM_AUTHORS.infection, new Set());
 
-        expect(painter.paint([px(99)])).toBe(0);
+        expect(painter.paint([{ x: 99, y: 99, color: 0x4b2d5e }])).toBe(0);
     });
 
     /* A mode is not a team. Letting one carry a tag would put the season's tag

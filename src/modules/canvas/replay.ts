@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import type { PixelData } from "@proto";
 import {
     pixelPlacedAt,
     readRecording,
@@ -34,6 +35,8 @@ interface Checkpoint {
     offset: number;
     width: number;
     height: number;
+    minX: number;
+    minY: number;
     colors: Uint8ClampedArray;
 }
 
@@ -54,6 +57,12 @@ export class ReplaySession {
     private colors = new Uint8ClampedArray(0);
     private width = 0;
     private height = 0;
+
+    /* Where the canvas' top-left corner sits, in the coordinates the pixels
+     * are named by. A rendered frame is a rectangle and has to be indexed by
+     * row and column, so this is what turns one into the other. */
+    private minX = 0;
+    private minY = 0;
 
     /** Timestamp the cursor currently represents. */
     private at = 0;
@@ -146,22 +155,21 @@ export class ReplaySession {
         let sinceCheckpoint = this.checkpoints.at(-1)?.at ?? -Infinity;
 
         for await (const { event, offset, size } of this.events(start)) {
-            /* A keyframe stamped after the target belongs to the future of the
-             * moment being rendered - applying it would resize the canvas (or
-             * repaint it) to a state that did not exist yet. Stop, exactly as
-             * for a late delta.
+            /* A resize stamped after the target belongs to the future of the
+             * moment being rendered - applying it would move the canvas to a
+             * state that did not exist yet. Stop, exactly as for a late delta.
              *
              * Unless nothing has established a size yet, in which case this is
-             * the recording's opening keyframe: the one chunk that says how big
+             * the recording's opening resize: the one chunk that says how big
              * the canvas is, and the only thing standing between a target and a
              * canvas of no area at all. The scrubber dragged to the very start
              * of the season lands exactly there - a game's startedAt is a
              * moment or two earlier than the first thing written for it - and
              * what came back was not an empty frame but a 500, because sharp
              * cannot encode a 0x0 image. That season opens blank anyway, so
-             * honouring a keyframe a few milliseconds early costs nothing. */
+             * honouring a resize a few milliseconds early costs nothing. */
             if (
-                (event.type === "resize" || event.type === "keyframe") &&
+                event.type === "resize" &&
                 event.at !== null &&
                 event.at > target &&
                 this.width !== 0
@@ -170,21 +178,7 @@ export class ReplaySession {
             }
 
             if (event.type === "resize") {
-                /* A sized keyframe rebuilds from blank and carries everything
-                 * that survives, so the old buffer is simply replaced. */
-                this.width = event.width;
-                this.height = event.height;
-                this.colors = new Uint8ClampedArray(
-                    this.width * this.height * 3,
-                ).fill(255);
-
-                this.apply(event.pixels);
-                this.offset = offset + size;
-                continue;
-            }
-
-            if (event.type === "keyframe") {
-                this.apply(event.pixels);
+                this.reframe(event);
                 this.offset = offset + size;
                 continue;
             }
@@ -244,6 +238,8 @@ export class ReplaySession {
             this.colors = new Uint8ClampedArray(0);
             this.width = 0;
             this.height = 0;
+            this.minX = 0;
+            this.minY = 0;
             this.at = 0;
             this.offset = 0;
             return;
@@ -251,6 +247,8 @@ export class ReplaySession {
 
         this.width = chosen.width;
         this.height = chosen.height;
+        this.minX = chosen.minX;
+        this.minY = chosen.minY;
         this.colors = new Uint8ClampedArray(chosen.colors);
         this.at = chosen.at;
         this.offset = chosen.offset;
@@ -262,6 +260,8 @@ export class ReplaySession {
             offset: this.offset,
             width: this.width,
             height: this.height,
+            minX: this.minX,
+            minY: this.minY,
             colors: new Uint8ClampedArray(this.colors),
         });
 
@@ -276,12 +276,69 @@ export class ReplaySession {
         }
     }
 
-    private apply(pixels: { id?: number | null; color?: number | null }[]) {
-        for (const pixel of pixels) {
-            if (pixel.id == null || pixel.color == null) continue;
+    /**
+     * Moves the frame onto a new window, keeping what is still inside it.
+     *
+     * The mirror of `CanvasService.reframe`, and the reason a Resize chunk can
+     * carry no pixels: everything already rendered keeps its coordinate, so
+     * only the rectangle it is drawn into moves.
+     */
+    private reframe(to: {
+        width: number;
+        height: number;
+        minX: number;
+        minY: number;
+    }) {
+        const colors = new Uint8ClampedArray(to.width * to.height * 3).fill(
+            255,
+        );
 
-            const index = pixel.id * 3;
-            if (index < 0 || index + 2 >= this.colors.length) continue;
+        const shiftX = this.minX - to.minX;
+        const shiftY = this.minY - to.minY;
+
+        for (let row = 0; row < this.height; row++) {
+            const movedRow = row + shiftY;
+            if (movedRow < 0 || movedRow >= to.height) continue;
+
+            /* Clipped per axis before the copy: a row hanging off one side is
+             * trimmed, not dropped - a cut on one axis only would otherwise
+             * lose rows it kept every pixel of. */
+            const from = Math.max(0, -shiftX);
+            const until = Math.min(this.width, to.width - shiftX);
+            if (until <= from) continue;
+
+            const src = (row * this.width + from) * 3;
+            const dst = (movedRow * to.width + from + shiftX) * 3;
+
+            colors.set(
+                this.colors.subarray(src, src + (until - from) * 3),
+                dst,
+            );
+        }
+
+        this.width = to.width;
+        this.height = to.height;
+        this.minX = to.minX;
+        this.minY = to.minY;
+        this.colors = colors;
+    }
+
+    private apply(pixels: PixelData[]) {
+        for (const pixel of pixels) {
+            if (pixel.x == null || pixel.y == null || pixel.color == null)
+                continue;
+
+            const column = pixel.x - this.minX;
+            const row = pixel.y - this.minY;
+
+            /* Per axis, not against the buffer length: an x past the right
+             * edge still lands inside the array, one row down, so a single
+             * bounds check would smear it along the left edge rather than
+             * drop it. */
+            if (column < 0 || row < 0) continue;
+            if (column >= this.width || row >= this.height) continue;
+
+            const index = (row * this.width + column) * 3;
 
             const [r, g, b] = translate.number(pixel.color);
 

@@ -6,7 +6,7 @@ import Long from "long";
 import type { FastifyInstance } from "fastify";
 import { RecordingChunk } from "@proto";
 import { config } from "@core/config";
-import { GameStatus, type MongoGame } from "@modules/game/entity";
+import { GameStatus, type MongoGame } from "@modules/game";
 import { achievements } from "./achievements";
 import { StatsService } from "./service";
 import type { MongoUserSeasonStats, MongoUserStats } from "./entity";
@@ -34,26 +34,22 @@ async function writeRecording(
 ) {
     const chunks: RecordingChunk[] = [
         RecordingChunk.create({
+            timestamp: Long.fromNumber(NOW),
             header: {
                 version: 3,
                 name: "Season",
                 startedAt: Long.fromNumber(NOW),
             },
         }),
+        // The window, which every recording declares as its second chunk.
         RecordingChunk.create({
-            keyframe: {
-                timestamp: Long.fromNumber(NOW),
-                pixels: [],
-                width: 4,
-                height: 4,
-            },
+            timestamp: Long.fromNumber(NOW),
+            resize: { width: 4, height: 4, minX: 0, minY: 0 },
         }),
         ...deltas.map((delta) =>
             RecordingChunk.create({
-                delta: {
-                    timestamp: Long.fromNumber(delta.at),
-                    changes: delta.changes as never,
-                },
+                timestamp: Long.fromNumber(delta.at),
+                delta: { changes: delta.changes as never },
             }),
         ),
     ];
@@ -79,8 +75,8 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     cooldown: 500,
     width: 4,
     height: 4,
-    originX: 0,
-    originY: 0,
+    minX: 0,
+    minY: 0,
     startsAt: new Date(NOW),
     endsAt: null,
     startedAt: new Date(NOW),
@@ -239,8 +235,10 @@ const makeService = (app: FastifyInstance) =>
 const PLAYER = 900_000_000_000_000_000n;
 const who = (n: bigint) => PLAYER + n;
 
-const px = (id: number, author: bigint, tag: bigint | null = null) => ({
-    id,
+const px = (x: number, author: bigint, tag: bigint | null = null) => ({
+    // Every fixture here paints along row 0; only the counts matter.
+    x,
+    y: 0,
     color: 0x112233,
     author: Long.fromBigInt(author),
     ...(tag === null ? {} : { tag: Long.fromBigInt(tag) }),

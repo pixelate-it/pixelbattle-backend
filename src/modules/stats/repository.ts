@@ -90,6 +90,7 @@ export class SeasonStatsRepository extends BaseRepository<MongoUserSeasonStats> 
                                         tag: row.tag,
                                         rank: row.rank,
                                         achievements: row.achievements,
+                                        behavior: row.behavior,
                                     },
                                     $setOnInsert: {
                                         _id: snowflake.generate(),

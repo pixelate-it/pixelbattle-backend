@@ -9,14 +9,14 @@
     "scripts": {
         "prod": "bun run src/core/index.ts",
         "dev": "bun --watch run src/core/index.ts",
-        "proto:generate": "pbjs --no-convert -t static-module -w es6 -p proto -p molten/ore -o src/proto/proto.js molten/ore/*.proto proto/common/v1/*.proto && pbts -o src/proto/proto.d.ts src/proto/proto.js",
-        "proto:generate:build": "pbjs --no-convert -t static-module -w es6 -p proto -p molten/ore -o src/proto/proto.js molten/ore/*.proto proto/common/v1/*.proto",
+        "proto:generate": "pbjs --no-convert -t static-module -w es6 -p proto -p molten/ore -p src/modules/canvas -o src/proto/proto.js molten/ore/*.proto proto/common/v1/*.proto src/modules/canvas/*.proto && pbts -o src/proto/proto.d.ts src/proto/proto.js",
+        "proto:generate:build": "pbjs --no-convert -t static-module -w es6 -p proto -p molten/ore -p src/modules/canvas -o src/proto/proto.js molten/ore/*.proto proto/common/v1/*.proto src/modules/canvas/*.proto",
         "typecheck": "tsc --noEmit",
         "test": "bun test"
     },
     "resolutions": {},
     "devDependencies": {
-        "@types/bun": "^1.3.14",
+        "@types/bun": "^1.4.0",
         "pino-pretty": "^13.1.3",
         "prettier": "^3.9.6",
         "protobufjs-cli": "^2.6.1"

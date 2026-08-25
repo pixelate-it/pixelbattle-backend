@@ -12,7 +12,12 @@ class TestError extends WebSocketError {
     }
 }
 
-const placement = { id: 7, color: 0x112233, user: {} } as unknown as Placement;
+const placement = {
+    x: 7,
+    y: 0,
+    color: 0x112233,
+    user: {},
+} as unknown as Placement;
 
 /** A mode with only the slots the test cares about. Everything else neutral. */
 function mode(def: Partial<GameMode<unknown>>): BoundMode {
@@ -144,7 +149,9 @@ describe("composePlacement", () => {
      */
     test("extra pixels go through the colour filters too", () => {
         const mirror = mode({
-            expandPlacement: (_ctx, p) => [{ id: p.id + 100, color: 0xabcdef }],
+            expandPlacement: (_ctx, p) => [
+                { x: p.x + 100, y: p.y, color: 0xabcdef },
+            ],
         });
         const clampToBlack = mode({ filterColor: () => 0x000000 });
 
@@ -154,7 +161,7 @@ describe("composePlacement", () => {
             placement,
         );
 
-        expect(result.extra).toEqual([{ id: 107, color: 0x000000 }]);
+        expect(result.extra).toEqual([{ x: 107, y: 0, color: 0x000000 }]);
     });
 
     /* The replacing slot exists for modes that swap the mechanic rather than
