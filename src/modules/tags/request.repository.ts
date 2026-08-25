@@ -1,12 +1,12 @@
-import { BaseRepository, dropIndexIfExists } from "@core/database";
+import { MongoBaseRepository, dropIndexIfExists } from "@core/database";
 import type { Collection } from "mongodb";
 import { snowflake } from "@utils";
 import { TagRequestStatus, type MongoTagRequest } from "./entity";
 
-export class TagRequestRepository extends BaseRepository<MongoTagRequest> {
+export class TagRequestRepository extends MongoBaseRepository<MongoTagRequest> {
     protected constructor(collection: Collection<MongoTagRequest>) {
         /* Only the primary key. Neither `tag` nor `user` is unique per
-         * document, and BaseRepository's secondary keys store a single pointer
+         * document, and MongoBaseRepository's secondary keys store a single pointer
          * each - see BanRepository's note about `player`. */
         super(collection, ["_id"]);
     }

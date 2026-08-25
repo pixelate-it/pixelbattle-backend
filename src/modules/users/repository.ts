@@ -1,5 +1,5 @@
 import { randomInt } from "crypto";
-import { BaseRepository } from "@core/database";
+import { MongoBaseRepository } from "@core/database";
 import type { Collection, IndexDescription } from "mongodb";
 import { UserRole, type MongoUser } from "./entity";
 import { fitUsername, suffixUsername } from "./username";
@@ -12,7 +12,7 @@ const DUPLICATE_KEY = 11000;
 /** One try with the provider's own name, then a few suffixed attempts. */
 const UPSERT_ATTEMPTS = 5;
 
-export class UserRepository extends BaseRepository<MongoUser> {
+export class UserRepository extends MongoBaseRepository<MongoUser> {
     protected constructor(collection: Collection<MongoUser>) {
         super(collection, ["_id", "username"]);
     }

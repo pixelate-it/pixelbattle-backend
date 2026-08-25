@@ -1,4 +1,4 @@
-import { BaseRepository } from "@core/database";
+import { MongoBaseRepository } from "@core/database";
 import type { AnyBulkWriteOperation, Collection } from "mongodb";
 import { chunk } from "es-toolkit";
 import { snowflake } from "@utils";
@@ -8,10 +8,10 @@ import type { MongoUserSeasonStats, MongoUserStats } from "./entity";
 /** Bulk writes go out in batches this size rather than one huge command. */
 const BATCH = 500;
 
-export class SeasonStatsRepository extends BaseRepository<MongoUserSeasonStats> {
+export class SeasonStatsRepository extends MongoBaseRepository<MongoUserSeasonStats> {
     protected constructor(collection: Collection<MongoUserSeasonStats>) {
         /* Primary key only. Neither `user` nor `game` is unique per document,
-         * and BaseRepository's secondary keys hold a single pointer each - the
+         * and MongoBaseRepository's secondary keys hold a single pointer each - the
          * trap BanRepository documents for `player`. */
         super(collection, ["_id"]);
     }
@@ -143,7 +143,7 @@ export class SeasonStatsRepository extends BaseRepository<MongoUserSeasonStats> 
     }
 }
 
-export class UserStatsRepository extends BaseRepository<MongoUserStats> {
+export class UserStatsRepository extends MongoBaseRepository<MongoUserStats> {
     protected constructor(collection: Collection<MongoUserStats>) {
         super(collection, ["_id"]);
     }

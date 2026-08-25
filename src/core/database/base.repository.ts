@@ -1,17 +1,56 @@
 import type {
-    Collection,
-    Filter,
-    UpdateFilter,
-    FindOptions,
-    FindOneAndUpdateOptions,
-    Document,
-} from "mongodb";
+    Kysely,
+    Selectable,
+    Insertable,
+    Updateable,
+    Expression,
+    ExpressionBuilder,
+    SqlBool,
+} from "kysely";
 import { CacheManager } from "./base.cache";
 
-export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
-    protected cache = new CacheManager<T>();
+/**
+ * Either a plain equality filter (every key ANDed together, `null` compiled
+ * to `IS NULL`) or a raw Kysely expression-builder callback for anything a
+ * flat equality object can't express (`OR`, `<`, `IS NULL` mixed with other
+ * operators, ...). The plain-object form is also the only one the cache
+ * shortcut in `findOne` can recognise - a callback is opaque.
+ */
+export type WhereFilter<DB, TB extends keyof DB & string> =
+    | Partial<Selectable<DB[TB]>>
+    | ((eb: ExpressionBuilder<DB, TB>) => Expression<SqlBool>);
+
+/**
+ * Kysely's `where` is deliberately not typeable as one shared shape across
+ * select/update/delete query builders - each overloads it against its own
+ * table-alias type, and TypeScript won't accept a function generic enough to
+ * chain onto all three. Untyped here so the three query-building call sites
+ * below don't have to be; every caller re-asserts a concrete return type
+ * immediately, so this doesn't leak.
+ */
+function applyWhere(qb: any, filter: WhereFilter<any, any>): any {
+    if (typeof filter === "function") {
+        return qb.where(filter);
+    }
+
+    let result = qb;
+    for (const [key, value] of Object.entries(filter)) {
+        result =
+            value === null
+                ? result.where(key, "is", null)
+                : result.where(key, "=", value);
+    }
+    return result;
+}
+
+export class BaseRepository<
+    DB,
+    TB extends keyof DB & string,
+    K extends keyof Selectable<DB[TB]> = never,
+> {
+    protected cache = new CacheManager<Selectable<DB[TB]>>();
     private readonly primaryKey: K;
-    private readonly secondaryKeys: Exclude<keyof T, K>[];
+    private readonly secondaryKeys: Exclude<keyof Selectable<DB[TB]>, K>[];
 
     // Monotonic counter used to order cache writes by DB-response completion
     // time rather than by which call happens to resume first, so a write
@@ -20,12 +59,16 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
     private readonly docSeq = new Map<string, number>();
 
     constructor(
-        readonly collection: Collection<T>,
-        cacheKeys: (keyof T)[] = ["_id" as any],
+        protected readonly db: Kysely<DB>,
+        protected readonly table: TB,
+        cacheKeys: K[],
         protected readonly cacheTTL = 60000,
     ) {
-        this.primaryKey = cacheKeys[0] as K;
-        this.secondaryKeys = cacheKeys.slice(1) as Exclude<keyof T, K>[];
+        this.primaryKey = cacheKeys[0]!;
+        this.secondaryKeys = cacheKeys.slice(1) as unknown as Exclude<
+            keyof Selectable<DB[TB]>,
+            K
+        >[];
     }
 
     // === Вспомогательные методы кэша ===
@@ -34,7 +77,7 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
         return ++this.writeSeq;
     }
 
-    private masterKeyOf(document: T): string {
+    private masterKeyOf(document: Selectable<DB[TB]>): string {
         return `${String(this.primaryKey)}:${document[this.primaryKey]}`;
     }
 
@@ -45,7 +88,10 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
         return true;
     }
 
-    protected saveToCache(document: T | null, seq = this.nextSeq()): T | null {
+    protected saveToCache(
+        document: Selectable<DB[TB]> | null,
+        seq = this.nextSeq(),
+    ): Selectable<DB[TB]> | null {
         if (!document) return null;
 
         const masterKey = this.masterKeyOf(document);
@@ -67,7 +113,10 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
         return document;
     }
 
-    protected evictCache(document: T, seq = this.nextSeq()): void {
+    protected evictCache(
+        document: Selectable<DB[TB]>,
+        seq = this.nextSeq(),
+    ): void {
         const masterKey = this.masterKeyOf(document);
         if (!this.admitWrite(masterKey, seq)) return;
 
@@ -94,40 +143,45 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
      * deciding on `user.tag` would enforce a membership the database no longer
      * has, and the caller cannot tell the difference.
      */
-    public invalidate(documents: readonly T[]): void {
+    public invalidate(documents: readonly Selectable<DB[TB]>[]): void {
         // One sequence for the batch: they all belong to the same write.
         const seq = this.nextSeq();
 
         for (const document of documents) this.evictCache(document, seq);
     }
 
-    private resolveCached(value: T | string | null): T | null {
+    private resolveCached(
+        value: Selectable<DB[TB]> | string | null,
+    ): Selectable<DB[TB]> | null {
         if (
             typeof value === "string" &&
             value.startsWith(`${String(this.primaryKey)}:`)
         ) {
             const master = this.cache.get(value);
-            return master && typeof master === "object" ? (master as T) : null;
+            return master && typeof master === "object"
+                ? (master as Selectable<DB[TB]>)
+                : null;
         }
-        return value as T | null;
+        return value as Selectable<DB[TB]> | null;
     }
 
     // === Create методы ===
 
-    async insertOne(data: T): Promise<T> {
-        await this.collection.insertOne(data as any);
-        this.saveToCache(data);
-        return data;
+    async insertOne(data: Insertable<DB[TB]>): Promise<Selectable<DB[TB]>> {
+        await this.db
+            .insertInto(this.table)
+            .values(data as any)
+            .execute();
+        return this.saveToCache(data as unknown as Selectable<DB[TB]>)!;
     }
 
     // === Read методы ===
 
-    async findByField<F extends keyof T>(
+    async findByField<F extends keyof Selectable<DB[TB]> & string>(
         field: F,
-        value: T[F],
-        options?: FindOptions,
-    ): Promise<T | null> {
-        const key = `${String(field)}:${String(value)}`;
+        value: Selectable<DB[TB]>[F],
+    ): Promise<Selectable<DB[TB]> | null> {
+        const key = `${field}:${String(value)}`;
         const cached = this.cache.get(key);
         if (cached) return this.resolveCached(cached);
 
@@ -137,54 +191,78 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
         // not be able to out-rank that write's cache eviction just because
         // its response happened to arrive later.
         const seq = this.nextSeq();
-        const doc = await this.collection.findOne(
-            { [field]: value } as Filter<T>,
-            options,
+        const doc: Selectable<DB[TB]> | undefined = await (
+            this.db.selectFrom(this.table).selectAll() as any
+        )
+            .where(field, value === null ? "is" : "=", value)
+            .executeTakeFirst();
+
+        return this.saveToCache(
+            (doc ?? null) as Selectable<DB[TB]> | null,
+            seq,
         );
-        return this.saveToCache(doc as T | null, seq);
     }
 
-    async findById(id: T[K], options?: FindOptions): Promise<T | null> {
-        return this.findByField(this.primaryKey, id as any, options);
+    async findById(
+        id: Selectable<DB[TB]>[K],
+    ): Promise<Selectable<DB[TB]> | null> {
+        return this.findByField(this.primaryKey as any, id as any);
     }
 
-    async findOne(filter: Filter<T>, options?: FindOptions): Promise<T | null> {
-        const keys = Object.keys(filter);
-        if (keys.length === 1) {
-            const field = keys[0] as keyof T;
-            if (
-                field === this.primaryKey ||
-                this.secondaryKeys.includes(field as any)
-            ) {
-                const value = (filter as any)[field];
-                const key = `${String(field)}:${String(value)}`;
-                const cached = this.cache.get(key);
-                if (cached) return this.resolveCached(cached);
+    async findOne(
+        filter: WhereFilter<DB, TB>,
+    ): Promise<Selectable<DB[TB]> | null> {
+        if (typeof filter === "object") {
+            const keys = Object.keys(filter);
+            if (keys.length === 1) {
+                const field = keys[0] as keyof Selectable<DB[TB]>;
+                if (
+                    field === this.primaryKey ||
+                    this.secondaryKeys.includes(field as any)
+                ) {
+                    const value = (filter as any)[field];
+                    const key = `${String(field)}:${String(value)}`;
+                    const cached = this.cache.get(key);
+                    if (cached) return this.resolveCached(cached);
+                }
             }
         }
 
         const seq = this.nextSeq();
-        const doc = await this.collection.findOne(filter, options);
-        return this.saveToCache(doc as T | null, seq);
+        const doc: Selectable<DB[TB]> | undefined = await applyWhere(
+            this.db.selectFrom(this.table).selectAll(),
+            filter,
+        ).executeTakeFirst();
+
+        return this.saveToCache(
+            (doc ?? null) as Selectable<DB[TB]> | null,
+            seq,
+        );
     }
 
-    async countDocuments(filter: Filter<T> = {}): Promise<number> {
-        return this.collection.countDocuments(filter);
+    async countDocuments(filter: WhereFilter<DB, TB> = {}): Promise<number> {
+        const row: { count: unknown } | undefined = await applyWhere(
+            (this.db.selectFrom(this.table) as any).select(
+                (eb: ExpressionBuilder<DB, TB>) => eb.fn.countAll().as("count"),
+            ),
+            filter,
+        ).executeTakeFirst();
+
+        return Number(row?.count ?? 0);
     }
 
     // == Update методы ===
 
     async updateOne(
-        filter: Filter<T>,
-        update: UpdateFilter<T>,
-        options: FindOneAndUpdateOptions = { returnDocument: "after" },
-    ): Promise<T | null> {
-        const returnAfter = options.returnDocument !== "before";
-
-        const result = await this.collection.findOneAndUpdate(filter, update, {
-            ...options,
-            returnDocument: returnAfter ? "after" : "before",
-        });
+        filter: WhereFilter<DB, TB>,
+        data: Updateable<DB[TB]>,
+    ): Promise<Selectable<DB[TB]> | null> {
+        const result: Selectable<DB[TB]> | undefined = await applyWhere(
+            (this.db.updateTable(this.table) as any).set(data),
+            filter,
+        )
+            .returningAll()
+            .executeTakeFirst();
 
         if (!result) return null;
 
@@ -193,35 +271,39 @@ export class BaseRepository<T extends Document, K extends keyof T = "_id"> {
         // same document by DB-response order, not by JS scheduling order.
         const seq = this.nextSeq();
 
-        const targetDoc = result as T;
+        const targetDoc = result as Selectable<DB[TB]>;
         const masterKey = this.masterKeyOf(targetDoc);
 
         const cachedOld = this.cache.get(masterKey);
 
         if (cachedOld && typeof cachedOld === "object") {
-            this.evictCache(cachedOld as T, seq);
+            this.evictCache(cachedOld as Selectable<DB[TB]>, seq);
         } else if (this.admitWrite(masterKey, seq)) {
             this.cache.del(masterKey);
         }
 
-        if (returnAfter) {
-            this.saveToCache(targetDoc, seq);
-        }
+        this.saveToCache(targetDoc, seq);
 
         return targetDoc;
     }
 
     // === Delete методы ===
 
-    async deleteOne(filter: Filter<T>): Promise<T | null> {
-        const doc = await this.collection.findOne(filter);
+    async deleteOne(
+        filter: WhereFilter<DB, TB>,
+    ): Promise<Selectable<DB[TB]> | null> {
+        const doc: Selectable<DB[TB]> | undefined = await applyWhere(
+            this.db.selectFrom(this.table).selectAll(),
+            filter,
+        ).executeTakeFirst();
+
         if (!doc) return null;
 
-        const targetDoc = doc as T;
+        const targetDoc = doc as Selectable<DB[TB]>;
 
-        await this.collection.deleteOne({
-            [this.primaryKey]: targetDoc[this.primaryKey],
-        } as Filter<T>);
+        await (this.db.deleteFrom(this.table) as any)
+            .where(this.primaryKey, "=", targetDoc[this.primaryKey])
+            .execute();
 
         this.evictCache(targetDoc, this.nextSeq());
 

@@ -1,8 +1,8 @@
-import { BaseRepository } from "@core/database";
+import { MongoBaseRepository } from "@core/database";
 import type { Collection } from "mongodb";
 import type { MongoSession } from "./entity";
 
-export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
+export class SessionRepository extends MongoBaseRepository<MongoSession, "_id"> {
     protected constructor(collection: Collection<MongoSession>) {
         super(collection, ["_id", "token"]);
     }

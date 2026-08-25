@@ -1,9 +1,9 @@
-import { BaseRepository, dropIndexIfExists } from "@core/database";
+import { MongoBaseRepository, dropIndexIfExists } from "@core/database";
 import type { Collection } from "mongodb";
 import type { MongoBan } from "./entity";
 import { snowflake } from "@utils";
 
-export class BanRepository extends BaseRepository<MongoBan> {
+export class BanRepository extends MongoBaseRepository<MongoBan> {
     protected constructor(collection: Collection<MongoBan>) {
         // Only "_id" is cached: "player" is not unique (a player can have
         // many ban documents over time), so it can't safely back a

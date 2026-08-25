@@ -137,7 +137,7 @@ export async function disband(app: FastifyInstance, tag: MongoTag) {
         .find({ tag: tag._id })
         .toArray();
 
-    // BaseRepository has no updateMany, so this goes straight to the driver.
+    // MongoBaseRepository has no updateMany, so this goes straight to the driver.
     const { modifiedCount } = await app.repository.users.collection.updateMany(
         { tag: tag._id },
         { $set: { tag: null } },

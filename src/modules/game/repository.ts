@@ -1,10 +1,10 @@
-import { BaseRepository } from "@core/database";
+import { MongoBaseRepository } from "@core/database";
 import type { Collection, IndexDescription } from "mongodb";
 import { GameStatus, type MongoGame } from "./entity";
 
 const DISCORD_EVENT_INDEX = "discordEventId_1";
 
-export class GameRepository extends BaseRepository<MongoGame> {
+export class GameRepository extends MongoBaseRepository<MongoGame> {
     protected constructor(collection: Collection<MongoGame>) {
         // Only "_id" is cached: season names repeat across games, so "name"
         // can't safely back a single-entry secondary-key cache lookup.

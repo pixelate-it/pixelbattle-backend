@@ -1,4 +1,4 @@
-import { BaseRepository } from "@core/database";
+import { MongoBaseRepository } from "@core/database";
 import { escapeRegExp } from "es-toolkit";
 import type { Collection, IndexDescription } from "mongodb";
 import { snowflake } from "@utils";
@@ -47,7 +47,7 @@ export function nameSearchFilter(query: string) {
     };
 }
 
-export class TagRepository extends BaseRepository<MongoTag> {
+export class TagRepository extends MongoBaseRepository<MongoTag> {
     protected constructor(collection: Collection<MongoTag>) {
         /* Deliberately no "name" secondary cache key. It used to be one, but
          * names are matched case-insensitively now: "Bob" and "bob" are the
