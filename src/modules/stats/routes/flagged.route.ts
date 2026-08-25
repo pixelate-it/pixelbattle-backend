@@ -52,7 +52,7 @@ export const flagged: RouteOptions<
     Server,
     IncomingMessage,
     ServerResponse,
-    { Params: { id: string } }
+    { Params: { id: string }; Querystring: { limit?: number; skip?: number } }
 > = {
     method: "GET",
     url: "/seasons/:id/flagged",
@@ -74,6 +74,14 @@ export const flagged: RouteOptions<
                 },
             },
         },
+        querystring: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                limit: { type: "integer", minimum: 1, maximum: 100 },
+                skip: { type: "integer", minimum: 0, maximum: 100_000 },
+            },
+        },
     },
     config: {
         rateLimit: {
@@ -83,6 +91,7 @@ export const flagged: RouteOptions<
     },
     async handler(request, response) {
         const app = request.server;
+        const { limit = 25, skip = 0 } = request.query;
 
         const game =
             request.params.id === "current"
@@ -95,11 +104,22 @@ export const flagged: RouteOptions<
 
         const isLive = game.status === GameStatus.Running;
 
+        /* Both branches build the *full* flagged set before paging - the
+         * flags themselves are computed at read time (Wilson bound / SPRT
+         * verdict), not stored, so there is no query Mongo or LiveStats can
+         * run that returns "page 3 of the flagged ones" directly. Paging is
+         * what keeps the response - and `hydrate`'s $in - down to one page
+         * of players rather than the whole flagged set every time; a
+         * thousands-strong list rendered in full is what made the frontend
+         * slow to begin with. */
         if (isLive) {
+            const all = app.stats.live.flaggedLive();
+
             return response.code(200).send({
                 game: { _id: game._id, name: game.name, status: game.status },
                 live: true,
-                entries: await hydrate(app, app.stats.live.flaggedLive()),
+                total: all.length,
+                entries: await hydrate(app, all.slice(skip, skip + limit)),
             });
         }
 
@@ -107,7 +127,7 @@ export const flagged: RouteOptions<
             game._id,
         );
 
-        const entries = rows
+        const all = rows
             .map((row) => ({ user: row.user, ...serializeSeasonRow(row, true) }))
             .filter(
                 (row) =>
@@ -123,7 +143,8 @@ export const flagged: RouteOptions<
                 endedAt: game.endedAt,
             },
             live: false,
-            entries: await hydrate(app, entries),
+            total: all.length,
+            entries: await hydrate(app, all.slice(skip, skip + limit)),
         });
     },
 };
