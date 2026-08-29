@@ -7,6 +7,10 @@ import { sql, type Kysely } from "kysely";
  * from at boot if an existing database already violated it - Postgres's
  * `lower(name)` index is exact and correct from the first migration, so
  * there's no drop-and-recreate dance to port.
+ *
+ * `users.tag` gets its `REFERENCES` here too, same reasoning as `002_bans.ts`
+ * adding `users_banned_fk` once `bans` exists - `001_users.ts` couldn't
+ * declare it because this table didn't exist yet.
  */
 export async function up(db: Kysely<any>): Promise<void> {
     await db.schema
@@ -90,9 +94,15 @@ export async function up(db: Kysely<any>): Promise<void> {
         .where(sql.ref("status"), "=", 0)
         .unique()
         .execute();
+
+    await db.schema
+        .alterTable("users")
+        .addForeignKeyConstraint("users_tag_fk", ["tag"], "tags", ["id"])
+        .execute();
 }
 
 export async function down(db: Kysely<any>): Promise<void> {
+    await db.schema.alterTable("users").dropConstraint("users_tag_fk").execute();
     await db.schema.dropTable("tag_requests").execute();
     await db.schema.dropTable("tags").execute();
 }
