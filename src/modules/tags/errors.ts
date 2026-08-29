@@ -32,6 +32,24 @@ export class TagDisbandCooldownError extends ApiError {
     }
 }
 
+/**
+ * Renaming again too soon after the last rename.
+ *
+ * Unlike `TagDisbandCooldownError` this never blocks a tag's first rename -
+ * only a repeat within `config.tags.renameCooldownMs` of the last one - so the
+ * honest typo/rebrand path stays free. See that error's own note for why
+ * disbanding needs a cost at all.
+ */
+export class TagRenameCooldownError extends ApiError {
+    public statusCode = 429;
+    public message = "You renamed this tag recently - wait before renaming again";
+
+    constructor(until: number) {
+        super();
+        this.data = { until };
+    }
+}
+
 /** Acting on a tag you do not administer. */
 export class NotTagOwnerError extends ApiError {
     public statusCode = 403;

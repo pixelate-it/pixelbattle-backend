@@ -4,6 +4,7 @@ import type { MongoUser } from "@modules/users";
 import { snowflake } from "../generator";
 import * as translate from "../translate";
 import type { MongoBan } from "@modules/bans";
+import type { MongoTag } from "@modules/tags/entity";
 
 class ModerationWebhook extends DiscordWebhook {
     constructor() {
@@ -120,6 +121,84 @@ class ModerationWebhook extends DiscordWebhook {
                 },
             ],
             color: 0xf39051,
+        });
+    }
+
+    /**
+     * A tag's fields were changed, either by its owner (only ever worth a
+     * record when the change is a rename - see `TagRenameCooldownError`'s
+     * own note) or by a moderator overriding ownership (worth a record for
+     * any field, `requireOwnedOrModeratedTag`).
+     */
+    tagPatch({
+        actor,
+        tag,
+        owner,
+        changes,
+        viaModerator,
+    }: {
+        actor: MongoUser;
+        tag: MongoTag;
+        owner: MongoUser;
+        changes: { name?: string; joinMode?: number; color?: string | null };
+        viaModerator: boolean;
+    }) {
+        return this.send({
+            title: viaModerator ? "Тег изменён модератором" : "Тег переименован",
+            fields: [
+                {
+                    name: viaModerator ? "Модератор" : "Владелец",
+                    value: `ID: \`${actor.id}\`\nНик: \`${actor.username}\``,
+                },
+                {
+                    name: "Тег",
+                    value: [
+                        `ID: \`${tag.id}\``,
+                        `Было: \`${tag.name}\``,
+                        viaModerator &&
+                            `Владелец: \`${owner.username}\` (\`${owner.id}\`)`,
+                    ]
+                        .filter(Boolean)
+                        .join("\n"),
+                },
+                {
+                    name: "Изменения",
+                    value: Object.entries(changes)
+                        .map(([key, value]) => `${key}: \`${value}\``)
+                        .join("\n"),
+                },
+            ],
+            color: viaModerator ? 0xf3d651 : 0x51a5f3,
+        });
+    }
+
+    tagDisband({
+        moderator,
+        tag,
+        owner,
+    }: {
+        moderator: MongoUser;
+        tag: MongoTag;
+        owner: MongoUser;
+    }) {
+        return this.send({
+            title: "Тег расформирован модератором",
+            fields: [
+                {
+                    name: "Модератор",
+                    value:
+                        `ID: \`${moderator.id}\`\n` +
+                        `Ник: \`${moderator.username}\``,
+                },
+                {
+                    name: "Тег",
+                    value:
+                        `ID: \`${tag.id}\`\n` +
+                        `Название: \`${tag.name}\`\n` +
+                        `Владелец: \`${owner.username}\` (\`${owner.id}\`)`,
+                },
+            ],
+            color: 0xf35151,
         });
     }
 

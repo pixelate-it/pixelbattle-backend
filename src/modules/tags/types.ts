@@ -1,6 +1,7 @@
 import type { FastifyRequest } from "fastify";
 import { NotTagOwnerError } from "./errors";
 import { EntityNotFoundError } from "@core/errors/api";
+import { UserRole } from "@modules/users/entity";
 import { TagJoinMode, type MongoTag } from "./entity";
 
 export type TagFilter = Partial<Pick<MongoTag, "id" | "name">>;
@@ -86,4 +87,27 @@ export async function requireOwnedTag(
     if (tag.owner !== request.user!.id) throw new NotTagOwnerError();
 
     return tag;
+}
+
+/**
+ * As `requireOwnedTag`, but a moderator may act in the owner's place - for
+ * `PATCH`/`DELETE` only, where "act in the owner's place" means "rename or
+ * disband over a rules violation". Deliberately **not** shared by
+ * `transfer`/`requests`/`resolve-request`: handing a tag to a different
+ * owner or triaging its join queue is not a rules-violation response, and
+ * folding those into the same bypass would hand a moderator control of a
+ * tag's membership, not just its standing.
+ */
+export async function requireOwnedOrModeratedTag(
+    request: FastifyRequest,
+    id: string,
+): Promise<{ tag: MongoTag; viaModerator: boolean }> {
+    const tag = await requireTag(request, id);
+
+    const isOwner = tag.owner === request.user!.id;
+    const isModerator = request.user!.role >= UserRole.Moderator;
+
+    if (!isOwner && !isModerator) throw new NotTagOwnerError();
+
+    return { tag, viaModerator: !isOwner };
 }

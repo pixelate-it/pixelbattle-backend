@@ -197,6 +197,22 @@ export const config = {
         disbandCooldownMs: import.meta.env.TAG_DISBAND_COOLDOWN_MS
             ? parseInt(import.meta.env.TAG_DISBAND_COOLDOWN_MS)
             : 7 * 24 * 60 * 60 * 1000,
+
+        /**
+         * How long after renaming a tag its owner must wait to rename it
+         * again.
+         *
+         * Deliberately much shorter than `disbandCooldownMs`, and does not
+         * touch a tag's *first* rename ever - the honest typo/rebrand path
+         * above still costs nothing on the one rename that matters for it.
+         * What this bounds is repeated renaming, e.g. cycling a prominent
+         * tag's name back and forth to draw attention. It cannot stop a
+         * single well-timed rename by itself; that is what logging every
+         * rename to the moderation webhook is for.
+         */
+        renameCooldownMs: import.meta.env.TAG_RENAME_COOLDOWN_MS
+            ? parseInt(import.meta.env.TAG_RENAME_COOLDOWN_MS)
+            : 2 * 60 * 60 * 1000,
     },
     moderation: {
         rollback: {
