@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { config } from "@core/config";
+import { toJsonb } from "@core/database";
 import { LagMonitor, snowflake } from "@utils";
 import { broadcast } from "@core/websocket";
 import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
@@ -54,7 +55,7 @@ function serializeModesForUpdate<T extends { modes?: GameModeConfig[] }>(
 
     return {
         ...rest,
-        ...(modes !== undefined ? { modes: JSON.stringify(modes) } : {}),
+        ...(modes !== undefined ? { modes: toJsonb(modes) } : {}),
     };
 }
 
@@ -657,7 +658,7 @@ export class GameService {
 
         await this.app.repository.games.insertOne({
             ...game,
-            modes: JSON.stringify(game.modes),
+            modes: toJsonb(game.modes),
         });
 
         const discordEventId = await this.events.create(game);
@@ -1035,7 +1036,7 @@ export class GameService {
 
         await this.app.repository.games.insertOne({
             ...game,
-            modes: JSON.stringify(game.modes),
+            modes: toJsonb(game.modes),
         });
 
         this.app.log.info({ game: game.id.toString() }, "game.bootstrapped");
