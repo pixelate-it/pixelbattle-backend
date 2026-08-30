@@ -18,5 +18,5 @@ export function toJsonb<T>(value: T): string {
 
 /** `toJsonb`, but for a nullable JSONB column - `null`/`undefined` stay `null` rather than becoming the string `"null"`. */
 export function toJsonbOrNull<T>(value: T | null | undefined): string | null {
-    return value == null ? null : JSON.stringify(value);
+    return value == null ? null : toJsonb(value);
 }
