@@ -1,6 +1,6 @@
 FROM oven/bun:1.4-alpine
 
-RUN apk add --no-cache libstdc++ libgcc
+RUN apk add --no-cache libstdc++ libgcc tini
 
 WORKDIR /app
 
@@ -15,4 +15,11 @@ COPY proto ./proto
 
 RUN bun run proto:generate:build
 
+# Without an init, bun runs as PID 1 - and the kernel does not apply a
+# signal's default disposition to PID 1 unless it explicitly handles that
+# signal, which bun does not for SIGTERM. `docker stop`/`compose down` sends
+# SIGTERM, gets silently ignored, and waits out the full 10s grace period
+# before SIGKILL - every time. tini is a real child of PID 1 instead and
+# forwards the signal normally, so a stop is a stop.
+ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["bun", "run", "./src/core/index.ts"]
