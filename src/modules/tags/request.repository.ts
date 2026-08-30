@@ -72,15 +72,14 @@ export class TagRequestRepository extends BaseRepository<
         // Read first: the cache is evicted by document, not by filter.
         const pending = await this.findMany(filter);
 
-        const modifiedCount = await this.updateMany(filter, {
-            status: TagRequestStatus.Cancelled,
-            resolvedAt: new Date(),
-            resolvedBy: null,
-        });
-
-        // updateMany goes straight to the driver, so nothing else would.
-        this.invalidate(pending);
-
-        return modifiedCount;
+        return this.updateMany(
+            filter,
+            {
+                status: TagRequestStatus.Cancelled,
+                resolvedAt: new Date(),
+                resolvedBy: null,
+            },
+            pending,
+        );
     }
 }

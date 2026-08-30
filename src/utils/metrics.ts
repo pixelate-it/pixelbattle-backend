@@ -212,6 +212,29 @@ export const metrics = {
     game: {
         running: gauge("game_running", "1 while a season is running."),
     },
+    /* BaseRepository's in-memory cache, summed across every table's
+     * repository - see core/app/repository.ts, the one place that can see
+     * them all to bind these. Not split by table: this registry stays
+     * intentionally small, and "which table" is a debugging question a log
+     * line answers better than a permanent label would. */
+    db: {
+        cacheHits: counter(
+            "db_cache_hits_total",
+            "Repository reads served from memory, including a cached miss.",
+        ),
+        cacheMisses: counter(
+            "db_cache_misses_total",
+            "Repository reads that reached Postgres.",
+        ),
+        cacheEntries: gauge(
+            "db_cache_entries",
+            "Rows and cached misses currently held across every repository.",
+        ),
+        pendingWrites: gauge(
+            "db_cache_pending_writes",
+            "Keys BaseRepository's write-ordering guard is still tracking.",
+        ),
+    },
     process: {
         resident: gauge("process_resident_bytes", "Resident set size."),
     },

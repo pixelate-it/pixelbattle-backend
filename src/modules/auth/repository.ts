@@ -58,10 +58,18 @@ export class SessionRepository extends BaseRepository<
         return this.findOne({ token });
     }
 
-    /** Everything not presented in `maxAgeMs` - `SessionCleanupService`. */
+    /**
+     * Everything not presented in `maxAgeMs` - `SessionCleanupService`.
+     *
+     * "nothing-cached" rather than a read-then-invalidate: a session stale
+     * enough to sweep (`MAX_AGE_MS`, 30 days) is, by definition, one nothing
+     * has read recently enough for this repository's `cacheTTL` (60s) to
+     * still be holding it.
+     */
     async deleteStale(maxAgeMs: number): Promise<number> {
-        return this.deleteMany((eb) =>
-            eb("lastUsed", "<", new Date(Date.now() - maxAgeMs)),
+        return this.deleteMany(
+            (eb) => eb("lastUsed", "<", new Date(Date.now() - maxAgeMs)),
+            "nothing-cached",
         );
     }
 }

@@ -124,17 +124,21 @@ function makeApp(
                     [...userStore.values()].filter(
                         (user) => user.tag === filter.tag,
                     ).length,
+                // Mirrors the real repository method: reads its own members
+                // and invalidates them, rather than leaving that to the
+                // caller - see users/repository.ts's own note.
                 clearTagForMembers: async (tag: bigint) => {
-                    let modifiedCount = 0;
+                    const members = [...userStore.values()].filter(
+                        (user) => user.tag === tag,
+                    );
 
-                    for (const [id, user] of userStore) {
-                        if (user.tag !== tag) continue;
-
-                        userStore.set(id, { ...user, tag: null });
-                        modifiedCount++;
+                    for (const user of members) {
+                        userStore.set(user.id, { ...user, tag: null });
                     }
 
-                    return modifiedCount;
+                    invalidated.push(...members);
+
+                    return members.length;
                 },
             },
             tagRequests: {

@@ -56,12 +56,16 @@ export class UserRepository extends BaseRepository<
     /**
      * Clears `tag` for every current member, on disband.
      *
-     * Bulk write, so - like every other `updateMany` - the caller is the one
-     * who has to `invalidate()` what this touched; see `tags/service.ts`'s
-     * `disband`.
+     * Reads the members first so `updateMany` can invalidate them by the
+     * `tag` value they're about to lose - without this every member, the
+     * owner first among them, keeps reading back the disbanded tag for a
+     * full `cacheTTL`: the profile still shows it, `POST /tags` refuses with
+     * AlreadyInTag, and leaving fails because the database already says they
+     * left.
      */
     async clearTagForMembers(tag: bigint): Promise<number> {
-        return this.updateMany({ tag }, { tag: null });
+        const members = await this.findMany({ tag });
+        return this.updateMany({ tag }, { tag: null }, members);
     }
 
     async search(query: string) {

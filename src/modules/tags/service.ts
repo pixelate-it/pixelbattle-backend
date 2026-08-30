@@ -132,19 +132,8 @@ export async function disband(app: FastifyInstance, tag: MongoTag) {
         { disbandedAt: new Date(), memberCount: 0 },
     );
 
-    /* Read before the write, because the cache has to be evicted by document
-     * and the secondary keys have to be the ones it is actually holding. */
-    const members = await app.repository.users.findMany({ tag: tag.id });
-
+    // Reads its own members and invalidates them - see the method's own note.
     const modifiedCount = await app.repository.users.clearTagForMembers(tag.id);
-
-    /* Which the cache never hears about. Without this every member - the owner
-     * first among them - keeps reading back `tag: <disbanded id>` for a full
-     * TTL: the profile still shows the tag, `POST /tags` refuses with
-     * AlreadyInTag, and leaving fails because the database already says they
-     * left. A minute of being unable to do anything about a tag that no longer
-     * exists. */
-    app.repository.users.invalidate(members);
 
     const cancelled = await app.repository.tagRequests.cancelAllFor(tag.id);
 

@@ -7,6 +7,7 @@ import { BanRepository } from "@modules/bans";
 import { SessionRepository } from "@modules/auth";
 import { SeasonStatsRepository, UserStatsRepository } from "@modules/stats";
 import { config } from "@core/config";
+import { metrics } from "@utils";
 
 declare module "fastify" {
     interface FastifyInstance {
@@ -50,7 +51,7 @@ export const repository = fp(
             SessionRepository.init(postgres),
         ]);
 
-        app.decorate("repository", {
+        const all = {
             games,
             users,
             tags,
@@ -59,7 +60,17 @@ export const repository = fp(
             userStats,
             bans,
             sessions,
-        });
+        };
+
+        app.decorate("repository", all);
+
+        const repos = Object.values(all);
+        metrics.db.cacheEntries.bind(() =>
+            repos.reduce((sum, repo) => sum + repo.cacheSize, 0),
+        );
+        metrics.db.pendingWrites.bind(() =>
+            repos.reduce((sum, repo) => sum + repo.pendingWrites, 0),
+        );
     },
     { name: "repository" },
 );
