@@ -68,12 +68,20 @@ export class UserRepository extends BaseRepository<
         return this.updateMany({ tag }, { tag: null }, members);
     }
 
+    /**
+     * `GET /users/search` is public - projected the same way `GET
+     * /moderators` is, rather than handing back `findMany`'s `selectAll()`
+     * rows (`banned`, `badges`, `avatar`, `tag` included) to anyone who asks.
+     */
     async search(query: string) {
         const pattern = `${escapeLike(query)}%`;
 
-        return this.findMany((eb) => eb("username", "ilike", pattern), {
-            limit: 10,
-        });
+        const rows = await this.findMany(
+            (eb) => eb("username", "ilike", pattern),
+            { limit: 10 },
+        );
+
+        return rows.map(({ id, username, role }) => ({ id, username, role }));
     }
 
     /** The account a linked provider identity resolves to, if any. */
