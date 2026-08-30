@@ -7,6 +7,7 @@ import {
     AvatarSizeError,
     EntityNotFoundError,
 } from "@core/errors/api";
+import { isDuplicateKeyError } from "@core/database";
 import { UserRole } from "../entity";
 import {
     USERNAME_MAX_LENGTH,
@@ -14,9 +15,6 @@ import {
     USERNAME_PATTERN,
 } from "../username";
 import { serializeProfile } from "./serialize";
-
-/** Postgres's duplicate-key error, raised by the unique index on `username`. */
-const DUPLICATE_KEY = "23505";
 
 export const patch: RouteOptions<
     Server,
@@ -176,8 +174,9 @@ export const patch: RouteOptions<
          * time - translate it instead of leaking a 500. */
         const updated = await request.server.repository.users
             .updateOne({ id }, update)
-            .catch((err: { code?: string }) => {
-                if (err?.code === DUPLICATE_KEY) throw new UsernameTakenError();
+            .catch((err: unknown) => {
+                if (isDuplicateKeyError(err, "users_username_ci_uidx"))
+                    throw new UsernameTakenError();
                 throw err;
             });
 

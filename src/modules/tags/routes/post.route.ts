@@ -7,6 +7,7 @@ import {
     TagNameTakenError,
 } from "../errors";
 import { config } from "@core/config";
+import { isDuplicateKeyError } from "@core/database";
 import { UserRole } from "@modules/users";
 import { TagJoinMode } from "../entity";
 import { COLOR_SCHEMA, JOIN_MODE_SCHEMA, NAME_SCHEMA } from "../types";
@@ -17,9 +18,6 @@ interface Body {
     joinMode?: TagJoinMode;
     color?: string | null;
 }
-
-/** Postgres's duplicate-key error, raised by the unique index on `name`. */
-const DUPLICATE_KEY = "23505";
 
 export const post: RouteOptions<
     Server,
@@ -112,7 +110,7 @@ export const post: RouteOptions<
              * two founders picking the same name. The unique index is the only
              * thing that can actually decide it - same approach as
              * users/routes/patch.route.ts takes for usernames. */
-            if ((err as { code?: string }).code === DUPLICATE_KEY) {
+            if (isDuplicateKeyError(err, "tags_name_live_uidx")) {
                 throw new TagNameTakenError();
             }
 
