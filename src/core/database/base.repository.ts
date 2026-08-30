@@ -8,6 +8,16 @@ import type {
     SqlBool,
 } from "kysely";
 import { CacheManager } from "./base.cache";
+import { metrics } from "@utils";
+
+/**
+ * Distinguishes "looked up and confirmed absent" from "never looked up" -
+ * both would otherwise read back as `null` from `CacheManager.get()`. Module
+ * scoped, not per-instance: it is never compared across repositories, so one
+ * symbol for the whole process is simpler than minting one per table for no
+ * benefit.
+ */
+const NOT_FOUND: unique symbol = Symbol("not-found");
 
 /**
  * Either a plain equality filter (every key ANDed together, `null` compiled
@@ -19,6 +29,21 @@ import { CacheManager } from "./base.cache";
 export type WhereFilter<DB, TB extends keyof DB & string> =
     | Partial<Selectable<DB[TB]>>
     | ((eb: ExpressionBuilder<DB, TB>) => Expression<SqlBool>);
+
+/**
+ * What `updateMany`/`deleteMany` invalidate afterward - required, not an
+ * optional follow-up call a caller can forget. Either the rows the caller
+ * read *before* the write (so their secondary keys are still the ones the
+ * cache is holding), or the literal admission that none of them could ever
+ * have been cached - a bulk sweep of rows nothing has read recently enough
+ * for a stale entry to matter (`SessionCleanupService`'s note on
+ * `deleteStale` is the reference case). Spelling that out at the call site
+ * is the point: "nothing to invalidate" and "I forgot to invalidate" used to
+ * look identical.
+ */
+export type InvalidationHint<DB, TB extends keyof DB & string> =
+    | readonly Selectable<DB[TB]>[]
+    | "nothing-cached";
 
 /**
  * Kysely's `where` is deliberately not typeable as one shared shape across
@@ -48,7 +73,7 @@ export class BaseRepository<
     TB extends keyof DB & string,
     K extends keyof Selectable<DB[TB]> = never,
 > {
-    protected cache = new CacheManager<Selectable<DB[TB]>>();
+    protected cache = new CacheManager<Selectable<DB[TB]> | typeof NOT_FOUND>();
     private readonly primaryKey: K;
     private readonly secondaryKeys: Exclude<keyof Selectable<DB[TB]>, K>[];
 
@@ -56,7 +81,10 @@ export class BaseRepository<
     // time rather than by which call happens to resume first, so a write
     // from a stale/overlapping request can't clobber a newer one.
     private writeSeq = 0;
-    private readonly docSeq = new Map<string, number>();
+    private readonly docSeq = new Map<
+        string,
+        { seq: number; touchedAt: number }
+    >();
 
     constructor(
         protected readonly db: Kysely<DB>,
@@ -69,6 +97,46 @@ export class BaseRepository<
             keyof Selectable<DB[TB]>,
             K
         >[];
+
+        // docSeq has no TTL of its own - unlike `cache`, nothing here ever
+        // read it lazily on access, so without a sweep it grows by one entry
+        // per distinct row ever written or read, for the life of the
+        // process. Safe to drop an entry once it has gone twice `cacheTTL`
+        // without a touch: that is a full TTL's margin past when the row's
+        // own cache entry would have expired anyway, which comfortably
+        // outlasts any real DB round-trip still in flight. Unref'd for the
+        // same reason as `CacheManager`'s own sweep.
+        setInterval(() => this.sweepDocSeq(), this.cacheTTL).unref();
+    }
+
+    private sweepDocSeq(): void {
+        const staleBefore = Date.now() - this.cacheTTL * 2;
+        for (const [key, entry] of this.docSeq) {
+            if (entry.touchedAt < staleBefore) this.docSeq.delete(key);
+        }
+    }
+
+    /**
+     * How long a confirmed-absent lookup is trusted before Postgres is asked
+     * again. Short relative to `cacheTTL` on purpose: unlike a real row,
+     * "not found" is something a write elsewhere can falsify at any moment
+     * (a signup claiming the username just checked as free) - `admitWrite`
+     * already makes that race land correctly the instant it happens (see
+     * `saveToCache`'s secondary-key loop), so this only bounds how long a
+     * *repeated* miss with no write in between goes unconfirmed.
+     */
+    private get negativeCacheTTL(): number {
+        return Math.min(this.cacheTTL, 5000);
+    }
+
+    /** Rows currently held in cache, for `metrics.db.cacheEntries`. */
+    get cacheSize(): number {
+        return this.cache.size;
+    }
+
+    /** Keys `docSeq` is still tracking, for `metrics.db.pendingWrites`. */
+    get pendingWrites(): number {
+        return this.docSeq.size;
     }
 
     // === Cache helper methods ===
@@ -82,9 +150,9 @@ export class BaseRepository<
     }
 
     private admitWrite(masterKey: string, seq: number): boolean {
-        const last = this.docSeq.get(masterKey) ?? 0;
-        if (seq < last) return false;
-        this.docSeq.set(masterKey, seq);
+        const last = this.docSeq.get(masterKey);
+        if (last && seq < last.seq) return false;
+        this.docSeq.set(masterKey, { seq, touchedAt: Date.now() });
         return true;
     }
 
@@ -101,12 +169,16 @@ export class BaseRepository<
 
         for (const key of this.secondaryKeys) {
             const val = document[key];
-            if (val != null) {
-                this.cache.set(
-                    `${String(key)}:${val}`,
-                    masterKey,
-                    this.cacheTTL,
-                );
+            if (val == null) continue;
+
+            const secondaryKey = `${String(key)}:${val}`;
+            // Gated on its own, separately from the masterKey check above -
+            // that one only protects this document against a stale copy of
+            // *itself*. A secondary key can also race a negative-cache write
+            // for the same key from an unrelated miss (see `findByField`),
+            // which has nothing to do with whether this document is stale.
+            if (this.admitWrite(secondaryKey, seq)) {
+                this.cache.set(secondaryKey, masterKey, this.cacheTTL);
             }
         }
 
@@ -195,7 +267,15 @@ export class BaseRepository<
     ): Promise<Selectable<DB[TB]> | null> {
         const key = `${field}:${String(value)}`;
         const cached = this.cache.get(key);
-        if (cached) return this.resolveCached(cached);
+        if (cached === NOT_FOUND) {
+            metrics.db.cacheHits.inc();
+            return null;
+        }
+        if (cached) {
+            metrics.db.cacheHits.inc();
+            return this.resolveCached(cached);
+        }
+        metrics.db.cacheMisses.inc();
 
         // Captured before the query is even sent, not after it resolves: a
         // read reflects whatever the DB had at issue time, not at response
@@ -209,10 +289,16 @@ export class BaseRepository<
             .where(field, value === null ? "is" : "=", value)
             .executeTakeFirst();
 
-        return this.saveToCache(
-            (doc ?? null) as Selectable<DB[TB]> | null,
-            seq,
-        );
+        if (doc) return this.saveToCache(doc as Selectable<DB[TB]>, seq);
+
+        // Same admitWrite this key's own positive writes go through (see
+        // saveToCache's secondary-key loop) - a create that lands between
+        // this query being issued and it resolving must win the cache, not
+        // this now-stale miss.
+        if (this.admitWrite(key, seq)) {
+            this.cache.set(key, NOT_FOUND, this.negativeCacheTTL);
+        }
+        return null;
     }
 
     async findById(
@@ -224,6 +310,10 @@ export class BaseRepository<
     async findOne(
         filter: WhereFilter<DB, TB>,
     ): Promise<Selectable<DB[TB]> | null> {
+        // Set only for a single-key equality filter matching a cache key -
+        // the one shape a negative result has anywhere stable to live.
+        let cacheKey: string | null = null;
+
         if (typeof filter === "object") {
             const keys = Object.keys(filter);
             if (keys.length === 1) {
@@ -233,9 +323,17 @@ export class BaseRepository<
                     this.secondaryKeys.includes(field as any)
                 ) {
                     const value = (filter as any)[field];
-                    const key = `${String(field)}:${String(value)}`;
-                    const cached = this.cache.get(key);
-                    if (cached) return this.resolveCached(cached);
+                    cacheKey = `${String(field)}:${String(value)}`;
+                    const cached = this.cache.get(cacheKey);
+                    if (cached === NOT_FOUND) {
+                        metrics.db.cacheHits.inc();
+                        return null;
+                    }
+                    if (cached) {
+                        metrics.db.cacheHits.inc();
+                        return this.resolveCached(cached);
+                    }
+                    metrics.db.cacheMisses.inc();
                 }
             }
         }
@@ -246,10 +344,12 @@ export class BaseRepository<
             filter,
         ).executeTakeFirst();
 
-        return this.saveToCache(
-            (doc ?? null) as Selectable<DB[TB]> | null,
-            seq,
-        );
+        if (doc) return this.saveToCache(doc as Selectable<DB[TB]>, seq);
+
+        if (cacheKey && this.admitWrite(cacheKey, seq)) {
+            this.cache.set(cacheKey, NOT_FOUND, this.negativeCacheTTL);
+        }
+        return null;
     }
 
     async countDocuments(filter: WhereFilter<DB, TB> = {}): Promise<number> {
@@ -374,19 +474,24 @@ export class BaseRepository<
      * Updates every row matching a filter and returns how many changed.
      *
      * There is no per-row cache maintenance here, the same way Mongo's
-     * `updateMany` never touched this class's cache: the caller **must**
-     * read the affected rows before calling this and pass them to
-     * `invalidate()` afterward, or every one of them keeps serving its
-     * pre-write cached copy for a full `cacheTTL`.
+     * `updateMany` never touched this class's cache - `invalidate` is what
+     * closes that gap, evicting exactly the rows passed in (read by the
+     * caller *before* this write, while their secondary keys still matched
+     * the cache's).
      */
     async updateMany(
         filter: WhereFilter<DB, TB>,
         data: Updateable<DB[TB]>,
+        invalidate: InvalidationHint<DB, TB>,
     ): Promise<number> {
         const result = await applyWhere(
             (this.db.updateTable(this.table) as any).set(data),
             filter,
         ).executeTakeFirst();
+
+        if (invalidate !== "nothing-cached" && invalidate.length) {
+            this.invalidate(invalidate);
+        }
 
         return Number(result?.numUpdatedRows ?? 0);
     }
@@ -416,17 +521,20 @@ export class BaseRepository<
 
     /**
      * Deletes every row matching a filter and returns how many were removed.
-     *
-     * No per-row cache maintenance, same rule as `updateMany`: the caller
-     * must `invalidate()` anything it read before calling this, or those
-     * rows keep resolving from cache for a full `cacheTTL` after they were
-     * actually deleted.
+     * No per-row cache maintenance, same rule and reasoning as `updateMany`.
      */
-    async deleteMany(filter: WhereFilter<DB, TB>): Promise<number> {
+    async deleteMany(
+        filter: WhereFilter<DB, TB>,
+        invalidate: InvalidationHint<DB, TB>,
+    ): Promise<number> {
         const result = await applyWhere(
             this.db.deleteFrom(this.table),
             filter,
         ).executeTakeFirst();
+
+        if (invalidate !== "nothing-cached" && invalidate.length) {
+            this.invalidate(invalidate);
+        }
 
         return Number(result?.numDeletedRows ?? 0);
     }

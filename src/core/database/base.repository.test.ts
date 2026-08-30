@@ -1,4 +1,4 @@
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, setSystemTime, afterEach } from "bun:test";
 import { Database as BunSqliteDatabase } from "bun:sqlite";
 import { Kysely } from "kysely";
 // Deep import, not the package root: the package's `main` points at a CJS
@@ -93,6 +93,8 @@ async function wipe(db: Kysely<TestDB>) {
 }
 
 describe("BaseRepository", () => {
+    afterEach(() => setSystemTime());
+
     it("caches a document by primary key after insertOne", async () => {
         const { repo, db } = await makeRepo();
         await repo.insertOne({ id: 1, name: "a", email: null });
@@ -120,9 +122,59 @@ describe("BaseRepository", () => {
         expect(second).toEqual({ id: 1, name: "alice", email: null });
     });
 
-    it("returns null and does not cache on a genuine miss", async () => {
+    it("returns null on a genuine miss", async () => {
         const { repo } = await makeRepo();
         expect(await repo.findById(999)).toBeNull();
+    });
+
+    it("caches a genuine miss for a short window", async () => {
+        const { repo, db } = await makeRepo();
+        expect(await repo.findById(999)).toBeNull();
+
+        // A different path writes the row directly, bypassing this
+        // repository - the same as a raw driver write or another process
+        // could. The cached miss still answers null: the point of the short
+        // window is bounding a *repeated* miss, not promising it never lies.
+        await db
+            .insertInto("docs")
+            .values({ id: 999, name: "z", email: null })
+            .execute();
+        expect(await repo.findById(999)).toBeNull();
+    });
+
+    it("a create through this repository overrides an outstanding negative cache entry", async () => {
+        const { repo } = await makeRepo();
+        expect(await repo.findById(1)).toBeNull(); // caches "not found"
+
+        await repo.insertOne({ id: 1, name: "a", email: null });
+
+        // Unlike the bypass above, this write went through admitWrite with a
+        // later seq than the miss it follows - it must win regardless of the
+        // negative entry's own TTL.
+        expect(await repo.findById(1)).toEqual({
+            id: 1,
+            name: "a",
+            email: null,
+        });
+    });
+
+    it("a create racing a slower miss for the same key does not get overwritten by it", async () => {
+        const { repo, delay } = await makeRepo(["id", "name"]);
+
+        // The miss's SELECT is issued first but its response is the slower
+        // of the two - exactly the shape of race admitWrite exists for.
+        delay.queueDelay(20); // the miss's response
+        delay.queueDelay(0); // insertOne's response
+
+        const miss = repo.findByField("name", "alice");
+        const created = repo.insertOne({ id: 1, name: "alice", email: null });
+        await Promise.all([miss, created]);
+
+        expect(await repo.findByField("name", "alice")).toEqual({
+            id: 1,
+            name: "alice",
+            email: null,
+        });
     });
 
     it("updateOne evicts the stale secondary-key pointer when the field value changes", async () => {
@@ -201,6 +253,38 @@ describe("BaseRepository", () => {
         await read;
 
         expect(await repo.findById(1)).toBeNull();
+    });
+
+    it("sweeps docSeq entries nothing has touched in a long while", async () => {
+        // A real (non-zero) base - setSystemTime(new Date(0)) doesn't
+        // actually engage fake time.
+        const BASE = 1_700_000_000_000;
+        setSystemTime(new Date(BASE));
+
+        const { repo, db } = await makeRepo();
+        await repo.insertOne({ id: 1, name: "a", email: null });
+
+        const docSeq: Map<string, { seq: number; touchedAt: number }> = (
+            repo as unknown as { docSeq: Map<string, unknown> }
+        ).docSeq as never;
+        expect(docSeq.size).toBe(1);
+
+        // Twice the default cacheTTL (60_000) plus one ms - just past the
+        // sweep's own staleness cutoff.
+        setSystemTime(new Date(BASE + 120_001));
+        (repo as unknown as { sweepDocSeq(): void }).sweepDocSeq();
+
+        expect(docSeq.size).toBe(0);
+
+        // The entry is gone, not the row - the cache (and the DB) still
+        // answer for it correctly, just without docSeq's ordering guard
+        // until something touches this id again.
+        expect(await repo.findById(1)).toEqual({
+            id: 1,
+            name: "a",
+            email: null,
+        });
+        await wipe(db);
     });
 
     it("countDocuments counts rows matching a filter", async () => {
