@@ -1,7 +1,7 @@
 import { randomInt } from "crypto";
-import { BaseRepository, escapeLike } from "@core/database";
+import { BaseRepository, escapeLike, isDuplicateKeyError } from "@core/database";
 import type { Database } from "@core/database/schema";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import {
     UserRole,
     type MongoUser,
@@ -10,12 +10,14 @@ import {
 } from "./entity";
 import { fitUsername, suffixUsername } from "./username";
 
-/** Postgres's duplicate-key error (unique_violation), raised by the unique
- * index on `username` or on `user_connections(provider, external_id)`. */
-const DUPLICATE_KEY = "23505";
-
 /** One try with the provider's own name, then a few suffixed attempts. */
 const UPSERT_ATTEMPTS = 5;
+
+/**
+ * Thrown to unwind `upsert`'s transaction when two first-time logins for the
+ * same external identity race each other - see the method's own note.
+ */
+class ConnectionRace extends Error {}
 
 export class UserRepository extends BaseRepository<
     Database,
@@ -30,8 +32,17 @@ export class UserRepository extends BaseRepository<
         return new UserRepository(db);
     }
 
+    /**
+     * A user by username, matched without regard to case - `users_username_ci_uidx`
+     * is built on `lower(username)`, same reasoning as `TagRepository.findByName`.
+     * Deliberately not `findByField`: that caches under the exact string handed
+     * in, and "Bob"/"bob" would then occupy two pointers for one row, only one
+     * of which a rename actually evicts.
+     */
     async findByUsername(username: string) {
-        return this.findByField("username", username);
+        return this.findOne((eb) =>
+            eb(sql`lower(username)`, "=", username.toLowerCase()),
+        );
     }
 
     /** Every moderator or above - `GET /moderators`. */
@@ -133,6 +144,17 @@ export class UserRepository extends BaseRepository<
      * username/role/badges/avatar on a *returning* login. The linked identity
      * itself (`user_connections`) is a separate, unconditional upsert: that
      * part refreshes on every login regardless of whether the account is new.
+     *
+     * Both writes happen inside one transaction - Mongo's `upsert` was a
+     * single atomic `findOneAndUpdate`, and nothing here re-established that
+     * once it became two statements: a crash or redeploy between them used to
+     * leave a `users` row with no linked identity, invisible to
+     * `findByConnection` and re-created from scratch (a second account, under
+     * a new snowflake) on the next login. Each retry attempt is its own
+     * transaction rather than one transaction wrapping the whole loop - a
+     * failed statement aborts the transaction it's in, so retrying inside the
+     * *same* one would just fail every attempt after the first with "current
+     * transaction is aborted" instead of actually retrying.
      */
     async upsert(
         providerName: UserAuthKey,
@@ -148,24 +170,71 @@ export class UserRepository extends BaseRepository<
                 : base;
 
             try {
-                await this.db
-                    .insertInto("users")
-                    .values({
-                        id,
-                        username,
-                        tag: null,
-                        badges: "0",
-                        avatar: null,
-                        banned: null,
-                        role: UserRole.User,
-                    })
-                    .onConflict((oc) => oc.column("id").doNothing())
-                    .execute();
+                await this.db.transaction().execute(async (trx) => {
+                    await trx
+                        .insertInto("users")
+                        .values({
+                            id,
+                            username,
+                            tag: null,
+                            badges: "0",
+                            avatar: null,
+                            banned: null,
+                            role: UserRole.User,
+                        })
+                        .onConflict((oc) => oc.column("id").doNothing())
+                        .execute();
 
-                break;
+                    try {
+                        await trx
+                            .insertInto("user_connections")
+                            .values({
+                                user_id: id,
+                                provider: providerName,
+                                external_id: data.id,
+                                username: data.username,
+                                visible: true,
+                            })
+                            .onConflict((oc) =>
+                                oc.columns(["user_id", "provider"]).doUpdateSet({
+                                    external_id: data.id,
+                                    username: data.username,
+                                    visible: true,
+                                }),
+                            )
+                            .execute();
+                    } catch (err) {
+                        /* The (user_id, provider) conflict target above only
+                         * catches a *returning* login re-linking its own row -
+                         * this is the table's *other* unique index, hit when
+                         * two first-time logins for the same external identity
+                         * race each other: both miss findByConnection, both
+                         * mint a distinct snowflake, and the second one's
+                         * insert collides here. Thrown to roll the whole
+                         * transaction back - this attempt's freshly minted
+                         * `users` row included, so it never sits orphaned -
+                         * and conceded to whoever actually won. */
+                        if (
+                            isDuplicateKeyError(
+                                err,
+                                "user_connections_provider_external_id_uidx",
+                            )
+                        ) {
+                            throw new ConnectionRace();
+                        }
+                        throw err;
+                    }
+                });
+
+                return this.findById(id);
             } catch (err) {
-                if ((err as { code?: string }).code !== DUPLICATE_KEY)
+                if (err instanceof ConnectionRace) {
+                    return this.findByConnection(providerName, data.id);
+                }
+
+                if (!isDuplicateKeyError(err, "users_username_ci_uidx")) {
                     throw err;
+                }
 
                 if (attempt === UPSERT_ATTEMPTS - 1) {
                     throw new Error(
@@ -175,24 +244,6 @@ export class UserRepository extends BaseRepository<
             }
         }
 
-        await this.db
-            .insertInto("user_connections")
-            .values({
-                user_id: id,
-                provider: providerName,
-                external_id: data.id,
-                username: data.username,
-                visible: true,
-            })
-            .onConflict((oc) =>
-                oc.columns(["user_id", "provider"]).doUpdateSet({
-                    external_id: data.id,
-                    username: data.username,
-                    visible: true,
-                }),
-            )
-            .execute();
-
-        return this.findById(id);
+        return null;
     }
 }
