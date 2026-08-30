@@ -192,6 +192,31 @@ describe("BaseRepository", () => {
         expect((await repo.findByField("name", "new"))?.name).toBe("new");
     });
 
+    it("findByField drops a secondary-key pointer that no longer agrees with the row it names", async () => {
+        const { repo, db } = await makeRepo(["id", "name"]);
+        await db
+            .insertInto("docs")
+            .values({ id: 1, name: "old", email: null })
+            .execute();
+
+        await repo.findByField("name", "old"); // caches "name:old" -> "id:1" and "id:1" -> {...}
+
+        // Simulate the primary-key slot falling out of cache independently of
+        // the pointer that names it - expiry or memory pressure, not a write
+        // this repository made. updateOne's own eviction can only drop the
+        // "name:old" pointer if it can see the pre-update row as an object
+        // under "id:1"; with that slot already gone, it's left behind.
+        (repo as unknown as { cache: { del(key: string): void } }).cache.del(
+            "id:1",
+        );
+        await repo.updateOne({ id: 1 }, { name: "new" });
+
+        await wipe(db); // only cache truth remains
+        // Without the fix this resolves the stale "name:old" pointer straight
+        // to the renamed row instead of treating it as the miss it is.
+        expect(await repo.findByField("name", "old")).toBeNull();
+    });
+
     it("deleteOne removes the document from cache", async () => {
         const { repo, db } = await makeRepo();
         await repo.insertOne({ id: 1, name: "a", email: null });

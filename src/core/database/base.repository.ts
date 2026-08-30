@@ -20,6 +20,14 @@ import { metrics } from "@utils";
 const NOT_FOUND: unique symbol = Symbol("not-found");
 
 /**
+ * A secondary-key pointer that no longer agrees with the row it resolves to
+ * - distinct from `NOT_FOUND` because it isn't a statement about whether the
+ * row exists, only about whether this particular pointer can still be
+ * trusted. See `resolveCached`.
+ */
+const STALE: unique symbol = Symbol("stale-pointer");
+
+/**
  * Either a plain equality filter (every key ANDed together, `null` compiled
  * to `IS NULL`) or a raw Kysely expression-builder callback for anything a
  * flat equality object can't express (`OR`, `<`, `IS NULL` mixed with other
@@ -222,17 +230,43 @@ export class BaseRepository<
         for (const document of documents) this.evictCache(document, seq);
     }
 
-    private resolveCached(
+    /**
+     * Resolves a cache hit to the document it actually names.
+     *
+     * For a primary-key lookup `value` already *is* the document - nothing
+     * to check, it's definitionally the row named by its own key. A
+     * secondary-key hit is a pointer instead, and a pointer's TTL runs
+     * independently of the row it points at: `updateOne` can only evict the
+     * pointer for the value a row is *leaving* if it can see the pre-update
+     * row, and it can't when that row's own primary-key slot has already
+     * fallen out of cache on its own (expiry, memory pressure, ...). Left
+     * unchecked, such a pointer resolves to whatever the row has become,
+     * silently handing back the wrong document for the key that was actually
+     * asked for. So a pointer is trusted only once re-checked against what it
+     * currently points at: still true, it resolves normally; no longer true,
+     * it's dropped here and the caller re-queries exactly as it would for a
+     * genuine miss - `field`/`expected` are the key this lookup was actually
+     * filed under, `cacheKey` is where to drop it from.
+     */
+    private resolveCached<F extends keyof Selectable<DB[TB]>>(
         value: Selectable<DB[TB]> | string | null,
-    ): Selectable<DB[TB]> | null {
+        field: F,
+        expected: Selectable<DB[TB]>[F],
+        cacheKey: string,
+    ): Selectable<DB[TB]> | null | typeof STALE {
         if (
             typeof value === "string" &&
             value.startsWith(`${String(this.primaryKey)}:`)
         ) {
             const master = this.cache.get(value);
-            return master && typeof master === "object"
-                ? (master as Selectable<DB[TB]>)
-                : null;
+            if (!master || typeof master !== "object") return null;
+
+            const doc = master as Selectable<DB[TB]>;
+            if (doc[field] !== expected) {
+                this.cache.del(cacheKey);
+                return STALE;
+            }
+            return doc;
         }
         return value as Selectable<DB[TB]> | null;
     }
@@ -272,8 +306,14 @@ export class BaseRepository<
             return null;
         }
         if (cached) {
-            metrics.db.cacheHits.inc();
-            return this.resolveCached(cached);
+            const resolved = this.resolveCached(cached, field, value, key);
+            if (resolved !== STALE) {
+                metrics.db.cacheHits.inc();
+                return resolved;
+            }
+            // A pointer that no longer agrees with the row it names - already
+            // dropped by resolveCached - falls through and re-queries exactly
+            // like a genuine miss.
         }
         metrics.db.cacheMisses.inc();
 
@@ -330,8 +370,17 @@ export class BaseRepository<
                         return null;
                     }
                     if (cached) {
-                        metrics.db.cacheHits.inc();
-                        return this.resolveCached(cached);
+                        const resolved = this.resolveCached(
+                            cached,
+                            field,
+                            value,
+                            cacheKey,
+                        );
+                        if (resolved !== STALE) {
+                            metrics.db.cacheHits.inc();
+                            return resolved;
+                        }
+                        // Falls through to re-query, same as findByField.
                     }
                     metrics.db.cacheMisses.inc();
                 }
