@@ -1,6 +1,4 @@
-FROM oven/bun:1.4-alpine
-
-RUN apk add --no-cache libstdc++ libgcc tini
+FROM oven/bun:1.4-alpine AS builder
 
 WORKDIR /app
 
@@ -8,12 +6,28 @@ COPY package.json bun.lock tsconfig.json ./
 RUN bun install --frozen-lockfile
 
 COPY src ./src
-COPY assets ./assets
 COPY molten ./molten
 COPY shared ./shared
 COPY proto ./proto
 
 RUN bun run proto:generate:build
+
+
+FROM oven/bun:1.4-alpine
+
+RUN apk add --no-cache libstdc++ libgcc tini
+
+WORKDIR /app
+
+COPY package.json bun.lock tsconfig.json ./
+RUN bun install --frozen-lockfile --production
+
+# src carries the proto.js/.d.ts the builder stage generated - molten itself
+# (the ore/*.proto schema source) isn't needed once that codegen is done.
+COPY --from=builder /app/src ./src
+COPY assets ./assets
+COPY shared ./shared
+COPY proto ./proto
 
 # Without an init, bun runs as PID 1 - and the kernel does not apply a
 # signal's default disposition to PID 1 unless it explicitly handles that
