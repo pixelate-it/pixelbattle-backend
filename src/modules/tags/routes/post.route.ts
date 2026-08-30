@@ -59,8 +59,20 @@ export const post: RouteOptions<
             color = null,
         } = request.body;
 
+        /* These three checks read different rows and don't depend on each
+         * other's results, only their outcomes gate which error is thrown -
+         * so they run concurrently and are then applied in the same priority
+         * order the sequential version used, rather than each waiting on the
+         * one before it. lastDisbandedBy is fetched unconditionally too: it's
+         * a cheap query and skipping it for Moderator+ would only complicate
+         * the Promise.all for a saving that doesn't matter on an admin path. */
+        const [owned, holder, disbanded] = await Promise.all([
+            request.server.repository.tags.findOwnedBy(user.id),
+            request.server.repository.tags.findNameHolder(name),
+            request.server.repository.tags.lastDisbandedBy(user.id),
+        ]);
+
         // One tag per founder, so squatting names costs an account each.
-        const owned = await request.server.repository.tags.findOwnedBy(user.id);
         if (owned) throw new TagAlreadyOwnedError();
 
         // Founding is joining; an explicit leave first keeps that unsurprising.
@@ -76,25 +88,16 @@ export const post: RouteOptions<
          * tag wearing it is the duplicate this was reported as. Still only a
          * message - the unique index is what decides the case two founders take
          * the same free name in one tick. */
-        if (await request.server.repository.tags.findNameHolder(name)) {
-            throw new TagNameTakenError();
-        }
+        if (holder) throw new TagNameTakenError();
 
         /* Dissolving a tag frees its name at once, so without a cost attached
          * one account can churn through names as fast as it can type. Staff are
          * exempt: they clean these up, and the cooldown exists to slow abuse
          * rather than to police the people handling it. */
-        if (user.role < UserRole.Moderator) {
-            const disbanded =
-                await request.server.repository.tags.lastDisbandedBy(user.id);
+        if (user.role < UserRole.Moderator && disbanded) {
+            const until = disbanded.getTime() + config.tags.disbandCooldownMs;
 
-            if (disbanded) {
-                const until =
-                    disbanded.getTime() + config.tags.disbandCooldownMs;
-
-                if (Date.now() < until)
-                    throw new TagDisbandCooldownError(until);
-            }
+            if (Date.now() < until) throw new TagDisbandCooldownError(until);
         }
 
         let tag;
