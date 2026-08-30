@@ -264,12 +264,9 @@ describe("BaseRepository", () => {
             .execute();
 
         // The read's response is slow enough to arrive after the delete has
-        // already completed and evicted the cache. `deleteOne` issues two
-        // queries (its own select, then the delete), so it needs a delay
-        // queued for each.
+        // already completed and evicted the cache.
         delay.queueDelay(50); // read's select response
-        delay.queueDelay(0); // delete's select response
-        delay.queueDelay(0); // delete's delete response
+        delay.queueDelay(0); // delete's response (one DELETE ... RETURNING)
 
         const read = repo.findById(1);
         const del = repo.deleteOne({ id: 1 });

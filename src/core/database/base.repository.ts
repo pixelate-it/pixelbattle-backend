@@ -350,55 +350,33 @@ export class BaseRepository<
     async findOne(
         filter: WhereFilter<DB, TB>,
     ): Promise<Selectable<DB[TB]> | null> {
-        // Set only for a single-key equality filter matching a cache key -
-        // the one shape a negative result has anywhere stable to live.
-        let cacheKey: string | null = null;
-
+        // A single-key equality filter matching a cache key is exactly
+        // findByField's own contract - delegating rather than re-running its
+        // cache-hit/STALE-fallthrough/negative-cache sequence a second time
+        // here keeps that logic, the trickiest in this class, in one place.
         if (typeof filter === "object") {
             const keys = Object.keys(filter);
             if (keys.length === 1) {
-                const field = keys[0] as keyof Selectable<DB[TB]>;
+                const field = keys[0] as keyof Selectable<DB[TB]> & string;
                 if (
                     field === this.primaryKey ||
                     this.secondaryKeys.includes(field as any)
                 ) {
-                    const value = (filter as any)[field];
-                    cacheKey = `${String(field)}:${String(value)}`;
-                    const cached = this.cache.get(cacheKey);
-                    if (cached === NOT_FOUND) {
-                        metrics.db.cacheHits.inc();
-                        return null;
-                    }
-                    if (cached) {
-                        const resolved = this.resolveCached(
-                            cached,
-                            field,
-                            value,
-                            cacheKey,
-                        );
-                        if (resolved !== STALE) {
-                            metrics.db.cacheHits.inc();
-                            return resolved;
-                        }
-                        // Falls through to re-query, same as findByField.
-                    }
-                    metrics.db.cacheMisses.inc();
+                    return this.findByField(field, (filter as any)[field]);
                 }
             }
         }
 
-        const seq = this.nextSeq();
+        // No single cache key to speak of - an expression-builder callback,
+        // or a multi-key filter - so this path only ever queries and warms
+        // the positive cache; there's nowhere stable for a negative result
+        // to live for a filter shape like this.
         const doc: Selectable<DB[TB]> | undefined = await applyWhere(
             this.db.selectFrom(this.table).selectAll(),
             filter,
         ).executeTakeFirst();
 
-        if (doc) return this.saveToCache(doc as Selectable<DB[TB]>, seq);
-
-        if (cacheKey && this.admitWrite(cacheKey, seq)) {
-            this.cache.set(cacheKey, NOT_FOUND, this.negativeCacheTTL);
-        }
-        return null;
+        return doc ? this.saveToCache(doc as Selectable<DB[TB]>) : null;
     }
 
     async countDocuments(filter: WhereFilter<DB, TB> = {}): Promise<number> {
@@ -483,6 +461,46 @@ export class BaseRepository<
         );
     }
 
+    /**
+     * The cache-refresh sequence a write outside `updateOne` still needs:
+     * evict whatever was cached under the row's own primary key as its old
+     * self - as a real object, walked for the secondary keys it's about to
+     * stop matching; as anything else (a pointer, a negative marker, nothing),
+     * just dropped - then cache the row this write actually produced. Shared
+     * so `updateOne` and a subclass's raw/atomic write (an increment
+     * `updateOne`'s flat `Updateable` shape can't express) can't drift apart
+     * on this, the way `TagRepository.bumpMembers` once quietly did by hand.
+     */
+    protected swapCache(
+        newDoc: Selectable<DB[TB]>,
+        seq = this.nextSeq(),
+    ): Selectable<DB[TB]> {
+        const masterKey = this.masterKeyOf(newDoc);
+        const cachedOld = this.cache.get(masterKey);
+
+        if (cachedOld && typeof cachedOld === "object") {
+            this.evictCache(cachedOld as Selectable<DB[TB]>, seq);
+        } else if (this.admitWrite(masterKey, seq)) {
+            this.cache.del(masterKey);
+        }
+
+        return this.saveToCache(newDoc, seq)!;
+    }
+
+    /**
+     * Drops the cached copy of a row by id alone - correct only when the
+     * table declares no secondary cache keys, since there is no full row
+     * here to walk for their values (`evictCache` needs one for that; this
+     * doesn't try). Use `invalidate()` instead once real pre-write rows are
+     * on hand.
+     */
+    protected evictById(id: Selectable<DB[TB]>[K], seq = this.nextSeq()): void {
+        const masterKey = `${String(this.primaryKey)}:${id}`;
+        if (this.admitWrite(masterKey, seq)) {
+            this.cache.del(masterKey);
+        }
+    }
+
     // == Update methods ===
 
     async updateOne(
@@ -501,22 +519,7 @@ export class BaseRepository<
         // Assigned immediately once the DB has responded, so this update's
         // cache writes are ordered against any other concurrent write to the
         // same document by DB-response order, not by JS scheduling order.
-        const seq = this.nextSeq();
-
-        const targetDoc = result as Selectable<DB[TB]>;
-        const masterKey = this.masterKeyOf(targetDoc);
-
-        const cachedOld = this.cache.get(masterKey);
-
-        if (cachedOld && typeof cachedOld === "object") {
-            this.evictCache(cachedOld as Selectable<DB[TB]>, seq);
-        } else if (this.admitWrite(masterKey, seq)) {
-            this.cache.del(masterKey);
-        }
-
-        this.saveToCache(targetDoc, seq);
-
-        return targetDoc;
+        return this.swapCache(result as Selectable<DB[TB]>, this.nextSeq());
     }
 
     /**
@@ -551,17 +554,15 @@ export class BaseRepository<
         filter: WhereFilter<DB, TB>,
     ): Promise<Selectable<DB[TB]> | null> {
         const doc: Selectable<DB[TB]> | undefined = await applyWhere(
-            this.db.selectFrom(this.table).selectAll(),
+            this.db.deleteFrom(this.table),
             filter,
-        ).executeTakeFirst();
+        )
+            .returningAll()
+            .executeTakeFirst();
 
         if (!doc) return null;
 
         const targetDoc = doc as Selectable<DB[TB]>;
-
-        await (this.db.deleteFrom(this.table) as any)
-            .where(this.primaryKey, "=", targetDoc[this.primaryKey])
-            .execute();
 
         this.evictCache(targetDoc, this.nextSeq());
 

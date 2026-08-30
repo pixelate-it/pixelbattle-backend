@@ -1,6 +1,6 @@
 import { BaseRepository, toJsonbOrNull } from "@core/database";
 import type { Database } from "@core/database/schema";
-import { sql, type Kysely, type Selectable } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { chunk } from "es-toolkit";
 import { snowflake } from "@utils";
 import type { MongoUserSeasonStats, MongoUserStats } from "./entity";
@@ -99,16 +99,11 @@ export class SeasonStatsRepository extends BaseRepository<
              * this, forUserInGame having cached a row from an earlier run (its
              * findOne still calls saveToCache even though it can't cache-hit a
              * two-key filter) would keep serving pre-recompute numbers for up to a
-             * full cacheTTL. `id` alone is enough: this table has no secondary
-             * cache keys, so a row missing every other field still evicts cleanly. */
-            this.invalidate(
-                written.map(
-                    (row) =>
-                        ({ id: row.id }) as Selectable<
-                            Database["user_season_stats"]
-                        >,
-                ),
-            );
+             * full cacheTTL. RETURNING id is all evictById needs: this table has
+             * no secondary cache keys, which is what makes evicting by id alone -
+             * rather than a full pre-write row this bulk path never reads - correct. */
+            const seq = this.nextSeq();
+            for (const row of written) this.evictById(row.id, seq);
         }
 
         return rows.length;
