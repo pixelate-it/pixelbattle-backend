@@ -30,7 +30,13 @@ export class GameRepository extends BaseRepository<Database, "games", "id"> {
     async findLastEnded() {
         const [game] = await this.findMany(
             { status: GameStatus.Ended },
-            { orderBy: ["endedAt", "desc"], limit: 1 },
+            {
+                orderBy: [
+                    ["endedAt", "desc"],
+                    ["startsAt", "desc"],
+                ],
+                limit: 1,
+            },
         );
 
         return game ?? null;
