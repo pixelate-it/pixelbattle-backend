@@ -164,7 +164,23 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
             .returningAll()
             .executeTakeFirst();
 
-        return result ? this.saveToCache(result) : null;
+        if (!result) return null;
+
+        /* Same eviction `updateOne` does before it lands its own write -
+         * bypassing that method here (an atomic increment isn't expressible
+         * through its flat `Updateable` shape) must not also mean bypassing
+         * what it does for the cache. A no-op today: this table declares no
+         * secondary cache keys, so there's nothing evictCache's secondary-key
+         * loop actually touches - but that stops being true the day one is
+         * added, and this is what keeps that day from being a silent-staleness
+         * bug instead of a no-op becoming load-bearing. */
+        const seq = this.nextSeq();
+        const cachedOld = this.cache.get(`id:${id}`);
+        if (cachedOld && typeof cachedOld === "object") {
+            this.evictCache(cachedOld as typeof result, seq);
+        }
+
+        return this.saveToCache(result, seq);
     }
 
     /** Overwrites the cached count with a freshly measured one. */
