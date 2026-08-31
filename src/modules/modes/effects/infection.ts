@@ -295,7 +295,7 @@ function respawn(ctx: Ctx) {
 
     const x = unpackX(origin);
     const y = unpackY(origin);
-    const painted: { x: number; y: number; color: number }[] = [];
+    const seed: { x: number; y: number; color: number }[] = [];
 
     /* A small clump rather than one pixel: a single pixel is invisible on a
      * canvas this size, and players would only notice the outbreak once it had
@@ -305,15 +305,20 @@ function respawn(ctx: Ctx) {
         const ny = y + Math.floor(i / 2);
         if (!ctx.canvas.contains(nx, ny)) continue;
 
-        painted.push({ x: nx, y: ny, color: ctx.config.color });
+        seed.push({ x: nx, y: ny, color: ctx.config.color });
     }
 
-    if (!ctx.paint(painted)) return;
+    /* Only the prefix `paint` actually landed - the sweep's shared budget can
+     * run out mid-seed, same as it can mid-spread (see the growth path
+     * below), and marking a pixel infected that was never written would leave
+     * `infected.length` overstating the blot until the next compaction. */
+    const painted = ctx.paint(seed);
+    if (!painted) return;
 
-    for (const pixel of painted) add(s, pack(pixel.x, pixel.y));
+    for (const pixel of seed.slice(0, painted)) add(s, pack(pixel.x, pixel.y));
     s.extinctSince = null;
 
-    ctx.log.info({ x, y, seeded: painted.length }, "infection.outbreak");
+    ctx.log.info({ x, y, seeded: painted }, "infection.outbreak");
 }
 
 export const infection: GameMode<InfectionConfig> = {
