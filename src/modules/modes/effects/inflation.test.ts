@@ -220,6 +220,55 @@ describe("inflation", () => {
         expect(s.shrinkAt).not.toBeNull();
     });
 
+    test("onRecover corrects a size this mode could never have grown to itself", () => {
+        const { ctx, resizes } = harness({ side: 10 });
+
+        inflation.onRecover!(ctx);
+
+        expect(resizes).toEqual([[8, 8, "center"]]);
+    });
+
+    /* 16 is on this mode's own ladder from a startSide of 8 and a step of 2
+     * (8, 12, 16, ...), so a restart finding the canvas there is exactly what
+     * an ordinary mid-season restart looks like, not a season the mode never
+     * touched. */
+    test("onRecover leaves a canvas already on this mode's own ladder alone", () => {
+        const { ctx, resizes } = harness({ side: 16 });
+
+        inflation.onRecover!(ctx);
+
+        expect(resizes).toEqual([]);
+    });
+
+    test("onPlaced gives up a pixel it takes from someone rather than leaving their count inflated", () => {
+        const { ctx, hold } = harness({ side: 12 });
+
+        hold(PLAYER, 20);
+        inflation.onTick!(ctx);
+
+        const overwritten = new Set<number>();
+        for (let cell = 0; cell < 16; cell++) {
+            overwritten.add(pack(cell % 12, Math.floor(cell / 12)));
+        }
+        hold(RIVAL, 16);
+        inflation.onPlaced!(ctx, overwritten);
+
+        const s = ctx.scratch.get("state") as { held: Map<bigint, number> };
+        expect(s.held.get(PLAYER)).toBe(4);
+        expect(s.held.get(RIVAL)).toBe(16);
+    });
+
+    test("onPlaced does not double-count a pixel repainted by its own owner", () => {
+        const { ctx, hold } = harness({ side: 12 });
+
+        hold(PLAYER, 10);
+        inflation.onTick!(ctx);
+        inflation.onPlaced!(ctx, new Set([pack(0, 0)]));
+
+        const s = ctx.scratch.get("state") as { held: Map<bigint, number> };
+        expect(s.held.get(PLAYER)).toBe(10);
+    });
+
     test("publishes the frame, the share and the deadline", () => {
         setSystemTime(new Date(NOW));
         const { ctx, hold } = harness({ side: 16 });
