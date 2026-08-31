@@ -80,7 +80,14 @@ export const fill: RouteOptions<
             endX,
             endY,
             color,
-            request.user!.id,
+            /* Never attributed to the moderator who ran it, for the same
+             * reason the tag below is never theirs either: a fill is a
+             * moderation action, not a placement, and crediting a few
+             * thousand pixels to one account would inflate their own stats
+             * and - since a moderator's id is not a system author - count
+             * as real holding toward a mode's own census(). This is what
+             * lets modes.notify() below read these pixels as released. */
+            null,
             /* Never tagged, whatever tag the moderator belongs to. A fill is a
              * moderation action - attributing a few thousand pixels to their
              * team in one request would hand it the tag war. */
