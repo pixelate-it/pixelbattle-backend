@@ -31,7 +31,27 @@ const TESTING = import.meta.env.NODE_ENV === "test";
 const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
 
 export const config = {
+    /** Postgres connection string. Schema is applied by hand: `bun run migrate`. */
     database: import.meta.env.DATABASE!,
+
+    /**
+     * `pg.Pool`'s own defaults leave `connectionTimeoutMillis` at `0` - no
+     * timeout at all, so an unreachable Postgres or an exhausted pool hangs
+     * a query forever instead of failing loudly. Given a real value here
+     * for the same reason the WebSocket side already bounds everything that
+     * can otherwise wait indefinitely (`idleTimeout`, `ackTimeout`, ...).
+     */
+    databasePool: {
+        max: import.meta.env.POSTGRES_POOL_MAX
+            ? parseInt(import.meta.env.POSTGRES_POOL_MAX)
+            : 10,
+        idleTimeoutMs: import.meta.env.POSTGRES_POOL_IDLE_TIMEOUT_MS
+            ? parseInt(import.meta.env.POSTGRES_POOL_IDLE_TIMEOUT_MS)
+            : 10_000,
+        connectionTimeoutMs: import.meta.env.POSTGRES_POOL_CONNECTION_TIMEOUT_MS
+            ? parseInt(import.meta.env.POSTGRES_POOL_CONNECTION_TIMEOUT_MS)
+            : 10_000,
+    },
     webhook: {
         moderation: webhookUrl(import.meta.env.DISCORD_MODERATION_WEBHOOK_URL),
         // Optional - anti-bot telemetry (lockouts, suspicious timing) posts
@@ -177,6 +197,22 @@ export const config = {
         disbandCooldownMs: import.meta.env.TAG_DISBAND_COOLDOWN_MS
             ? parseInt(import.meta.env.TAG_DISBAND_COOLDOWN_MS)
             : 7 * 24 * 60 * 60 * 1000,
+
+        /**
+         * How long after renaming a tag its owner must wait to rename it
+         * again.
+         *
+         * Deliberately much shorter than `disbandCooldownMs`, and does not
+         * touch a tag's *first* rename ever - the honest typo/rebrand path
+         * above still costs nothing on the one rename that matters for it.
+         * What this bounds is repeated renaming, e.g. cycling a prominent
+         * tag's name back and forth to draw attention. It cannot stop a
+         * single well-timed rename by itself; that is what logging every
+         * rename to the moderation webhook is for.
+         */
+        renameCooldownMs: import.meta.env.TAG_RENAME_COOLDOWN_MS
+            ? parseInt(import.meta.env.TAG_RENAME_COOLDOWN_MS)
+            : 2 * 60 * 60 * 1000,
     },
     moderation: {
         rollback: {

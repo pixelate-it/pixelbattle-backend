@@ -42,7 +42,7 @@ export const user: RouteOptions<
         const isSelf = request.params.id === "me";
         if (isSelf && !request.user) throw new NotAuthorizedError();
 
-        const id = isSelf ? request.user!._id : BigInt(request.params.id);
+        const id = isSelf ? request.user!.id : BigInt(request.params.id);
 
         const player = await request.server.repository.users.findById(id);
         if (!player) throw new EntityNotFoundError("user");
@@ -54,20 +54,15 @@ export const user: RouteOptions<
 
         /* Games are hydrated in one query rather than per row - a prolific
          * player has a row for every season they played. */
-        const games = await request.server.repository.games.collection
-            .find({ _id: { $in: seasons.map((row) => row.game) } })
-            .project<{ _id: bigint; name: string; endedAt: Date | null }>({
-                _id: 1,
-                name: 1,
-                endedAt: 1,
-            })
-            .toArray();
+        const games = await request.server.repository.games.findByIds(
+            seasons.map((row) => row.game),
+        );
 
-        const byId = new Map(games.map((game) => [game._id, game]));
+        const byId = new Map(games.map((game) => [game.id, game]));
 
         return response.code(200).send({
             user: {
-                _id: player._id,
+                id: player.id,
                 username: player.username,
                 role: player.role,
                 avatar: player.avatar,

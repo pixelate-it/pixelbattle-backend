@@ -83,10 +83,10 @@ export class StatsService {
         if (!filename) return;
 
         try {
-            await this.live.seed(game._id, filename, this.app.canvas);
+            await this.live.seed(game.id, filename, this.app.canvas);
 
             this.app.log.info(
-                { game: game._id.toString() },
+                { game: game.id.toString() },
                 "stats.live_seeded",
             );
         } catch (err) {
@@ -97,7 +97,7 @@ export class StatsService {
 
     /** Called by the game service when a new season starts. */
     public onSeasonStart(game: MongoGame) {
-        this.live.reset(game._id, game.width, game.height);
+        this.live.reset(game.id, game.width, game.height);
     }
 
     /** Called after a resize, so the heat keeps its pre-growth history. */
@@ -126,13 +126,13 @@ export class StatsService {
         /* Claim conditionally before doing any work - two processes polling
          * the same database must not both replay the same season. */
         const claimed = await this.app.repository.games.claimStats(
-            game._id,
+            game.id,
             staleBefore,
         );
 
         if (!claimed) {
             this.app.log.debug(
-                { game: game._id.toString() },
+                { game: game.id.toString() },
                 "stats.claim_lost",
             );
             return;
@@ -220,7 +220,7 @@ export class StatsService {
             },
         }));
 
-        await this.app.repository.seasonStats.writeSeason(game._id, rows);
+        await this.app.repository.seasonStats.writeSeason(game.id, rows);
 
         /* Lifetime totals are re-derived from the season rows, never $inc'd:
          * an increment that ran halfway before a crash would double-count on
@@ -242,17 +242,18 @@ export class StatsService {
         );
 
         // Stamped last, so anything that failed above is simply retried.
-        await this.app.repository.games.updateOne({ _id: game._id }, {
-            $set: {
+        await this.app.repository.games.updateOne(
+            { id: game.id },
+            {
                 statsComputedAt: new Date(),
                 statsStartedAt: null,
                 statsError: null,
             },
-        } as object);
+        );
 
         this.app.log.info(
             {
-                game: game._id.toString(),
+                game: game.id.toString(),
                 name: game.name,
                 players: rows.length,
                 placed: result.totalPlaced,
@@ -265,16 +266,17 @@ export class StatsService {
 
     /** Marks a season as un-aggregatable so the job stops retrying it. */
     private async abandon(game: MongoGame, reason: string) {
-        await this.app.repository.games.updateOne({ _id: game._id }, {
-            $set: {
+        await this.app.repository.games.updateOne(
+            { id: game.id },
+            {
                 statsComputedAt: new Date(),
                 statsStartedAt: null,
                 statsError: reason,
             },
-        } as object);
+        );
 
         this.app.log.warn(
-            { game: game._id.toString(), reason },
+            { game: game.id.toString(), reason },
             "stats.abandoned",
         );
     }

@@ -12,7 +12,7 @@ export enum TagJoinMode {
  * by `_id` for the same reason. The fields below are the ones nothing derives.
  */
 export interface MongoTag {
-    _id: bigint;
+    id: bigint;
     name: string;
 
     /** The account that founded it. Historical - never changes. */
@@ -61,7 +61,7 @@ export enum TagRequestStatus {
 
 /** A pending application to join a `TagJoinMode.Request` tag. */
 export interface MongoTagRequest {
-    _id: bigint;
+    id: bigint;
     tag: bigint;
     user: bigint;
     status: TagRequestStatus;

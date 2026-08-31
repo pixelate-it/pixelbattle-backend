@@ -26,7 +26,7 @@ let liveCache: {
 function liveStandings(app: FastifyInstance, game: MongoGame) {
     const now = Date.now();
 
-    if (liveCache && liveCache.game === game._id && liveCache.expires > now) {
+    if (liveCache && liveCache.game === game.id && liveCache.expires > now) {
         return liveCache.value;
     }
 
@@ -38,7 +38,7 @@ function liveStandings(app: FastifyInstance, game: MongoGame) {
     );
 
     liveCache = {
-        game: game._id,
+        game: game.id,
         value,
         expires: now + config.stats.liveTtlMs,
     };
@@ -49,12 +49,11 @@ function liveStandings(app: FastifyInstance, game: MongoGame) {
 async function hydrate(app: FastifyInstance, rows: Standing[]) {
     /* One batched lookup. A findById per row would be 25 sequential
      * round-trips for a single page. */
-    const players = await app.repository.users.collection
-        .find({ _id: { $in: rows.map((row) => row.user) } })
-        .project<PlayerRef>({ _id: 1, username: 1, role: 1, avatar: 1 })
-        .toArray();
+    const players: PlayerRef[] = await app.repository.users.findByIds(
+        rows.map((row) => row.user),
+    );
 
-    const byId = new Map(players.map((player) => [player._id, player]));
+    const byId = new Map(players.map((player) => [player.id, player]));
 
     return rows.map((row) => serializeStanding(row, byId.get(row.user)));
 }
@@ -120,7 +119,7 @@ export const season: RouteOptions<
         if (isLive && game.status !== GameStatus.Running) {
             // Ended but not yet processed: say so rather than report zeroes.
             return response.code(200).send({
-                game: { _id: game._id, name: game.name, status: game.status },
+                game: { id: game.id, name: game.name, status: game.status },
                 live: false,
                 pending: true,
                 total: 0,
@@ -134,16 +133,14 @@ export const season: RouteOptions<
                   skip + limit,
               )
             : await request.server.repository.seasonStats.leaderboard(
-                  game._id,
+                  game.id,
                   limit,
                   skip,
               );
 
         const total = isLive
             ? (await liveStandings(request.server, game)).length
-            : await request.server.repository.seasonStats.countForGame(
-                  game._id,
-              );
+            : await request.server.repository.seasonStats.countForGame(game.id);
 
         /* Aggregated rows never change again, so they cache hard. Live ones
          * only hold for as long as the tally behind them does. */
@@ -156,7 +153,7 @@ export const season: RouteOptions<
 
         return response.code(200).send({
             game: {
-                _id: game._id,
+                id: game.id,
                 name: game.name,
                 status: game.status,
                 endedAt: game.endedAt,

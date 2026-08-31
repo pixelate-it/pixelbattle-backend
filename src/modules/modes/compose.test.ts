@@ -23,7 +23,12 @@ const placement = {
 function mode(def: Partial<GameMode<unknown>>): BoundMode {
     return {
         def: { id: "palette", traits: [], ...def } as GameMode<unknown>,
-        ctx: { config: {}, game: {}, canvas: {} } as BoundMode["ctx"],
+        ctx: {
+            config: {},
+            game: {},
+            canvas: {},
+            log: { error: () => {} },
+        } as unknown as BoundMode["ctx"],
     };
 }
 
@@ -190,5 +195,69 @@ describe("composePlacement", () => {
         expect(composePlacement(modes, BASE, placement).cooldown).toBe(
             MIN_COOLDOWN,
         );
+    });
+
+    /* A mode's hook is somebody's code, not the server's, and the same rule
+     * ModeService.forEach follows for a sweep tick applies here: one mode's
+     * bug costs that mode its say for this placement, not the placement
+     * itself - which is what every other player's is riding on too. */
+    describe("a hook that throws does not cost the placement", () => {
+        const buggy = {
+            vetoPlacement: mode({
+                vetoPlacement: () => {
+                    throw new Error("boom");
+                },
+            }),
+            filterColor: mode({
+                filterColor: () => {
+                    throw new Error("boom");
+                },
+            }),
+            cooldownFactor: mode({
+                cooldownFactor: () => {
+                    throw new Error("boom");
+                },
+            }),
+            cooldownPenalty: mode({
+                cooldownPenalty: () => {
+                    throw new Error("boom");
+                },
+            }),
+            expandPlacement: mode({
+                expandPlacement: () => {
+                    throw new Error("boom");
+                },
+            }),
+            resolveCooldown: mode({
+                resolveCooldown: () => {
+                    throw new Error("boom");
+                },
+            }),
+        };
+
+        for (const [hook, broken] of Object.entries(buggy)) {
+            test(hook, () => {
+                const other = mode({ cooldownPenalty: () => 100 });
+
+                const result = composePlacement(
+                    [broken, other],
+                    BASE,
+                    placement,
+                );
+
+                expect(result.color).toBe(placement.color);
+                expect(result.cooldown).toBe(BASE + 100);
+            });
+        }
+
+        test("a throwing veto does not block the placement", () => {
+            const result = composePlacement(
+                [buggy.vetoPlacement],
+                BASE,
+                placement,
+            );
+
+            expect(result.color).toBe(placement.color);
+        });
     });
 });

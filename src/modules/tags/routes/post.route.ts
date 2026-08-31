@@ -7,9 +7,9 @@ import {
     TagNameTakenError,
 } from "../errors";
 import { config } from "@core/config";
+import { isDuplicateKeyError } from "@core/database";
 import { UserRole } from "@modules/users";
 import { TagJoinMode } from "../entity";
-import { DUPLICATE_KEY } from "../repository";
 import { COLOR_SCHEMA, JOIN_MODE_SCHEMA, NAME_SCHEMA } from "../types";
 import { serializeTag } from "./serialize";
 
@@ -59,10 +59,20 @@ export const post: RouteOptions<
             color = null,
         } = request.body;
 
+        /* These three checks read different rows and don't depend on each
+         * other's results, only their outcomes gate which error is thrown -
+         * so they run concurrently and are then applied in the same priority
+         * order the sequential version used, rather than each waiting on the
+         * one before it. lastDisbandedBy is fetched unconditionally too: it's
+         * a cheap query and skipping it for Moderator+ would only complicate
+         * the Promise.all for a saving that doesn't matter on an admin path. */
+        const [owned, holder, disbanded] = await Promise.all([
+            request.server.repository.tags.findOwnedBy(user.id),
+            request.server.repository.tags.findNameHolder(name),
+            request.server.repository.tags.lastDisbandedBy(user.id),
+        ]);
+
         // One tag per founder, so squatting names costs an account each.
-        const owned = await request.server.repository.tags.findOwnedBy(
-            user._id,
-        );
         if (owned) throw new TagAlreadyOwnedError();
 
         // Founding is joining; an explicit leave first keeps that unsurprising.
@@ -78,32 +88,23 @@ export const post: RouteOptions<
          * tag wearing it is the duplicate this was reported as. Still only a
          * message - the unique index is what decides the case two founders take
          * the same free name in one tick. */
-        if (await request.server.repository.tags.findNameHolder(name)) {
-            throw new TagNameTakenError();
-        }
+        if (holder) throw new TagNameTakenError();
 
         /* Dissolving a tag frees its name at once, so without a cost attached
          * one account can churn through names as fast as it can type. Staff are
          * exempt: they clean these up, and the cooldown exists to slow abuse
          * rather than to police the people handling it. */
-        if (user.role < UserRole.Moderator) {
-            const disbanded =
-                await request.server.repository.tags.lastDisbandedBy(user._id);
+        if (user.role < UserRole.Moderator && disbanded) {
+            const until = disbanded.getTime() + config.tags.disbandCooldownMs;
 
-            if (disbanded) {
-                const until =
-                    disbanded.getTime() + config.tags.disbandCooldownMs;
-
-                if (Date.now() < until)
-                    throw new TagDisbandCooldownError(until);
-            }
+            if (Date.now() < until) throw new TagDisbandCooldownError(until);
         }
 
         let tag;
         try {
             tag = await request.server.repository.tags.create({
                 name,
-                creator: user._id,
+                creator: user.id,
                 joinMode,
                 color,
             });
@@ -112,7 +113,7 @@ export const post: RouteOptions<
              * two founders picking the same name. The unique index is the only
              * thing that can actually decide it - same approach as
              * users/routes/patch.route.ts takes for usernames. */
-            if ((err as { code?: number }).code === DUPLICATE_KEY) {
+            if (isDuplicateKeyError(err, "tags_name_live_uidx")) {
                 throw new TagNameTakenError();
             }
 
@@ -122,12 +123,13 @@ export const post: RouteOptions<
         /* memberCount was created as 1 for the founder, so this write only has
          * to move the user. Unconditional `tag` filter is safe: nothing else
          * can have joined a tag that did not exist a moment ago. */
-        await request.server.repository.users.updateOne({ _id: user._id }, {
-            $set: { tag: tag._id },
-        } as object);
+        await request.server.repository.users.updateOne(
+            { id: user.id },
+            { tag: tag.id },
+        );
 
         request.server.log.info(
-            { tag: tag._id.toString(), name, owner: user._id.toString() },
+            { tag: tag.id.toString(), name, owner: user.id.toString() },
             "tag.created",
         );
 

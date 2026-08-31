@@ -1,109 +1,109 @@
-import { BaseRepository } from "@core/database";
-import type { AnyBulkWriteOperation, Collection } from "mongodb";
+import { BaseRepository, toJsonbOrNull } from "@core/database";
+import type { Database } from "@core/database/schema";
+import { sql, type Kysely } from "kysely";
 import { chunk } from "es-toolkit";
 import { snowflake } from "@utils";
-import { NO_ACHIEVEMENTS } from "./achievements";
 import type { MongoUserSeasonStats, MongoUserStats } from "./entity";
 
 /** Bulk writes go out in batches this size rather than one huge command. */
 const BATCH = 500;
 
-export class SeasonStatsRepository extends BaseRepository<MongoUserSeasonStats> {
-    protected constructor(collection: Collection<MongoUserSeasonStats>) {
-        /* Primary key only. Neither `user` nor `game` is unique per document,
-         * and BaseRepository's secondary keys hold a single pointer each - the
+export class SeasonStatsRepository extends BaseRepository<
+    Database,
+    "user_season_stats",
+    "id"
+> {
+    protected constructor(db: Kysely<Database>) {
+        /* Primary key only. Neither `user` nor `game` is unique per row, and
+         * BaseRepository's secondary keys hold a single pointer each - the
          * trap BanRepository documents for `player`. */
-        super(collection, ["_id"]);
+        super(db, "user_season_stats", ["id"]);
     }
 
-    static async init(collection: Collection<MongoUserSeasonStats>) {
-        await collection.createIndexes([
-            // The upsert key. Unique is what makes a re-run converge instead
-            // of duplicating every row.
-            { key: { user: 1, game: 1 }, unique: true },
-            // Season leaderboard, paged.
-            { key: { game: 1, rank: 1 } },
-            // A player's own season history, newest first.
-            { key: { user: 1, game: -1 } },
-        ]);
-
-        /* Rows written before achievements existed. The rollup folds every
-         * row's bitfield together, and a missing one would read as `null` -
-         * harmless, but the backfill keeps the collection one shape. */
-        await collection.updateMany({ achievements: { $exists: false } }, {
-            $set: { achievements: NO_ACHIEVEMENTS },
-        } as object);
-
-        return new SeasonStatsRepository(collection);
+    static init(db: Kysely<Database>) {
+        return new SeasonStatsRepository(db);
     }
 
     /** One page of a season's leaderboard. */
     async leaderboard(game: bigint, limit = 25, skip = 0) {
-        return this.collection
-            .find({ game })
-            .sort({ rank: 1 })
-            .skip(skip)
-            .limit(limit)
-            .toArray();
+        return this.findMany(
+            { game },
+            { orderBy: ["rank", "asc"], limit, offset: skip },
+        );
     }
 
     async countForGame(game: bigint) {
-        return this.collection.countDocuments({ game });
+        return this.countDocuments({ game });
     }
 
     /** Every season a player took part in, most recent first. */
     async forUser(user: bigint, limit = 25) {
-        return this.collection
-            .find({ user })
-            .sort({ game: -1 })
-            .limit(limit)
-            .toArray();
+        return this.findMany({ user }, { orderBy: ["game", "desc"], limit });
     }
 
     async forUserInGame(user: bigint, game: bigint) {
-        return this.collection.findOne({ user, game });
+        return this.findOne({ user, game });
     }
 
     /**
      * Replaces a season's rows.
      *
-     * `$set` rather than `$inc`, so re-running the aggregation converges on
-     * the same numbers however many times it happens.
+     * `ON CONFLICT ... DO UPDATE` rather than `updateOne` per row, so a
+     * re-run converges on the same numbers however many times it happens -
+     * `id` is deliberately left out of the update set, mirroring Mongo's
+     * `$setOnInsert` (the row's identity is minted once, on first insert,
+     * and never touched again).
      */
     async writeSeason(
         game: bigint,
-        rows: Omit<MongoUserSeasonStats, "_id" | "game">[],
+        rows: Omit<MongoUserSeasonStats, "id" | "game">[],
     ) {
         for (const batch of chunk(rows, BATCH)) {
-            const operations: AnyBulkWriteOperation<MongoUserSeasonStats>[] =
-                batch.map(
-                    (row) =>
-                        ({
-                            updateOne: {
-                                filter: { user: row.user, game },
-                                update: {
-                                    $set: {
-                                        placed: row.placed,
-                                        survived: row.survived,
-                                        firstAt: row.firstAt,
-                                        lastAt: row.lastAt,
-                                        tag: row.tag,
-                                        rank: row.rank,
-                                        achievements: row.achievements,
-                                        behavior: row.behavior,
-                                    },
-                                    $setOnInsert: {
-                                        _id: snowflake.generate(),
-                                        user: row.user,
-                                        game,
-                                    },
-                                },
-                                upsert: true,
-                            },
-                        }) as AnyBulkWriteOperation<MongoUserSeasonStats>,
-                );
+            if (!batch.length) continue;
 
-            if (operations.length) await this.collection.bulkWrite(operations);
+            const written = await this.db
+                .insertInto("user_season_stats")
+                .values(
+                    batch.map((row) => ({
+                        id: snowflake.generate(),
+                        game,
+                        user: row.user,
+                        placed: row.placed,
+                        survived: row.survived,
+                        firstAt: row.firstAt,
+                        lastAt: row.lastAt,
+                        tag: row.tag,
+                        rank: row.rank,
+                        achievements: row.achievements,
+                        behavior: toJsonbOrNull(row.behavior),
+                    })),
+                )
+                .onConflict((oc) =>
+                    oc.columns(["user", "game"]).doUpdateSet((eb) => ({
+                        placed: eb.ref("excluded.placed"),
+                        survived: eb.ref("excluded.survived"),
+                        firstAt: eb.ref("excluded.firstAt"),
+                        lastAt: eb.ref("excluded.lastAt"),
+                        tag: eb.ref("excluded.tag"),
+                        rank: eb.ref("excluded.rank"),
+                        achievements: eb.ref("excluded.achievements"),
+                        behavior: eb.ref("excluded.behavior"),
+                    })),
+                )
+                .returning(["id"])
+                .execute();
+
+            /* Bulk upsert bypasses the cache the same way UserStatsRepository.write's
+             * does, and this one is meant to be re-run idempotently
+             * (GameRepository.claimStats retries a run that died partway) - without
+             * this, forUserInGame having cached a row from an earlier run (its
+             * findOne still calls saveToCache even though it can't cache-hit a
+             * two-key filter) would keep serving pre-recompute numbers for up to a
+             * full cacheTTL. RETURNING id is all evictById needs: this table has
+             * no secondary cache keys, which is what makes evicting by id alone -
+             * rather than a full pre-write row this bulk path never reads - correct. */
+            const seq = this.nextSeq();
+            for (const row of written) this.evictById(row.id, seq);
         }
 
         return rows.length;
@@ -113,117 +113,98 @@ export class SeasonStatsRepository extends BaseRepository<MongoUserSeasonStats> 
      * Lifetime totals for a set of players, summed from their season rows.
      *
      * This is what makes the rollup idempotent: deriving from the rows cannot
-     * double-count the way `$inc` would after a partial run.
+     * double-count the way an increment would after a partial run.
+     *
+     * `SUM`/`COUNT` come back from `pg` as decimal strings rather than
+     * numbers - the same precision-safety reason `achievements` is a decimal
+     * string - so they are `Number()`-converted here rather than trusted
+     * as-is.
      */
     async rollup(users: bigint[]) {
-        return this.collection
-            .aggregate<{
-                _id: bigint;
-                placed: number;
-                survived: number;
-                seasons: number;
-                /** Every season's bitfield, OR'd together by the caller. */
-                earned: (string | null)[];
-            }>([
-                { $match: { user: { $in: users } } },
-                {
-                    $group: {
-                        _id: "$user",
-                        placed: { $sum: "$placed" },
-                        survived: { $sum: "$survived" },
-                        seasons: { $sum: 1 },
-                        /* Pushed rather than OR'd in the pipeline: the values
-                         * are decimal strings wider than Mongo's 64-bit
-                         * `$bitOr`, and a player's season count is small. */
-                        earned: { $push: "$achievements" },
-                    },
-                },
+        if (!users.length) return [];
+
+        const rows = await this.db
+            .selectFrom("user_season_stats")
+            .select((eb) => [
+                "user",
+                eb.fn.sum<string>("placed").as("placed"),
+                eb.fn.sum<string>("survived").as("survived"),
+                eb.fn.countAll<string>().as("seasons"),
+                /* Pushed rather than OR'd in the query: the values are
+                 * decimal strings wider than a native bitwise aggregate, and
+                 * a player's season count is small. */
+                sql<(string | null)[]>`array_agg(achievements)`.as("earned"),
             ])
-            .toArray();
+            .where("user", "in", users)
+            .groupBy("user")
+            .execute();
+
+        return rows.map((row) => ({
+            user: row.user,
+            placed: Number(row.placed),
+            survived: Number(row.survived),
+            seasons: Number(row.seasons),
+            earned: row.earned,
+        }));
     }
 }
 
-export class UserStatsRepository extends BaseRepository<MongoUserStats> {
-    protected constructor(collection: Collection<MongoUserStats>) {
-        super(collection, ["_id"]);
+export class UserStatsRepository extends BaseRepository<
+    Database,
+    "user_stats",
+    "user"
+> {
+    protected constructor(db: Kysely<Database>) {
+        super(db, "user_stats", ["user"]);
     }
 
-    static async init(collection: Collection<MongoUserStats>) {
-        // `_id` is the user, so the only index worth adding is the ranking one.
-        await collection.createIndexes([{ key: { placed: -1 } }]);
-
-        /* The field started life as a reserved number and is now a decimal
-         * string. `FlagsGenerator` parses either, but leaving both types in one
-         * collection makes every query that touches it type-dependent. */
-        await collection.updateMany(
-            { achievements: { $not: { $type: "string" } } },
-            [
-                {
-                    $set: {
-                        // $ifNull, because the filter also matches a row that
-                        // has no such field at all - $toString would hand back
-                        // missing and leave it exactly as it was.
-                        achievements: {
-                            $toString: { $ifNull: ["$achievements", 0] },
-                        },
-                    },
-                },
-            ] as object,
-        );
-
-        return new UserStatsRepository(collection);
+    static init(db: Kysely<Database>) {
+        return new UserStatsRepository(db);
     }
 
     async leaderboard(limit = 25, skip = 0) {
-        return this.collection
-            .find({})
-            .sort({ placed: -1, _id: 1 })
-            .skip(skip)
-            .limit(limit)
-            .toArray();
+        return this.findMany(
+            {},
+            {
+                orderBy: [
+                    ["placed", "desc"],
+                    ["user", "asc"],
+                ],
+                limit,
+                offset: skip,
+            },
+        );
     }
 
     /**
      * Overwrites the derived totals for each player.
      *
-     * `achievements` is included because it is derived too - recomputed from
-     * the season rows on every rollup rather than OR'd in place, so a re-run
-     * converges instead of accumulating.
+     * `ON CONFLICT ("user") DO UPDATE`, batched the same way `writeSeason`
+     * is. `achievements` is included because it is derived too - recomputed
+     * from the season rows on every rollup rather than OR'd in place, so a
+     * re-run converges instead of accumulating.
      */
-    async write(
-        rows: {
-            _id: bigint;
-            placed: number;
-            survived: number;
-            seasons: number;
-            achievements: string;
-        }[],
-    ) {
+    async write(rows: MongoUserStats[]) {
         for (const batch of chunk(rows, BATCH)) {
-            const operations: AnyBulkWriteOperation<MongoUserStats>[] =
-                batch.map(
-                    (row) =>
-                        ({
-                            updateOne: {
-                                filter: { _id: row._id },
-                                update: {
-                                    $set: {
-                                        placed: row.placed,
-                                        survived: row.survived,
-                                        seasons: row.seasons,
-                                        achievements: row.achievements,
-                                    },
-                                },
-                                upsert: true,
-                            },
-                        }) as AnyBulkWriteOperation<MongoUserStats>,
-                );
+            if (!batch.length) continue;
 
-            if (operations.length) await this.collection.bulkWrite(operations);
+            await this.db
+                .insertInto("user_stats")
+                .values(batch)
+                .onConflict((oc) =>
+                    oc.column("user").doUpdateSet((eb) => ({
+                        placed: eb.ref("excluded.placed"),
+                        survived: eb.ref("excluded.survived"),
+                        seasons: eb.ref("excluded.seasons"),
+                        achievements: eb.ref("excluded.achievements"),
+                    })),
+                )
+                .execute();
 
-            /* bulkWrite bypasses the cache, so a profile read within the TTL
-             * would show pre-season totals. `_id` is this repository's only
-             * cache key, so the rows being written identify what to drop. */
+            /* Bulk upsert bypasses the cache, so a profile read within the
+             * TTL would show pre-season totals. `user` is this repository's
+             * only cache key, so the rows being written identify what to
+             * drop. */
             this.invalidate(batch);
         }
 

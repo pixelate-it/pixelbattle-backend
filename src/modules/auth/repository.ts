@@ -1,25 +1,23 @@
 import { BaseRepository } from "@core/database";
-import type { Collection } from "mongodb";
-import type { MongoSession } from "./entity";
+import type { Database } from "@core/database/schema";
+import type { Kysely } from "kysely";
 
-export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
-    protected constructor(collection: Collection<MongoSession>) {
-        super(collection, ["_id", "token"]);
+export class SessionRepository extends BaseRepository<
+    Database,
+    "sessions",
+    "id" | "token"
+> {
+    protected constructor(db: Kysely<Database>) {
+        super(db, "sessions", ["id", "token"]);
     }
 
-    static async init(collection: Collection<MongoSession>) {
-        await collection.createIndexes([
-            { key: { token: 1 }, unique: true },
-            { key: { userId: 1 } },
-            { key: { lastUsed: 1 }, expireAfterSeconds: 60 * 60 * 24 * 30 },
-        ]);
-
-        return new SessionRepository(collection);
+    static init(db: Kysely<Database>) {
+        return new SessionRepository(db);
     }
 
     async createWithLimit(
         data: {
-            _id: bigint;
+            id: bigint;
             token: string;
             userId: bigint;
             ip?: string;
@@ -27,23 +25,23 @@ export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
         },
         limit = 5,
     ) {
-        const { _id, token, userId, ip, ua } = data;
+        const { id, token, userId, ip, ua } = data;
 
-        const sessionCount = await this.collection.countDocuments({ userId });
+        const sessionCount = await this.countDocuments({ userId });
 
         if (sessionCount >= limit) {
-            const oldest = await this.collection.findOne(
+            const [oldest] = await this.findMany(
                 { userId },
-                { sort: { lastUsed: 1 } },
+                { orderBy: ["lastUsed", "asc"], limit: 1 },
             );
 
             if (oldest) {
-                await this.deleteOne({ _id: oldest._id });
+                await this.deleteOne({ id: oldest.id });
             }
         }
 
         return this.insertOne({
-            _id,
+            id,
             token,
             userId,
             ip: ip ?? null,
@@ -52,11 +50,26 @@ export class SessionRepository extends BaseRepository<MongoSession, "_id"> {
         });
     }
 
-    async updateActivity(_id: bigint) {
-        return this.updateOne({ _id }, { $set: { lastUsed: new Date() } });
+    async updateActivity(id: bigint) {
+        return this.updateOne({ id }, { lastUsed: new Date() });
     }
 
     async findByToken(token: string) {
         return this.findOne({ token });
+    }
+
+    /**
+     * Everything not presented in `maxAgeMs` - `SessionCleanupService`.
+     *
+     * "nothing-cached" rather than a read-then-invalidate: a session stale
+     * enough to sweep (`MAX_AGE_MS`, 30 days) is, by definition, one nothing
+     * has read recently enough for this repository's `cacheTTL` (60s) to
+     * still be holding it.
+     */
+    async deleteStale(maxAgeMs: number): Promise<number> {
+        return this.deleteMany(
+            (eb) => eb("lastUsed", "<", new Date(Date.now() - maxAgeMs)),
+            "nothing-cached",
+        );
     }
 }

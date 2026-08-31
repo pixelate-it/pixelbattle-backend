@@ -9,13 +9,15 @@ interface FlaggedEntry {
 }
 
 /** One batched lookup, same idiom as `season.route.ts`'s `hydrate`. */
-async function hydrate<T extends FlaggedEntry>(app: FastifyInstance, entries: T[]) {
-    const players = await app.repository.users.collection
-        .find({ _id: { $in: entries.map((entry) => entry.user) } })
-        .project<PlayerRef>({ _id: 1, username: 1, role: 1, avatar: 1 })
-        .toArray();
+async function hydrate<T extends FlaggedEntry>(
+    app: FastifyInstance,
+    entries: T[],
+) {
+    const players: PlayerRef[] = await app.repository.users.findByIds(
+        entries.map((entry) => entry.user),
+    );
 
-    const byId = new Map(players.map((player) => [player._id, player]));
+    const byId = new Map(players.map((player) => [player.id, player]));
 
     return entries.map((entry) => {
         const player = byId.get(entry.user);
@@ -24,12 +26,12 @@ async function hydrate<T extends FlaggedEntry>(app: FastifyInstance, entries: T[
             ...entry,
             user: player
                 ? {
-                      _id: player._id,
+                      id: player.id,
                       username: player.username,
                       role: player.role,
                       avatar: player.avatar,
                   }
-                : { _id: entry.user, username: null, role: null, avatar: null },
+                : { id: entry.user, username: null, role: null, avatar: null },
         };
     });
 }
@@ -112,7 +114,7 @@ export const flagged: RouteOptions<
          * way season.route.ts answers a not-yet-aggregated season. */
         if (!running) {
             return response.code(200).send({
-                game: { _id: game._id, name: game.name, status: game.status },
+                game: { id: game.id, name: game.name, status: game.status },
                 running: false,
                 total: 0,
                 entries: [],
@@ -128,7 +130,7 @@ export const flagged: RouteOptions<
         const all = app.stats.live.flaggedLive();
 
         return response.code(200).send({
-            game: { _id: game._id, name: game.name, status: game.status },
+            game: { id: game.id, name: game.name, status: game.status },
             running: true,
             total: all.length,
             entries: await hydrate(app, all.slice(skip, skip + limit)),

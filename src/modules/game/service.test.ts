@@ -11,8 +11,18 @@ import { GameService } from "./service";
 const NOW = new Date("2026-07-26T12:00:00.000Z").getTime();
 const MINUTE = 60_000;
 
+/**
+ * Mirrors `GameService`'s own private `timestamp()`. The fake repository's
+ * `modes` round-trips through `JSON.stringify`/`JSON.parse` now, the same as
+ * a real Postgres JSONB column does - a `Date` nested inside comes back an
+ * ISO string, not a `Date` instance (schema.ts's own note on this).
+ */
+function asDate(value: unknown): Date {
+    return value instanceof Date ? value : new Date(value as string | number);
+}
+
 const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
-    _id: 1n,
+    id: 1n,
     name: "Season 1",
     status: GameStatus.Scheduled,
     cooldown: 500,
@@ -36,7 +46,7 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
 
 /** In-memory stand-in for GameRepository, mirroring the queries it exposes. */
 function makeApp(seed: MongoGame[]) {
-    const store = new Map(seed.map((game) => [game._id, game]));
+    const store = new Map(seed.map((game) => [game.id, game]));
 
     const games = {
         findRunning: async () =>
@@ -67,35 +77,27 @@ function makeApp(seed: MongoGame[]) {
                 .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
                 .slice(0, limit),
         findMissingDiscordEvent: async () => [],
-        findUnmigrated: async () =>
-            [...store.values()].filter(
-                (game) => (game as Partial<MongoGame>).status === undefined,
-            ),
-        /* Catch-up pass for per-season settings added after a document was
-         * written. Mirrors the real updateMany: only documents missing the
-         * field are touched, so an explicit `false` is never overwritten. */
-        backfillSettings: async () => {
-            let modified = 0;
+        findById: async (id: bigint) => store.get(id) ?? null,
+        insertOne: async (game: MongoGame & { modes: unknown }) => {
+            /* Real Postgres round-trips `modes` through JSON (see
+             * base.repository.ts's insertOne) - the stand-in has to mimic
+             * that, since the service now hands this a JSON.stringify'd
+             * string, not the array it keeps for itself. */
+            const stored = {
+                ...game,
+                ...(typeof game.modes === "string"
+                    ? { modes: JSON.parse(game.modes) }
+                    : {}),
+            } as MongoGame;
 
-            for (const [_id, game] of store) {
-                if (game.tagsEnabled !== undefined) continue;
-
-                store.set(_id, { ...game, tagsEnabled: true });
-                modified++;
-            }
-
-            return modified;
-        },
-        findById: async (_id: bigint) => store.get(_id) ?? null,
-        insertOne: async (game: MongoGame) => {
-            store.set(game._id, game);
-            return game;
+            store.set(stored.id, stored);
+            return stored;
         },
         updateOne: async (
-            { _id, ...rest }: { _id: bigint; status?: GameStatus },
-            update: { $set?: Partial<MongoGame>; $unset?: object },
+            { id, ...rest }: { id: bigint; status?: GameStatus },
+            update: Partial<MongoGame> & { modes?: unknown },
         ) => {
-            const current = store.get(_id);
+            const current = store.get(id);
             if (!current) return null;
 
             /* Conditional updates are how the service claims a game
@@ -103,12 +105,14 @@ function makeApp(seed: MongoGame[]) {
             if (rest.status !== undefined && current.status !== rest.status)
                 return null;
 
-            const next = { ...current, ...update.$set };
-            for (const key of Object.keys(update.$unset ?? {})) {
-                delete (next as Record<string, unknown>)[key];
-            }
-
-            store.set(_id, next);
+            const next = {
+                ...current,
+                ...update,
+                ...(typeof update.modes === "string"
+                    ? { modes: JSON.parse(update.modes) }
+                    : {}),
+            } as MongoGame;
+            store.set(id, next);
             return next;
         },
     };
@@ -241,24 +245,24 @@ describe("GameService bootstrap", () => {
 
     test("adopts the running game over a finished one", async () => {
         const { app } = makeApp([
-            makeGame({ _id: 1n, status: GameStatus.Ended }),
-            makeGame({ _id: 2n, status: GameStatus.Running }),
+            makeGame({ id: 1n, status: GameStatus.Ended }),
+            makeGame({ id: 2n, status: GameStatus.Running }),
         ]);
 
         const service = await GameService.create(app);
 
-        expect(service.current._id).toBe(2n);
+        expect(service.current.id).toBe(2n);
     });
 
     test("falls back to the last finished game between seasons", async () => {
         const { app } = makeApp([
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Ended,
                 startsAt: new Date(NOW - 10 * MINUTE),
             }),
             makeGame({
-                _id: 2n,
+                id: 2n,
                 status: GameStatus.Ended,
                 startsAt: new Date(NOW - MINUTE),
             }),
@@ -266,20 +270,20 @@ describe("GameService bootstrap", () => {
 
         const service = await GameService.create(app);
 
-        expect(service.current._id).toBe(2n);
+        expect(service.current.id).toBe(2n);
     });
 
     test("prefers the season that finished last, not the one scheduled last", async () => {
         const { app } = makeApp([
             // Started later, but was a short season that finished first.
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Ended,
                 startsAt: new Date(NOW - MINUTE),
                 endedAt: new Date(NOW - 30 * MINUTE),
             }),
             makeGame({
-                _id: 2n,
+                id: 2n,
                 status: GameStatus.Ended,
                 startsAt: new Date(NOW - 10 * MINUTE),
                 endedAt: new Date(NOW - MINUTE),
@@ -288,111 +292,20 @@ describe("GameService bootstrap", () => {
 
         const service = await GameService.create(app);
 
-        expect(service.current._id).toBe(2n);
+        expect(service.current.id).toBe(2n);
     });
 
     test("adopts an announced game rather than inventing a season", async () => {
         const { app, store } = makeApp([
-            makeGame({ _id: 1n, startsAt: new Date(NOW + 10 * MINUTE) }),
+            makeGame({ id: 1n, startsAt: new Date(NOW + 10 * MINUTE) }),
         ]);
 
         const service = await GameService.create(app);
 
-        expect(service.current._id).toBe(1n);
+        expect(service.current.id).toBe(1n);
         expect(service.current.status).toBe(GameStatus.Scheduled);
         // No bootstrap game invented alongside it.
         expect(store.size).toBe(1);
-    });
-
-    test("migrates a pre-scheduling document", async () => {
-        const legacy = {
-            _id: 99n,
-            name: "Old",
-            cooldown: 500,
-            width: 100,
-            height: 100,
-            ended: false,
-        };
-
-        const { app, store } = makeApp([legacy as unknown as MongoGame]);
-        const service = await GameService.create(app);
-
-        const migrated = store.get(99n)!;
-
-        expect(migrated.status).toBe(GameStatus.Running);
-        expect(migrated.startedAt).toBeInstanceOf(Date);
-        expect("ended" in migrated).toBe(false);
-        expect(service.current._id).toBe(99n);
-    });
-
-    test("keeps only the newest legacy game running", async () => {
-        const legacy = (_id: bigint, startsAt: Date) =>
-            ({
-                _id,
-                name: `Old ${_id}`,
-                cooldown: 500,
-                width: 100,
-                height: 100,
-                startsAt,
-                ended: false,
-            }) as unknown as MongoGame;
-
-        const { app, store } = makeApp([
-            legacy(1n, new Date(NOW - 10 * MINUTE)),
-            legacy(2n, new Date(NOW - MINUTE)),
-        ]);
-
-        const service = await GameService.create(app);
-
-        // "At most one Running" is an invariant the old schema never had.
-        expect(store.get(2n)!.status).toBe(GameStatus.Running);
-        expect(store.get(1n)!.status).toBe(GameStatus.Ended);
-        expect(service.current._id).toBe(2n);
-
-        // Fabricating an end time would out-rank genuinely recent seasons.
-        expect(store.get(1n)!.endedAt).toBeNull();
-    });
-
-    test("records a migrated season as having had tags on", async () => {
-        const legacy = {
-            _id: 99n,
-            name: "Old",
-            cooldown: 500,
-            width: 100,
-            height: 100,
-            ended: true,
-        };
-
-        const { app, store } = makeApp([legacy as unknown as MongoGame]);
-        await GameService.create(app);
-
-        // Per-season tags did not exist then; those seasons all attributed.
-        expect(store.get(99n)!.tagsEnabled).toBe(true);
-    });
-
-    test("backfills a game that migrated before the setting existed", async () => {
-        /* findUnmigrated only matches pre-lifecycle documents, so a game
-         * migrated back then would never gain a field added later. */
-        const { tagsEnabled: _drop, ...withoutSetting } = makeGame({
-            _id: 5n,
-            status: GameStatus.Ended,
-        });
-
-        const { app, store } = makeApp([withoutSetting as MongoGame]);
-        await GameService.create(app);
-
-        expect(store.get(5n)!.tagsEnabled).toBe(true);
-    });
-
-    test("leaves an explicit tag-war-off season alone", async () => {
-        const { app, store } = makeApp([
-            makeGame({ _id: 7n, status: GameStatus.Ended, tagsEnabled: false }),
-        ]);
-
-        await GameService.create(app);
-
-        // The backfill fills gaps; it must not overwrite a deliberate false.
-        expect(store.get(7n)!.tagsEnabled).toBe(false);
     });
 });
 
@@ -414,7 +327,7 @@ describe("GameService scheduling", () => {
          * ended as statsError "no_recording" with nothing to show for it. */
         const { store } = await attach([
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Running,
                 startedAt: new Date(NOW - MINUTE),
                 recording: null,
@@ -427,7 +340,7 @@ describe("GameService scheduling", () => {
     test("leaves a recording it already has alone", async () => {
         const { store } = await attach([
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Running,
                 startedAt: new Date(NOW - MINUTE),
                 recording: "its-own.mltn",
@@ -441,7 +354,7 @@ describe("GameService scheduling", () => {
         // Between seasons the canvas keeps rolling; that file is not theirs.
         const { store } = await attach([
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Ended,
                 endedAt: new Date(NOW - MINUTE),
                 recording: null,
@@ -454,11 +367,11 @@ describe("GameService scheduling", () => {
     test("starts a scheduled game once its time arrives", async () => {
         const { service, canvas, store } = await attach([
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Ended,
                 startsAt: new Date(NOW - MINUTE),
             }),
-            makeGame({ _id: 2n, width: 64, height: 32 }),
+            makeGame({ id: 2n, width: 64, height: 32 }),
         ]);
 
         await tick(service);
@@ -472,7 +385,7 @@ describe("GameService scheduling", () => {
         expect(started.status).toBe(GameStatus.Running);
         expect(started.startedAt).toBeInstanceOf(Date);
         expect(started.recording).toBe("1753531200000.mltn");
-        expect(service.current._id).toBe(2n);
+        expect(service.current.id).toBe(2n);
 
         // Blank canvas at the new game's size, then a fresh recording.
         expect(canvas.calls).toEqual(["reset:64x32@0,0", "roll", "buildImage"]);
@@ -487,12 +400,12 @@ describe("GameService scheduling", () => {
     test("starts a season on the corner it was scheduled with", async () => {
         const { service, canvas, store } = await attach([
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Running,
                 startsAt: new Date(NOW - 10 * MINUTE),
             }),
             makeGame({
-                _id: 2n,
+                id: 2n,
                 startsAt: new Date(NOW - MINUTE),
                 width: 64,
                 height: 32,
@@ -513,7 +426,7 @@ describe("GameService scheduling", () => {
     test("ends a running game whose end time has passed", async () => {
         const { service, canvas, store } = await attach([
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Running,
                 startsAt: new Date(NOW - 10 * MINUTE),
                 startedAt: new Date(NOW - 10 * MINUTE),
@@ -542,12 +455,12 @@ describe("GameService scheduling", () => {
     test("winds down the previous game before starting the next", async () => {
         const { service, canvas, store } = await attach([
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Running,
                 startsAt: new Date(NOW - 10 * MINUTE),
             }),
             makeGame({
-                _id: 2n,
+                id: 2n,
                 startsAt: new Date(NOW - MINUTE),
                 width: 64,
                 height: 64,
@@ -558,7 +471,7 @@ describe("GameService scheduling", () => {
 
         expect(store.get(1n)!.status).toBe(GameStatus.Ended);
         expect(store.get(2n)!.status).toBe(GameStatus.Running);
-        expect(service.current._id).toBe(2n);
+        expect(service.current.id).toBe(2n);
 
         // Old recording is flushed and sealed before the new one is opened.
         expect(canvas.calls).toEqual([
@@ -573,11 +486,11 @@ describe("GameService scheduling", () => {
     test("leaves a cancelled game alone", async () => {
         const { service, store } = await attach([
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Cancelled,
                 startsAt: new Date(NOW - MINUTE),
             }),
-            makeGame({ _id: 2n, status: GameStatus.Ended }),
+            makeGame({ id: 2n, status: GameStatus.Ended }),
         ]);
 
         setSystemTime(new Date(NOW + 5 * MINUTE));
@@ -590,11 +503,11 @@ describe("GameService scheduling", () => {
     test("starts a due game exactly once when ticks overlap", async () => {
         const { service, canvas, store } = await attach([
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Ended,
                 startsAt: new Date(NOW - 10 * MINUTE),
             }),
-            makeGame({ _id: 2n, startsAt: new Date(NOW - MINUTE) }),
+            makeGame({ id: 2n, startsAt: new Date(NOW - MINUTE) }),
         ]);
 
         await Promise.all([tick(service), tick(service)]);
@@ -606,11 +519,11 @@ describe("GameService scheduling", () => {
     test("refuses to start a game that is no longer scheduled", async () => {
         const { service, canvas, store } = await attach([
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Ended,
                 startsAt: new Date(NOW - 10 * MINUTE),
             }),
-            makeGame({ _id: 2n, startsAt: new Date(NOW - MINUTE) }),
+            makeGame({ id: 2n, startsAt: new Date(NOW - MINUTE) }),
         ]);
 
         const due = store.get(2n)!;
@@ -629,11 +542,11 @@ describe("GameService scheduling", () => {
         const { service, store } = await attach(
             [
                 makeGame({
-                    _id: 1n,
+                    id: 1n,
                     status: GameStatus.Ended,
                     startsAt: new Date(NOW - 10 * MINUTE),
                 }),
-                makeGame({ _id: 2n, startsAt: new Date(NOW - MINUTE) }),
+                makeGame({ id: 2n, startsAt: new Date(NOW - MINUTE) }),
             ],
             canvas,
         );
@@ -652,12 +565,12 @@ describe("GameService scheduling", () => {
 
         expect(game.status).toBe(GameStatus.Scheduled);
         expect(game.startedAt).toBeNull();
-        expect(service.current._id).toBe(1n);
+        expect(service.current.id).toBe(1n);
     });
 
     test("reconciles a canvas recovered at a larger size than stored", async () => {
         const { app, store } = makeApp([
-            makeGame({ _id: 1n, status: GameStatus.Running }),
+            makeGame({ id: 1n, status: GameStatus.Running }),
         ]);
 
         const service = await GameService.create(app);
@@ -684,7 +597,7 @@ describe("GameService scheduling", () => {
      */
     test("follows a canvas that came back smaller instead of regrowing it", async () => {
         const { app, store } = makeApp([
-            makeGame({ _id: 1n, status: GameStatus.Running }),
+            makeGame({ id: 1n, status: GameStatus.Running }),
         ]);
 
         const service = track(await GameService.create(app));
@@ -702,8 +615,8 @@ describe("GameService scheduling", () => {
 describe("GameService admin operations", () => {
     test("refuses to cancel a game the scheduler already started", async () => {
         const { app, store } = makeApp([
-            makeGame({ _id: 1n, status: GameStatus.Ended }),
-            makeGame({ _id: 2n, startsAt: new Date(NOW - MINUTE) }),
+            makeGame({ id: 1n, status: GameStatus.Ended }),
+            makeGame({ id: 2n, startsAt: new Date(NOW - MINUTE) }),
         ]);
 
         const service = track(await GameService.create(app));
@@ -721,7 +634,7 @@ describe("GameService admin operations", () => {
 
     test("refuses a start-time edit once the game is no longer scheduled", async () => {
         const { app, store } = makeApp([
-            makeGame({ _id: 1n, status: GameStatus.Running }),
+            makeGame({ id: 1n, status: GameStatus.Running }),
         ]);
 
         const service = track(await GameService.create(app));
@@ -743,7 +656,7 @@ describe("GameService admin operations", () => {
 describe("GameService.expand", () => {
     test("flushes, remaps, then records the resize", async () => {
         const { app, store } = makeApp([
-            makeGame({ _id: 1n, status: GameStatus.Running }),
+            makeGame({ id: 1n, status: GameStatus.Running }),
         ]);
 
         const service = await GameService.create(app);
@@ -770,7 +683,7 @@ describe("GameService.expand", () => {
 
     test("mirrors the canvas' corner onto the document", async () => {
         const { app, store } = makeApp([
-            makeGame({ _id: 1n, status: GameStatus.Running }),
+            makeGame({ id: 1n, status: GameStatus.Running }),
         ]);
 
         const service = await GameService.create(app);
@@ -801,7 +714,7 @@ describe("GameService.attach corner reconcile", () => {
         /* The database missed an expansion the recording has - an unclean
          * shutdown between the keyframe and the write. */
         const { app, store } = makeApp([
-            makeGame({ _id: 1n, status: GameStatus.Running, width: 200 }),
+            makeGame({ id: 1n, status: GameStatus.Running, width: 200 }),
         ]);
 
         const service = await GameService.create(app);
@@ -823,7 +736,7 @@ describe("GameService.attach corner reconcile", () => {
          * the served image against it would be out by the difference. */
         const { app, store } = makeApp([
             makeGame({
-                _id: 1n,
+                id: 1n,
                 status: GameStatus.Running,
                 width: 200,
                 height: 200,
@@ -849,7 +762,7 @@ describe("GameService.attach corner reconcile", () => {
 describe("GameService mode revert", () => {
     const running = () =>
         makeGame({
-            _id: 1n,
+            id: 1n,
             status: GameStatus.Running,
             startsAt: new Date(NOW - MINUTE),
             startedAt: new Date(NOW - MINUTE),
@@ -877,7 +790,7 @@ describe("GameService mode revert", () => {
 
         const order: string[] = [];
         (app as unknown as { modes: unknown }).modes = {
-            stop: async (_id: string, behaviour: string) => {
+            stop: async (id: string, behaviour: string) => {
                 order.push(`stop:${behaviour}`);
                 return 0;
             },
@@ -897,7 +810,9 @@ describe("GameService mode revert", () => {
         expect(result).not.toBeNull();
         // Released after the undo, so nothing is left owned by a dead mode.
         expect(order).toEqual(["revert", "stop:release"]);
-        expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
+        expect(
+            asDate(store.get(1n)!.modes[0]!.disabledAt).getTime(),
+        ).not.toBeNaN();
     });
 
     /**
@@ -964,7 +879,7 @@ describe("GameService canvas resize", () => {
 
     const running = () =>
         makeGame({
-            _id: 1n,
+            id: 1n,
             status: GameStatus.Running,
             width: 300,
             height: 120,
@@ -1022,7 +937,7 @@ describe("GameService mode trials", () => {
 
     const withTrial = (trialUntil: Date | null) =>
         makeGame({
-            _id: 1n,
+            id: 1n,
             status: GameStatus.Running,
             startsAt: new Date(NOW - MINUTE),
             startedAt: new Date(NOW - MINUTE),
@@ -1051,7 +966,9 @@ describe("GameService mode trials", () => {
         setSystemTime(new Date(NOW + 31 * MINUTE));
         await tick(service);
 
-        expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
+        expect(
+            asDate(store.get(1n)!.modes[0]!.disabledAt).getTime(),
+        ).not.toBeNaN();
         // The entry stays: a season has to remember what it was played under.
         expect(store.get(1n)!.modes).toHaveLength(1);
     });
@@ -1073,7 +990,7 @@ describe("GameService mode trials", () => {
             30 * MINUTE,
         );
 
-        expect(store.get(1n)!.modes[0]!.trialUntil).toEqual(
+        expect(asDate(store.get(1n)!.modes[0]!.trialUntil)).toEqual(
             new Date(NOW + 30 * MINUTE),
         );
     });
@@ -1114,7 +1031,9 @@ describe("GameService mode trials", () => {
         setSystemTime(new Date(NOW + 2 * MINUTE));
         await tick(service);
 
-        expect(store.get(1n)!.modes[0]!.disabledAt).toBeInstanceOf(Date);
+        expect(
+            asDate(store.get(1n)!.modes[0]!.disabledAt).getTime(),
+        ).not.toBeNaN();
     });
 
     test("leaves a mode without a window alone", async () => {

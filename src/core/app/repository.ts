@@ -1,5 +1,5 @@
 import fp from "fastify-plugin";
-import { MongoClient } from "mongodb";
+import { createDatabase } from "@core/database/connection";
 import { GameRepository } from "@modules/game";
 import { UserRepository } from "@modules/users";
 import { TagRepository, TagRequestRepository } from "@modules/tags";
@@ -7,6 +7,7 @@ import { BanRepository } from "@modules/bans";
 import { SessionRepository } from "@modules/auth";
 import { SeasonStatsRepository, UserStatsRepository } from "@modules/stats";
 import { config } from "@core/config";
+import { metrics } from "@utils";
 
 declare module "fastify" {
     interface FastifyInstance {
@@ -25,23 +26,9 @@ declare module "fastify" {
 
 export const repository = fp(
     async function repository(app) {
-        const client = new MongoClient(config.database, {
-            retryWrites: true,
-            readPreference: "primaryPreferred",
-            writeConcern: { w: "majority" },
-
-            useBigInt64: true,
-        });
-
-        await client.connect();
-
-        const db = client.db();
-        if (!db) {
-            throw new Error("Can't connect to the database");
-        }
-
+        const postgres = createDatabase(config.database, config.databasePool);
         app.addHook("onClose", async () => {
-            await client.close();
+            await postgres.destroy();
         });
 
         const [
@@ -54,17 +41,17 @@ export const repository = fp(
             bans,
             sessions,
         ] = await Promise.all([
-            GameRepository.init(db.collection("games")),
-            UserRepository.init(db.collection("users")),
-            TagRepository.init(db.collection("tags")),
-            TagRequestRepository.init(db.collection("tag_requests")),
-            SeasonStatsRepository.init(db.collection("user_season_stats")),
-            UserStatsRepository.init(db.collection("user_stats")),
-            BanRepository.init(db.collection("bans")),
-            SessionRepository.init(db.collection("sessions")),
+            GameRepository.init(postgres),
+            UserRepository.init(postgres),
+            TagRepository.init(postgres),
+            TagRequestRepository.init(postgres),
+            SeasonStatsRepository.init(postgres),
+            UserStatsRepository.init(postgres),
+            BanRepository.init(postgres),
+            SessionRepository.init(postgres),
         ]);
 
-        app.decorate("repository", {
+        const all = {
             games,
             users,
             tags,
@@ -73,7 +60,17 @@ export const repository = fp(
             userStats,
             bans,
             sessions,
-        });
+        };
+
+        app.decorate("repository", all);
+
+        const repos = Object.values(all);
+        metrics.db.cacheEntries.bind(() =>
+            repos.reduce((sum, repo) => sum + repo.cacheSize, 0),
+        );
+        metrics.db.pendingWrites.bind(() =>
+            repos.reduce((sum, repo) => sum + repo.pendingWrites, 0),
+        );
     },
     { name: "repository" },
 );

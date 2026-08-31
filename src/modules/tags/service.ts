@@ -28,7 +28,7 @@ import { TagJoinMode, TagRequestStatus, type MongoTag } from "./entity";
 
 /** The live number of members, measured rather than cached. */
 export async function countMembers(app: FastifyInstance, tag: bigint) {
-    return app.repository.users.collection.countDocuments({ tag });
+    return app.repository.users.countDocuments({ tag });
 }
 
 /**
@@ -38,16 +38,16 @@ export async function countMembers(app: FastifyInstance, tag: bigint) {
  * advisory counter gets a free correction every time anyone looks at it.
  */
 export async function reconcileMembers(app: FastifyInstance, tag: MongoTag) {
-    const memberCount = await countMembers(app, tag._id);
+    const memberCount = await countMembers(app, tag.id);
 
     if (memberCount === tag.memberCount) return tag;
 
     app.log.warn(
-        { tag: tag._id.toString(), was: tag.memberCount, now: memberCount },
+        { tag: tag.id.toString(), was: tag.memberCount, now: memberCount },
         "tag.member_count_drifted",
     );
 
-    return (await app.repository.tags.syncMembers(tag._id, memberCount)) ?? tag;
+    return (await app.repository.tags.syncMembers(tag.id, memberCount)) ?? tag;
 }
 
 /** Puts a user straight into a tag. Callers enforce the join policy. */
@@ -57,8 +57,8 @@ export async function addMember(
     user: bigint,
 ) {
     const moved = await app.repository.users.updateOne(
-        { _id: user, tag: null } as object,
-        { $set: { tag } } as object,
+        { id: user, tag: null },
+        { tag },
     );
 
     // They joined something else between the check and here.
@@ -80,7 +80,7 @@ export async function join(
     user: bigint,
 ): Promise<boolean> {
     if (tag.joinMode === TagJoinMode.Public) {
-        await addMember(app, tag._id, user);
+        await addMember(app, tag.id, user);
         return true;
     }
 
@@ -88,12 +88,12 @@ export async function join(
     if (current?.tag) throw new AlreadyInTagError();
 
     const existing = await app.repository.tagRequests.findPendingFor(
-        tag._id,
+        tag.id,
         user,
     );
     if (existing) throw new TagRequestPendingError();
 
-    await app.repository.tagRequests.create(tag._id, user);
+    await app.repository.tagRequests.create(tag.id, user);
 
     return false;
 }
@@ -107,13 +107,13 @@ export async function removeMember(
     if (tag.owner === user) throw new TagOwnerCannotLeaveError();
 
     const moved = await app.repository.users.updateOne(
-        { _id: user, tag: tag._id } as object,
-        { $set: { tag: null } } as object,
+        { id: user, tag: tag.id },
+        { tag: null },
     );
 
     if (!moved) throw new NotTagMemberError();
 
-    await app.repository.tags.bumpMembers(tag._id, -1);
+    await app.repository.tags.bumpMembers(tag.id, -1);
 
     return moved;
 }
@@ -127,35 +127,19 @@ export async function removeMember(
 export async function disband(app: FastifyInstance, tag: MongoTag) {
     /* First, so the name is released and no further join can land while the
      * members are being cleared. */
-    await app.repository.tags.updateOne({ _id: tag._id }, {
-        $set: { disbandedAt: new Date(), memberCount: 0 },
-    } as object);
-
-    /* Read before the write, because the cache has to be evicted by document
-     * and the secondary keys have to be the ones it is actually holding. */
-    const members = await app.repository.users.collection
-        .find({ tag: tag._id })
-        .toArray();
-
-    // BaseRepository has no updateMany, so this goes straight to the driver.
-    const { modifiedCount } = await app.repository.users.collection.updateMany(
-        { tag: tag._id },
-        { $set: { tag: null } },
+    await app.repository.tags.updateOne(
+        { id: tag.id },
+        { disbandedAt: new Date(), memberCount: 0 },
     );
 
-    /* Which the cache never hears about. Without this every member - the owner
-     * first among them - keeps reading back `tag: <disbanded id>` for a full
-     * TTL: the profile still shows the tag, `POST /tags` refuses with
-     * AlreadyInTag, and leaving fails because the database already says they
-     * left. A minute of being unable to do anything about a tag that no longer
-     * exists. */
-    app.repository.users.invalidate(members);
+    // Reads its own members and invalidates them - see the method's own note.
+    const modifiedCount = await app.repository.users.clearTagForMembers(tag.id);
 
-    const cancelled = await app.repository.tagRequests.cancelAllFor(tag._id);
+    const cancelled = await app.repository.tagRequests.cancelAllFor(tag.id);
 
     app.log.info(
         {
-            tag: tag._id.toString(),
+            tag: tag.id.toString(),
             name: tag.name,
             members: modifiedCount,
             cancelled,
@@ -173,11 +157,9 @@ export async function transfer(
     const member = await app.repository.users.findById(target);
 
     // Otherwise a tag could be handed to a stranger, or to nobody at all.
-    if (!member || member.tag !== tag._id) throw new TagTransferTargetError();
+    if (!member || member.tag !== tag.id) throw new TagTransferTargetError();
 
-    return app.repository.tags.updateOne({ _id: tag._id }, {
-        $set: { owner: target },
-    } as object);
+    return app.repository.tags.updateOne({ id: tag.id }, { owner: target });
 }
 
 /**
@@ -205,13 +187,13 @@ export async function acceptRequest(
     if (!claimed) throw new TagRequestResolvedError();
 
     const moved = await app.repository.users.updateOne(
-        { _id: claimed.user, tag: null } as object,
-        { $set: { tag: tag._id } } as object,
+        { id: claimed.user, tag: null },
+        { tag: tag.id },
     );
 
     if (!moved) return false;
 
-    await app.repository.tags.bumpMembers(tag._id, 1);
+    await app.repository.tags.bumpMembers(tag.id, 1);
 
     return true;
 }
@@ -234,13 +216,13 @@ export async function cancelRequest(
     user: bigint,
 ) {
     const pending = await app.repository.tagRequests.findPendingFor(
-        tag._id,
+        tag.id,
         user,
     );
     if (!pending) throw new TagRequestMissingError();
 
     const claimed = await app.repository.tagRequests.resolve(
-        pending._id,
+        pending.id,
         TagRequestStatus.Cancelled,
         user,
     );

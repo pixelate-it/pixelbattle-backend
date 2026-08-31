@@ -69,7 +69,7 @@ async function writeRecording(
 }
 
 const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
-    _id: 1n,
+    id: 1n,
     name: "Season 1",
     status: GameStatus.Ended,
     cooldown: 500,
@@ -97,7 +97,7 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
  * race tests pass without proving anything.
  */
 function makeApp(seed: MongoGame[]) {
-    const games = new Map(seed.map((game) => [game._id, game]));
+    const games = new Map(seed.map((game) => [game.id, game]));
     const seasonRows: MongoUserSeasonStats[] = [];
     const userRows = new Map<bigint, MongoUserStats>();
 
@@ -116,8 +116,8 @@ function makeApp(seed: MongoGame[]) {
                                     game.statsStartedAt < staleBefore),
                         )
                         .slice(0, 1),
-                claimStats: async (_id: bigint, staleBefore: Date) => {
-                    const game = games.get(_id);
+                claimStats: async (id: bigint, staleBefore: Date) => {
+                    const game = games.get(id);
 
                     if (
                         !game ||
@@ -128,25 +128,25 @@ function makeApp(seed: MongoGame[]) {
                         return null;
 
                     const next = { ...game, statsStartedAt: new Date() };
-                    games.set(_id, next);
+                    games.set(id, next);
                     return next;
                 },
                 updateOne: async (
-                    filter: { _id: bigint },
-                    update: { $set: Partial<MongoGame> },
+                    filter: { id: bigint },
+                    update: Partial<MongoGame>,
                 ) => {
-                    const game = games.get(filter._id);
+                    const game = games.get(filter.id);
                     if (!game) return null;
 
-                    const next = { ...game, ...update.$set };
-                    games.set(filter._id, next);
+                    const next = { ...game, ...update };
+                    games.set(filter.id, next);
                     return next;
                 },
             },
             seasonStats: {
                 writeSeason: async (
                     game: bigint,
-                    rows: Omit<MongoUserSeasonStats, "_id" | "game">[],
+                    rows: Omit<MongoUserSeasonStats, "id" | "game">[],
                 ) => {
                     for (const row of rows) {
                         const index = seasonRows.findIndex(
@@ -156,7 +156,7 @@ function makeApp(seed: MongoGame[]) {
                         );
 
                         const doc = {
-                            _id: BigInt(seasonRows.length + 1),
+                            id: BigInt(seasonRows.length + 1),
                             game,
                             ...row,
                         } as MongoUserSeasonStats;
@@ -176,7 +176,7 @@ function makeApp(seed: MongoGame[]) {
                     const totals = new Map<
                         bigint,
                         {
-                            _id: bigint;
+                            user: bigint;
                             placed: number;
                             survived: number;
                             seasons: number;
@@ -188,7 +188,7 @@ function makeApp(seed: MongoGame[]) {
                         if (!users.includes(row.user)) continue;
 
                         const current = totals.get(row.user) ?? {
-                            _id: row.user,
+                            user: row.user,
                             placed: 0,
                             survived: 0,
                             seasons: 0,
@@ -208,7 +208,7 @@ function makeApp(seed: MongoGame[]) {
             },
             userStats: {
                 write: async (rows: MongoUserStats[]) => {
-                    for (const row of rows) userRows.set(row._id, { ...row });
+                    for (const row of rows) userRows.set(row.user, { ...row });
 
                     return rows.length;
                 },

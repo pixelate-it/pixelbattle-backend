@@ -93,7 +93,7 @@ export class GameEvents {
 
         if (event) {
             this.logger.info(
-                { game: game._id.toString(), event: event.id },
+                { game: game.id.toString(), event: event.id },
                 "game.discord_event_created",
             );
         }

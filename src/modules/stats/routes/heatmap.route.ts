@@ -49,7 +49,7 @@ export const heatmap: RouteOptions<
          * there, but nothing writes the image yet. */
         if (
             request.query.game &&
-            request.query.game !== request.server.game._id.toString()
+            request.query.game !== request.server.game.id.toString()
         ) {
             throw new EntityNotFoundError("heatmap");
         }

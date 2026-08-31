@@ -85,7 +85,7 @@ export const MIN_TRIAL_MS = 60_000;
 export const MAX_TRIAL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface MongoGame {
-    _id: bigint;
+    id: bigint;
     name: string;
     status: GameStatus;
     cooldown: number;

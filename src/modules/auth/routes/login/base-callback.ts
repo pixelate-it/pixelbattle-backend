@@ -45,9 +45,9 @@ export abstract class BaseOAuthHandler<
         const { id, username } = this.extractUserData(userInfo);
 
         const user = await this.findUser(id);
-        const _id = user?._id ?? BigInt(snowflake.generate());
+        const userId = user?.id ?? BigInt(snowflake.generate());
 
-        await this.updateUser(_id, {
+        await this.updateUser(userId, {
             id,
             username,
         });
@@ -56,21 +56,21 @@ export abstract class BaseOAuthHandler<
         const sid = snowflake.generate();
 
         await this.server.repository.sessions.createWithLimit({
-            _id: sid,
+            id: sid,
             token: refreshToken,
-            userId: _id,
+            userId,
             ip: getIpAddress(request),
             ua: request.headers["user-agent"] || "unknown",
         });
 
         const accessToken = this.server.jwt.sign(
-            { sub: _id.toString(), sid: sid.toString() },
+            { sub: userId.toString(), sid: sid.toString() },
             { expiresIn: "15m" },
         );
 
         this.server.log.info(
             {
-                id: _id.toString(),
+                id: userId.toString(),
                 nickname: username,
                 method: this.providerName,
                 ip: getIpAddress(request),
@@ -89,16 +89,17 @@ export abstract class BaseOAuthHandler<
     };
 
     private async findUser(id: string) {
-        return this.server.repository.users.findOne({
-            [`connections.${this.providerName}.id`]: id,
-        });
+        return this.server.repository.users.findByConnection(
+            this.providerName,
+            id,
+        );
     }
 
     private async updateUser(
-        _id: bigint,
+        id: bigint,
         data: { id: string; username: string },
     ) {
-        await this.server.repository.users.upsert(this.providerName, _id, data);
+        await this.server.repository.users.upsert(this.providerName, id, data);
     }
 
     protected checkEmailVerification = (userInfo: T): void => {

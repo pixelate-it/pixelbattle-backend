@@ -7,6 +7,7 @@ import {
     AvatarSizeError,
     EntityNotFoundError,
 } from "@core/errors/api";
+import { isDuplicateKeyError } from "@core/database";
 import { UserRole } from "../entity";
 import {
     USERNAME_MAX_LENGTH,
@@ -14,9 +15,6 @@ import {
     USERNAME_PATTERN,
 } from "../username";
 import { serializeProfile } from "./serialize";
-
-/** Mongo's duplicate-key error, raised by the unique index on `username`. */
-const DUPLICATE_KEY = 11000;
 
 export const patch: RouteOptions<
     Server,
@@ -102,7 +100,7 @@ export const patch: RouteOptions<
     },
     async handler(request, response) {
         const isSelf = request.params.id === "me";
-        const _id = isSelf ? request.user!._id : BigInt(request.params.id);
+        const id = isSelf ? request.user!.id : BigInt(request.params.id);
 
         if (!isSelf && UserRole.Moderator > request.user!.role)
             throw new NotEnoughPrivilegesError(UserRole.Moderator);
@@ -111,7 +109,7 @@ export const patch: RouteOptions<
          * role check above is only "am I a moderator", which lets any
          * moderator rename or de-avatar an admin. It doubles as the cache warm
          * the rename below needs. */
-        const target = await request.server.repository.users.findById(_id);
+        const target = await request.server.repository.users.findById(id);
         if (!target) throw new EntityNotFoundError("user");
 
         /* No acting on your equals or superiors - the same rule the frontend's
@@ -175,9 +173,10 @@ export const patch: RouteOptions<
          * claiming the same name surfaces here rather than at validation
          * time - translate it instead of leaking a 500. */
         const updated = await request.server.repository.users
-            .updateOne({ _id }, { $set: update })
-            .catch((err: { code?: number }) => {
-                if (err?.code === DUPLICATE_KEY) throw new UsernameTakenError();
+            .updateOne({ id }, update)
+            .catch((err: unknown) => {
+                if (isDuplicateKeyError(err, "users_username_ci_uidx"))
+                    throw new UsernameTakenError();
                 throw err;
             });
 

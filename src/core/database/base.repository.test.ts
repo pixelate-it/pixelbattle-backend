@@ -1,173 +1,252 @@
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, setSystemTime, afterEach } from "bun:test";
+import { Database as BunSqliteDatabase } from "bun:sqlite";
+import { Kysely } from "kysely";
+// Deep import, not the package root: the package's `main` points at a CJS
+// build that `require()`s kysely (ESM) internally, which Bun's module loader
+// intermittently rejects ("require() async module ... unsupported") when
+// this file loads in a large parallel test run and loses the race against
+// kysely's own ESM resolution. The `.js` build sidesteps it entirely.
+import { BunSqliteDialect } from "kysely-bun-sqlite/dist/index.js";
+import type {
+    KyselyPlugin,
+    PluginTransformQueryArgs,
+    PluginTransformResultArgs,
+    QueryResult,
+    RootOperationNode,
+    UnknownRow,
+} from "kysely";
 import { BaseRepository } from "./base.repository";
 
-interface Doc {
-    _id: number;
+interface DocsTable {
+    id: number;
     name: string;
-    email?: string;
+    email: string | null;
 }
 
-// Minimal in-memory stand-in for a mongodb Collection<T> - only implements
-// what BaseRepository actually calls. Mutations and reads snapshot state
-// synchronously at call time (mirroring how Mongo applies/reads a single
-// document's writes in issue order); `queueDelay` only delays how long the
-// *response* takes to come back, letting tests control response-arrival
-// order independently of call order.
-class FakeCollection<T extends object> {
-    docs: T[] = [];
+interface TestDB {
+    docs: DocsTable;
+}
+
+/**
+ * Delays how long a query's *result* takes to reach the caller, without
+ * touching when it actually runs against SQLite - `transformResult` fires
+ * after execution, so a delayed docs table already reflects every query
+ * issued before it. This is what lets a test control response-arrival order
+ * independently of call order, mirroring the old hand-rolled
+ * `FakeCollection.queueDelay`.
+ */
+class DelayPlugin implements KyselyPlugin {
     private delays: number[] = [];
 
     queueDelay(ms: number) {
         this.delays.push(ms);
     }
 
-    private async wait() {
+    transformQuery(args: PluginTransformQueryArgs): RootOperationNode {
+        return args.node;
+    }
+
+    async transformResult(
+        args: PluginTransformResultArgs,
+    ): Promise<QueryResult<UnknownRow>> {
         const ms = this.delays.shift() ?? 0;
         if (ms > 0) await new Promise((r) => setTimeout(r, ms));
-    }
-
-    private matches(doc: T, filter: Record<string, unknown>) {
-        const record = doc as Record<string, unknown>;
-        return Object.entries(filter).every(([k, v]) => record[k] === v);
-    }
-
-    async insertOne(doc: T) {
-        this.docs.push(doc);
-        await this.wait();
-        return { acknowledged: true };
-    }
-
-    async findOne(filter: Record<string, unknown>) {
-        const found = this.docs.find((d) => this.matches(d, filter)) ?? null;
-        const snapshot = found ? { ...found } : null;
-        await this.wait();
-        return snapshot;
-    }
-
-    async findOneAndUpdate(
-        filter: Record<string, unknown>,
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        update: any,
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        options: any = {},
-    ) {
-        const doc = this.docs.find((d) => this.matches(d, filter));
-
-        if (!doc) {
-            if (!options.upsert) {
-                await this.wait();
-                return null;
-            }
-            const inserted = { ...filter, ...(update.$setOnInsert ?? {}) } as T;
-            this.docs.push(inserted);
-            await this.wait();
-            return { ...inserted };
-        }
-
-        const before = { ...doc };
-        if (update.$set) Object.assign(doc, update.$set);
-        const result =
-            options.returnDocument === "before" ? before : { ...doc };
-
-        await this.wait();
-        return result;
-    }
-
-    async deleteOne(filter: Record<string, unknown>) {
-        const idx = this.docs.findIndex((d) => this.matches(d, filter));
-        if (idx !== -1) this.docs.splice(idx, 1);
-        await this.wait();
-        return { deletedCount: idx !== -1 ? 1 : 0 };
-    }
-
-    async countDocuments(filter: Record<string, unknown> = {}) {
-        const count = this.docs.filter((d) => this.matches(d, filter)).length;
-        await this.wait();
-        return count;
+        return args.result;
     }
 }
 
-function makeRepo(cacheKeys: (keyof Doc)[] = ["_id"]) {
-    const collection = new FakeCollection<Doc>();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const repo = new BaseRepository<Doc>(collection as any, cacheKeys as any);
-    return { repo, collection };
+async function makeRepo(cacheKeys: ("id" | "name")[] = ["id"]) {
+    const delay = new DelayPlugin();
+    const db = new Kysely<TestDB>({
+        dialect: new BunSqliteDialect({
+            database: new BunSqliteDatabase(":memory:"),
+        }),
+        plugins: [delay],
+    });
+
+    await db.schema
+        .createTable("docs")
+        .addColumn("id", "integer", (c) => c.primaryKey())
+        .addColumn("name", "text", (c) => c.notNull())
+        .addColumn("email", "text")
+        .execute();
+
+    const repo = new BaseRepository<TestDB, "docs", "id" | "name">(
+        db,
+        "docs",
+        cacheKeys,
+    );
+
+    return { repo, db, delay };
+}
+
+async function rowCount(db: Kysely<TestDB>) {
+    const row = await db
+        .selectFrom("docs")
+        .select((eb) => eb.fn.countAll().as("count"))
+        .executeTakeFirst();
+    return Number(row?.count ?? 0);
+}
+
+async function wipe(db: Kysely<TestDB>) {
+    await db.deleteFrom("docs").execute();
 }
 
 describe("BaseRepository", () => {
-    it("caches a document by primary key after insertOne", async () => {
-        const { repo, collection } = makeRepo();
-        await repo.insertOne({ _id: 1, name: "a" });
+    afterEach(() => setSystemTime());
 
-        collection.docs = []; // DB "loses" the doc - cache should still serve it
-        expect(await repo.findById(1)).toEqual({ _id: 1, name: "a" });
+    it("caches a document by primary key after insertOne", async () => {
+        const { repo, db } = await makeRepo();
+        await repo.insertOne({ id: 1, name: "a", email: null });
+
+        await wipe(db); // DB "loses" the doc - cache should still serve it
+        expect(await repo.findById(1)).toEqual({
+            id: 1,
+            name: "a",
+            email: null,
+        });
     });
 
     it("findByField populates cache on a miss and serves from cache afterward", async () => {
-        const { repo, collection } = makeRepo(["_id", "name"]);
-        collection.docs.push({ _id: 1, name: "alice" });
+        const { repo, db } = await makeRepo(["id", "name"]);
+        await db
+            .insertInto("docs")
+            .values({ id: 1, name: "alice", email: null })
+            .execute();
 
         const first = await repo.findByField("name", "alice");
         expect(first?.name).toBe("alice");
 
-        collection.docs = [];
+        await wipe(db);
         const second = await repo.findByField("name", "alice");
-        expect(second).toEqual({ _id: 1, name: "alice" });
+        expect(second).toEqual({ id: 1, name: "alice", email: null });
     });
 
-    it("returns null and does not cache on a genuine miss", async () => {
-        const { repo } = makeRepo();
+    it("returns null on a genuine miss", async () => {
+        const { repo } = await makeRepo();
         expect(await repo.findById(999)).toBeNull();
     });
 
+    it("caches a genuine miss for a short window", async () => {
+        const { repo, db } = await makeRepo();
+        expect(await repo.findById(999)).toBeNull();
+
+        // A different path writes the row directly, bypassing this
+        // repository - the same as a raw driver write or another process
+        // could. The cached miss still answers null: the point of the short
+        // window is bounding a *repeated* miss, not promising it never lies.
+        await db
+            .insertInto("docs")
+            .values({ id: 999, name: "z", email: null })
+            .execute();
+        expect(await repo.findById(999)).toBeNull();
+    });
+
+    it("a create through this repository overrides an outstanding negative cache entry", async () => {
+        const { repo } = await makeRepo();
+        expect(await repo.findById(1)).toBeNull(); // caches "not found"
+
+        await repo.insertOne({ id: 1, name: "a", email: null });
+
+        // Unlike the bypass above, this write went through admitWrite with a
+        // later seq than the miss it follows - it must win regardless of the
+        // negative entry's own TTL.
+        expect(await repo.findById(1)).toEqual({
+            id: 1,
+            name: "a",
+            email: null,
+        });
+    });
+
+    it("a create racing a slower miss for the same key does not get overwritten by it", async () => {
+        const { repo, delay } = await makeRepo(["id", "name"]);
+
+        // The miss's SELECT is issued first but its response is the slower
+        // of the two - exactly the shape of race admitWrite exists for.
+        delay.queueDelay(20); // the miss's response
+        delay.queueDelay(0); // insertOne's response
+
+        const miss = repo.findByField("name", "alice");
+        const created = repo.insertOne({ id: 1, name: "alice", email: null });
+        await Promise.all([miss, created]);
+
+        expect(await repo.findByField("name", "alice")).toEqual({
+            id: 1,
+            name: "alice",
+            email: null,
+        });
+    });
+
     it("updateOne evicts the stale secondary-key pointer when the field value changes", async () => {
-        const { repo, collection } = makeRepo(["_id", "name"]);
-        collection.docs.push({ _id: 1, name: "old" });
+        const { repo, db } = await makeRepo(["id", "name"]);
+        await db
+            .insertInto("docs")
+            .values({ id: 1, name: "old", email: null })
+            .execute();
 
         await repo.findByField("name", "old"); // populate cache under "old"
-        await repo.updateOne({ _id: 1 }, { $set: { name: "new" } });
+        await repo.updateOne({ id: 1 }, { name: "new" });
 
-        collection.docs = []; // only cache truth remains
+        await wipe(db); // only cache truth remains
         expect(await repo.findByField("name", "old")).toBeNull();
         expect((await repo.findByField("name", "new"))?.name).toBe("new");
     });
 
+    it("findByField drops a secondary-key pointer that no longer agrees with the row it names", async () => {
+        const { repo, db } = await makeRepo(["id", "name"]);
+        await db
+            .insertInto("docs")
+            .values({ id: 1, name: "old", email: null })
+            .execute();
+
+        await repo.findByField("name", "old"); // caches "name:old" -> "id:1" and "id:1" -> {...}
+
+        // Simulate the primary-key slot falling out of cache independently of
+        // the pointer that names it - expiry or memory pressure, not a write
+        // this repository made. updateOne's own eviction can only drop the
+        // "name:old" pointer if it can see the pre-update row as an object
+        // under "id:1"; with that slot already gone, it's left behind.
+        (repo as unknown as { cache: { del(key: string): void } }).cache.del(
+            "id:1",
+        );
+        await repo.updateOne({ id: 1 }, { name: "new" });
+
+        await wipe(db); // only cache truth remains
+        // Without the fix this resolves the stale "name:old" pointer straight
+        // to the renamed row instead of treating it as the miss it is.
+        expect(await repo.findByField("name", "old")).toBeNull();
+    });
+
     it("deleteOne removes the document from cache", async () => {
-        const { repo, collection } = makeRepo();
-        await repo.insertOne({ _id: 1, name: "a" });
+        const { repo, db } = await makeRepo();
+        await repo.insertOne({ id: 1, name: "a", email: null });
 
-        await repo.deleteOne({ _id: 1 });
+        await repo.deleteOne({ id: 1 });
 
-        collection.docs = [];
+        await wipe(db);
         expect(await repo.findById(1)).toBeNull();
     });
 
-    it("updateOne with upsert:true creates and caches a new document", async () => {
-        const { repo, collection } = makeRepo();
-
-        const created = await repo.updateOne(
-            { _id: 1 },
-            { $setOnInsert: { name: "fresh" } },
-            { upsert: true, returnDocument: "after" },
-        );
-        expect(created).toEqual({ _id: 1, name: "fresh" });
-
-        collection.docs = [];
-        expect(await repo.findById(1)).toEqual({ _id: 1, name: "fresh" });
+    it("updateOne with no matching row returns null", async () => {
+        const { repo } = await makeRepo();
+        expect(await repo.updateOne({ id: 1 }, { name: "fresh" })).toBeNull();
     });
 
     it("keeps the cache consistent with whichever concurrent write's response arrives last", async () => {
-        const { repo, collection } = makeRepo();
-        collection.docs.push({ _id: 1, name: "start" });
+        const { repo, db, delay } = await makeRepo();
+        await db
+            .insertInto("docs")
+            .values({ id: 1, name: "start", email: null })
+            .execute();
 
         // Both calls apply synchronously at issue time (A's write lands at
-        // the "DB" first, then B's) - but their responses are deliberately
+        // the DB first, then B's) - but their responses are deliberately
         // reordered so B's comes back before A's.
-        collection.queueDelay(20); // A's response
-        collection.queueDelay(5); // B's response
+        delay.queueDelay(20); // A's response
+        delay.queueDelay(5); // B's response
 
-        const a = repo.updateOne({ _id: 1 }, { $set: { name: "A" } });
-        const b = repo.updateOne({ _id: 1 }, { $set: { name: "B" } });
+        const a = repo.updateOne({ id: 1 }, { name: "A" });
+        const b = repo.updateOne({ id: 1 }, { name: "B" });
         await Promise.all([a, b]);
 
         // A's response arrived last, so per the documented contract its
@@ -178,21 +257,117 @@ describe("BaseRepository", () => {
     });
 
     it("does not let a stale cache read (in flight before a delete) resurrect the document after eviction", async () => {
-        const { repo, collection } = makeRepo();
-        collection.docs.push({ _id: 1, name: "start" });
+        const { repo, db, delay } = await makeRepo();
+        await db
+            .insertInto("docs")
+            .values({ id: 1, name: "start", email: null })
+            .execute();
 
-        // The read's DB response is slow enough to arrive after the delete
-        // has already completed and evicted the cache.
-        collection.queueDelay(50); // read's findOne response
-        collection.queueDelay(0); // delete's findOne response
-        collection.queueDelay(0); // delete's deleteOne response
+        // The read's response is slow enough to arrive after the delete has
+        // already completed and evicted the cache.
+        delay.queueDelay(50); // read's select response
+        delay.queueDelay(0); // delete's response (one DELETE ... RETURNING)
 
         const read = repo.findById(1);
-        const del = repo.deleteOne({ _id: 1 });
+        const del = repo.deleteOne({ id: 1 });
 
         await del;
         await read;
 
         expect(await repo.findById(1)).toBeNull();
+    });
+
+    it("sweeps docSeq entries nothing has touched in a long while", async () => {
+        // A real (non-zero) base - setSystemTime(new Date(0)) doesn't
+        // actually engage fake time.
+        const BASE = 1_700_000_000_000;
+        setSystemTime(new Date(BASE));
+
+        const { repo, db } = await makeRepo();
+        await repo.insertOne({ id: 1, name: "a", email: null });
+
+        const docSeq: Map<string, { seq: number; touchedAt: number }> = (
+            repo as unknown as { docSeq: Map<string, unknown> }
+        ).docSeq as never;
+        expect(docSeq.size).toBe(1);
+
+        // Twice the default cacheTTL (60_000) plus one ms - just past the
+        // sweep's own staleness cutoff.
+        setSystemTime(new Date(BASE + 120_001));
+        (repo as unknown as { sweepDocSeq(): void }).sweepDocSeq();
+
+        expect(docSeq.size).toBe(0);
+
+        // The entry is gone, not the row - the cache (and the DB) still
+        // answer for it correctly, just without docSeq's ordering guard
+        // until something touches this id again.
+        expect(await repo.findById(1)).toEqual({
+            id: 1,
+            name: "a",
+            email: null,
+        });
+        await wipe(db);
+    });
+
+    it("countDocuments counts rows matching a filter", async () => {
+        const { repo, db } = await makeRepo();
+        await db
+            .insertInto("docs")
+            .values([
+                { id: 1, name: "a", email: "x@example.com" },
+                { id: 2, name: "b", email: "x@example.com" },
+                { id: 3, name: "c", email: null },
+            ])
+            .execute();
+
+        expect(await repo.countDocuments()).toBe(3);
+        expect(await repo.countDocuments({ email: "x@example.com" })).toBe(2);
+        expect(await rowCount(db)).toBe(3);
+    });
+
+    it("findOne accepts a Kysely expression-builder callback for filters equality can't express", async () => {
+        const { repo, db } = await makeRepo();
+        await db
+            .insertInto("docs")
+            .values([
+                { id: 1, name: "a", email: null },
+                { id: 2, name: "b", email: "b@example.com" },
+            ])
+            .execute();
+
+        const found = await repo.findOne((eb) =>
+            eb.or([eb("email", "is", null), eb("name", "=", "b")]),
+        );
+        expect(found?.id).toBe(1);
+    });
+
+    it("findByIds returns the matching rows in one query", async () => {
+        const { repo, db } = await makeRepo();
+        await db
+            .insertInto("docs")
+            .values([
+                { id: 1, name: "a", email: null },
+                { id: 2, name: "b", email: null },
+                { id: 3, name: "c", email: null },
+            ])
+            .execute();
+
+        const found = await repo.findByIds([1, 3]);
+        expect(found.map((doc) => doc.id).sort()).toEqual([1, 3]);
+    });
+
+    it("findByIds returns [] for an empty id list without issuing a query", async () => {
+        const { repo, db } = await makeRepo();
+        await db
+            .insertInto("docs")
+            .values([{ id: 1, name: "a", email: null }])
+            .execute();
+
+        /* The bug this guards: `findMany((eb) => eb(pk, "in", []))` compiles
+         * to a bare `IN ()`, which Postgres refuses outright rather than
+         * matching nothing - sqlite is more forgiving here, so what this
+         * actually pins is findByIds's own early return, not the database's
+         * tolerance for the query it would otherwise have sent. */
+        expect(await repo.findByIds([])).toEqual([]);
     });
 });

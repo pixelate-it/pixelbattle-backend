@@ -1,38 +1,35 @@
-import { BaseRepository, dropIndexIfExists } from "@core/database";
-import type { Collection } from "mongodb";
+import { BaseRepository } from "@core/database";
+import type { Database } from "@core/database/schema";
+import type { Kysely } from "kysely";
 import type { MongoBan } from "./entity";
 import { snowflake } from "@utils";
 
-export class BanRepository extends BaseRepository<MongoBan> {
-    protected constructor(collection: Collection<MongoBan>) {
-        // Only "_id" is cached: "player" is not unique (a player can have
-        // many ban documents over time), so it can't safely back a
-        // single-entry secondary-key cache lookup.
-        super(collection, ["_id"]);
+export class BanRepository extends BaseRepository<Database, "bans", "id"> {
+    protected constructor(db: Kysely<Database>) {
+        // Only "id" is cached: "player" is not unique (a player can have
+        // many bans over time), so it can't safely back a single-entry
+        // secondary-key cache lookup.
+        super(db, "bans", ["id"]);
     }
 
-    static async init(collection: Collection<MongoBan>) {
-        /* Indexed a field no ban has ever had: `MongoBan` carries no
-         * `createdAt` and `create` never wrote one, so this covered zero
-         * documents and nothing sorted by it. When a ban's age is wanted it is
-         * `createdAt(_id)`, and `_id` order is that same order for free. */
-        await dropIndexIfExists(collection, "createdAt_-1");
-
-        await collection.createIndexes([
-            { key: { player: 1 } },
-            { key: { until: 1 } },
-        ]);
-
-        return new BanRepository(collection);
+    static init(db: Kysely<Database>) {
+        return new BanRepository(db);
     }
 
-    create({ player, moderator, reason, until }: Omit<MongoBan, "_id">) {
+    create({
+        player,
+        moderator,
+        reason,
+        until,
+    }: Omit<MongoBan, "id" | "revokedAt" | "revokedBy">) {
         return this.insertOne({
-            _id: snowflake.generate(),
+            id: snowflake.generate(),
             player,
             moderator,
             reason,
             until,
+            revokedAt: null,
+            revokedBy: null,
         });
     }
 
@@ -40,19 +37,22 @@ export class BanRepository extends BaseRepository<MongoBan> {
     // revokedAt/until, not just the player field, so it can't be served from
     // the generic single-field cache.
     async findActiveByPlayer(player: bigint) {
-        return this.collection.findOne({
-            player,
-            revokedAt: { $exists: false },
-            $or: [{ until: null }, { until: { $gt: new Date() } }],
-        });
+        return this.findOne((eb) =>
+            eb.and([
+                eb("player", "=", player),
+                eb("revokedAt", "is", null),
+                eb.or([eb("until", "is", null), eb("until", ">", new Date())]),
+            ]),
+        );
     }
 
     async expired() {
-        return this.collection
-            .find({
-                until: { $lte: new Date(), $ne: null },
-                revokedAt: { $exists: false },
-            })
-            .toArray();
+        return this.findMany((eb) =>
+            eb.and([
+                eb("until", "is not", null),
+                eb("until", "<=", new Date()),
+                eb("revokedAt", "is", null),
+            ]),
+        );
     }
 }

@@ -6,11 +6,11 @@ import { GameStatus, type MongoGame } from "../entity";
  * for clients that predate the lifecycle work.
  *
  * Dates and bigints are left as-is - the preSerialization hook in
- * `src/core/hooks` rewrites `_id` to `id` and Dates to epoch ms.
+ * `src/core/hooks` rewrites Dates to epoch ms.
  */
 export function serializeGame(game: MongoGame) {
     return {
-        _id: game._id,
+        id: game.id,
         name: game.name,
         status: game.status,
         /* "not placeable", not literally Ended - a client that predates

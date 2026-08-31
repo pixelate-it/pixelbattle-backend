@@ -16,7 +16,7 @@ services:
     environment:
       - NODE_ENV=production
       - WORKER_ID=1234
-      - DATABASE=mongodb://user:pass@host.docker.internal:27017/pixelbattle
+      - DATABASE=postgres://user:pass@host.docker.internal:5432/pixelbattle
 
       - JWT_PRIVATE_KEY=./ec-private.pem
       - JWT_PUBLIC_KEY=./ec-public.pem
@@ -24,3 +24,27 @@ services:
 
       - WEBSOCKET_MAX_PAST_DRIFT=15000
       - WEBSOCKET_MAX_FUTURE_DRIFT=3000
+
+  # Local dev only - `docker compose --profile dev up postgres`. Production
+  # Postgres, like the `pixelbattle` service's own DATABASE above, is an
+  # external connection string rather than something this file provisions.
+  postgres:
+    image: postgres:18-alpine
+    container_name: pixelbattle-postgres
+    profiles: ["dev"]
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=pixelbattle
+    volumes:
+      # postgres:18 places PGDATA in a subdirectory of this mount itself
+      # (pg_ctlcluster-style) rather than expecting the mount directly at
+      # .../data - mounting at .../data, the pre-18 convention, makes the
+      # image refuse to start.
+      - pixelbattle-postgres-data:/var/lib/postgresql
+
+volumes:
+  pixelbattle-postgres-data:

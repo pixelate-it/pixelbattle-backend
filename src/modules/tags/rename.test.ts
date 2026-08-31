@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { TagNameTakenError } from "./errors";
+import { TagNameTakenError, TagRenameCooldownError } from "./errors";
 import { patch } from "./routes/patch.route";
+import { UserRole } from "@modules/users/entity";
 
 const OWNER = 1n;
-const TAG = 10n;
+
+// Each call gets its own tag id - `renameCooldown` is a real module-level
+// singleton, so two tests renaming the same id would see each other's
+// cooldown, same as two renames of one real tag would.
+let nextTag = 10n;
 
 /**
  * Drives the rename route's handler directly.
@@ -13,30 +18,50 @@ const TAG = 10n;
  */
 function makeRequest({
     name = "Sevlig",
-    holder = null as { _id: bigint } | null,
-}) {
+    // "self" stands in for the tag's own id, which isn't known until this
+    // call picks one - see `nextTag` above.
+    holder = null as { id: bigint } | "self" | null,
+    // Pass a fixed id to reuse the same tag across calls - what the
+    // cooldown tests need, as opposed to every other test here, which wants
+    // a fresh tag so `renameCooldown`'s real module-level state can't leak
+    // between them.
+    id = nextTag++,
+    role = UserRole.User,
+}: {
+    name?: string;
+    holder?: { id: bigint } | "self" | null;
+    id?: bigint;
+    role?: UserRole;
+} = {}) {
     let written: object | null = null;
 
     const tag = {
-        _id: TAG,
+        id,
         name: "koti",
         owner: OWNER,
         disbandedAt: null,
     };
 
+    const resolvedHolder = holder === "self" ? { id: tag.id } : holder;
+
     const request = {
-        user: { _id: OWNER, role: 0 },
-        params: { id: TAG.toString() },
+        user: { id: role === UserRole.User ? OWNER : OWNER + 1n, role },
+        params: { id: tag.id.toString() },
         body: { name },
         server: {
             repository: {
                 tags: {
                     findLive: async () => tag,
-                    findNameHolder: async () => holder,
+                    findNameHolder: async () => resolvedHolder,
                     updateOne: async (_filter: object, update: object) => {
                         written = update;
                         return { ...tag, name };
                     },
+                },
+                // Only reached on a moderator's own rename, to build the
+                // webhook record - see `requireOwnedOrModeratedTag`.
+                users: {
+                    findById: async () => ({ id: OWNER, username: "owner" }),
                 },
             },
         },
@@ -61,7 +86,7 @@ describe("renaming a tag", () => {
         /* The unique index only covers live tags, so this slipped through it
          * and put two tags of the same name on one leaderboard - reported
          * twice, the second time after only the leaderboard was fixed. */
-        const attempt = makeRequest({ holder: { _id: 99n } });
+        const attempt = makeRequest({ holder: { id: 99n } });
 
         expect(attempt.run()).rejects.toBeInstanceOf(TagNameTakenError);
         expect(attempt.wasWritten()).toBe(false);
@@ -69,7 +94,7 @@ describe("renaming a tag", () => {
 
     test("does not count the tag's own name against it", async () => {
         // Changing nothing but the case is still a rename.
-        const attempt = makeRequest({ holder: { _id: TAG } });
+        const attempt = makeRequest({ holder: "self" });
 
         await attempt.run();
 
@@ -82,5 +107,36 @@ describe("renaming a tag", () => {
         await attempt.run();
 
         expect(attempt.wasWritten()).toBe(true);
+    });
+});
+
+describe("the rename cooldown", () => {
+    test("refuses a second rename before it expires", async () => {
+        const id = nextTag++;
+
+        await makeRequest({ id, name: "First" }).run();
+
+        const second = makeRequest({ id, name: "Second" });
+
+        expect(second.run()).rejects.toBeInstanceOf(TagRenameCooldownError);
+        expect(second.wasWritten()).toBe(false);
+    });
+
+    test("does not apply to a moderator's rename", async () => {
+        const id = nextTag++;
+
+        // Owner's own rename arms the cooldown...
+        await makeRequest({ id, name: "First" }).run();
+
+        // ...but a moderator overriding ownership isn't held to it.
+        const asModerator = makeRequest({
+            id,
+            name: "Second",
+            role: UserRole.Moderator,
+        });
+
+        await asModerator.run();
+
+        expect(asModerator.wasWritten()).toBe(true);
     });
 });

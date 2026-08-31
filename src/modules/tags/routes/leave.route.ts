@@ -29,7 +29,7 @@ export const leaveTag: RouteOptions<
 
         // Throws TagOwnerCannotLeaveError for the owner: walking away would
         // leave a tag nobody can administer.
-        await removeMember(request.server, tag, request.user!._id);
+        await removeMember(request.server, tag, request.user!.id);
 
         return response.code(204).send();
     },

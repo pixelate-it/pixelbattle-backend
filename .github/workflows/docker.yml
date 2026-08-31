@@ -1,4 +1,4 @@
-name: ghcr.io image building and pusing
+name: ghcr.io image building and pushing
 
 on:
   release:

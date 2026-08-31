@@ -1,52 +1,28 @@
-import { BaseRepository, dropIndexIfExists } from "@core/database";
-import type { Collection } from "mongodb";
+import { BaseRepository } from "@core/database";
+import type { Database } from "@core/database/schema";
+import type { Kysely } from "kysely";
 import { snowflake } from "@utils";
-import { TagRequestStatus, type MongoTagRequest } from "./entity";
+import { TagRequestStatus } from "./entity";
 
-export class TagRequestRepository extends BaseRepository<MongoTagRequest> {
-    protected constructor(collection: Collection<MongoTagRequest>) {
-        /* Only the primary key. Neither `tag` nor `user` is unique per
-         * document, and BaseRepository's secondary keys store a single pointer
-         * each - see BanRepository's note about `player`. */
-        super(collection, ["_id"]);
+export class TagRequestRepository extends BaseRepository<
+    Database,
+    "tag_requests",
+    "id"
+> {
+    protected constructor(db: Kysely<Database>) {
+        /* Only the primary key. Neither `tag` nor `user` is unique per row,
+         * and BaseRepository's secondary keys store a single pointer each -
+         * see BanRepository's note about `player`. */
+        super(db, "tag_requests", ["id"]);
     }
 
-    static async init(collection: Collection<MongoTagRequest>) {
-        /* Same removal as on tags: `createdAt` duplicated the millisecond
-         * already in `_id` - see `createdAt` in @utils - so the field and the
-         * index leg built on it both go, oldest-first now falling out of the
-         * id. Dropped by its old default name, before the replacement is
-         * built, so the two do not sit side by side. */
-        await dropIndexIfExists(collection, "tag_1_status_1_createdAt_1");
-
-        await collection.updateMany(
-            { createdAt: { $exists: true } } as object,
-            { $unset: { createdAt: "" } } as object,
-        );
-
-        await collection.createIndexes([
-            // The owner's queue, oldest application first.
-            { key: { tag: 1, status: 1, _id: 1 } },
-            // "have I applied anywhere?"
-            { key: { user: 1, status: 1 } },
-            /* One *pending* request per pair. Partial rather than plain unique
-             * so a rejected applicant can apply again later. */
-            {
-                key: { tag: 1, user: 1 },
-                name: "tag_1_user_1_pending",
-                unique: true,
-                partialFilterExpression: {
-                    status: TagRequestStatus.Pending,
-                },
-            },
-        ]);
-
-        return new TagRequestRepository(collection);
+    static init(db: Kysely<Database>) {
+        return new TagRequestRepository(db);
     }
 
     async create(tag: bigint, user: bigint) {
         return this.insertOne({
-            _id: snowflake.generate(),
+            id: snowflake.generate(),
             tag,
             user,
             status: TagRequestStatus.Pending,
@@ -56,28 +32,19 @@ export class TagRequestRepository extends BaseRepository<MongoTagRequest> {
     }
 
     async findPending(tag: bigint, limit = 25, skip = 0) {
-        return this.collection
-            .find({ tag, status: TagRequestStatus.Pending })
-            .sort({ _id: 1 })
-            .skip(skip)
-            .limit(limit)
-            .toArray();
+        return this.findMany(
+            { tag, status: TagRequestStatus.Pending },
+            { orderBy: ["id", "asc"], limit, offset: skip },
+        );
     }
 
     async countPending(tag: bigint) {
-        return this.collection.countDocuments({
-            tag,
-            status: TagRequestStatus.Pending,
-        });
+        return this.countDocuments({ tag, status: TagRequestStatus.Pending });
     }
 
     /** The applicant's own pending request for a tag, if any. */
     async findPendingFor(tag: bigint, user: bigint) {
-        return this.collection.findOne({
-            tag,
-            user,
-            status: TagRequestStatus.Pending,
-        });
+        return this.findOne({ tag, user, status: TagRequestStatus.Pending });
     }
 
     /**
@@ -88,15 +55,13 @@ export class TagRequestRepository extends BaseRepository<MongoTagRequest> {
      * someone got there first, which the route turns into a 409.
      */
     async resolve(
-        _id: bigint,
+        id: bigint,
         status: TagRequestStatus,
         resolvedBy: bigint | null,
     ) {
         return this.updateOne(
-            { _id, status: TagRequestStatus.Pending } as object,
-            {
-                $set: { status, resolvedAt: new Date(), resolvedBy },
-            } as object,
+            { id, status: TagRequestStatus.Pending },
+            { status, resolvedAt: new Date(), resolvedBy },
         );
     }
 
@@ -105,19 +70,16 @@ export class TagRequestRepository extends BaseRepository<MongoTagRequest> {
         const filter = { tag, status: TagRequestStatus.Pending };
 
         // Read first: the cache is evicted by document, not by filter.
-        const pending = await this.collection.find(filter).toArray();
+        const pending = await this.findMany(filter);
 
-        const { modifiedCount } = await this.collection.updateMany(filter, {
-            $set: {
+        return this.updateMany(
+            filter,
+            {
                 status: TagRequestStatus.Cancelled,
                 resolvedAt: new Date(),
                 resolvedBy: null,
             },
-        });
-
-        // updateMany goes straight to the driver, so nothing else would.
-        this.invalidate(pending);
-
-        return modifiedCount;
+            pending,
+        );
     }
 }

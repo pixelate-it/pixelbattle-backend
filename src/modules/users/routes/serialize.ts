@@ -28,13 +28,16 @@ export async function serializeProfile(
     isSelf: boolean,
 ) {
     // Null when the tag was disbanded out from under the membership.
-    const tag = user.tag ? await app.repository.tags.findById(user.tag) : null;
+    const [tag, connections] = await Promise.all([
+        user.tag ? app.repository.tags.findById(user.tag) : null,
+        app.repository.users.findConnections(user.id),
+    ]);
 
     return {
         ...user,
         tag: tag ? serializeTagRef(tag) : null,
         connections: pickBy(
-            user.connections,
+            connections,
             (value) => !!value && (isSelf || value.visible),
         ),
     };

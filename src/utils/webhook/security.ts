@@ -95,9 +95,9 @@ class SecurityWebhook extends DiscordWebhook {
                 {
                     name: "Игрок",
                     value:
-                        `ID: \`${player._id}\`\n` +
+                        `ID: \`${player.id}\`\n` +
                         `Ник: \`${player.username}\`\n` +
-                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player._id).timestamp / 1000)}>`,
+                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player.id).timestamp / 1000)}>`,
                 },
                 {
                     name: "Серия",

@@ -1,6 +1,7 @@
 import fp from "fastify-plugin";
 import { fastifyOauth2, type OAuth2Namespace } from "@fastify/oauth2";
 import { config } from "@core/config";
+import { SessionCleanupService } from "./service";
 
 import {
     discordCallback,
@@ -108,6 +109,13 @@ export const oauth2 = fp(
                     config.backend,
                 ).href,
             });
+
+        // Postgres has no TTL index for `sessions` - this is the sweep that
+        // replaces the one Mongo's `expireAfterSeconds` used to run on its
+        // own. Lives here, not a plugin of its own, the same way BanService
+        // lives in the `bans` plugin rather than a dedicated one.
+        const sessionCleanup = SessionCleanupService.create(app);
+        app.addHook("onClose", () => sessionCleanup.destroy());
     },
-    { name: "oauth2" },
+    { name: "oauth2", dependencies: ["repository"] },
 );

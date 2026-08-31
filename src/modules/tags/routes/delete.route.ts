@@ -1,7 +1,8 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { requireOwnedTag, SNOWFLAKE_PARAM } from "../types";
+import { requireOwnedOrModeratedTag, SNOWFLAKE_PARAM } from "../types";
 import { disband } from "../service";
+import { webhook } from "@utils";
 
 export const remove: RouteOptions<
     Server,
@@ -25,7 +26,23 @@ export const remove: RouteOptions<
         },
     },
     async handler(request, response) {
-        const tag = await requireOwnedTag(request, request.params.id);
+        const { tag, viaModerator } = await requireOwnedOrModeratedTag(
+            request,
+            request.params.id,
+        );
+
+        // A moderator disbanding someone else's tag is an override worth a
+        // record; the owner disbanding their own is routine and unlogged.
+        if (viaModerator) {
+            const owner = await request.server.repository.users.findById(
+                tag.owner,
+            );
+            if (owner) {
+                webhook.moderation
+                    .tagDisband({ moderator: request.user!, tag, owner })
+                    .catch(() => {});
+            }
+        }
 
         await disband(request.server, tag);
 

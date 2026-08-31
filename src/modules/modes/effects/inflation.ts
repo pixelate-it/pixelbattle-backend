@@ -29,6 +29,16 @@ type Ctx = ModeContext<InflationConfig>;
  */
 interface State {
     held: Map<bigint, number>;
+    /**
+     * Who `held` currently credits each painted pixel to.
+     *
+     * Kept so `onPlaced` can tell a pixel changing hands from a pixel simply
+     * being repainted by the author who already had it - without it, an
+     * overwrite only ever adds to the new owner's count and never takes the
+     * pixel back off whoever it belonged to, so the tally only grows and
+     * `share()` reads too high until the next tick's full `census()` fixes it.
+     */
+    owner: Map<number, bigint>;
     shrinkAt: number | null;
 }
 
@@ -36,7 +46,7 @@ function state(ctx: Ctx): State {
     let current = ctx.scratch.get("state") as State | undefined;
 
     if (!current) {
-        current = { held: new Map(), shrinkAt: null };
+        current = { held: new Map(), owner: new Map(), shrinkAt: null };
         ctx.scratch.set("state", current);
     }
 
@@ -44,7 +54,7 @@ function state(ctx: Ctx): State {
 }
 
 /**
- * Rebuilds the tally from the canvas.
+ * Rebuilds the tally, and who it credits each pixel to, from the canvas.
  *
  * O(painted) rather than O(area) - `pixels` holds an entry only for a pixel
  * somebody painted - so at this mode's sizes it is a few thousand entries at
@@ -55,17 +65,19 @@ function state(ctx: Ctx): State {
  * measured against. Infection running alongside this one therefore works
  * against every player at once, which is the honest reading.
  */
-function census(ctx: Ctx): Map<bigint, number> {
+function census(ctx: Ctx): Pick<State, "held" | "owner"> {
     const held = new Map<bigint, number>();
+    const owner = new Map<number, bigint>();
 
-    for (const meta of ctx.canvas.pixels.values()) {
+    for (const [id, meta] of ctx.canvas.pixels) {
         const author = meta.author;
         if (author === null || isSystemAuthor(author)) continue;
 
         held.set(author, (held.get(author) ?? 0) + 1);
+        owner.set(id, author);
     }
 
-    return held;
+    return { held, owner };
 }
 
 /** The largest share one player holds, as a fraction of the whole canvas. */
@@ -98,6 +110,24 @@ function delay(ctx: Ctx): number {
         shrinkMaxMs +
             (shrinkMinMs - shrinkMaxMs) * Math.min(Math.max(at, 0), 1),
     );
+}
+
+/**
+ * Whether `width`/`height` is a size this mode's own steps could have
+ * produced: square, within its floor and ceiling, and a whole number of
+ * steps off `startSide`. See `onRecover` for what this is for.
+ */
+function onLadder(
+    config: InflationConfig,
+    width: number,
+    height: number,
+): boolean {
+    if (width !== height) return false;
+
+    const { startSide, maxSide, step: size } = config;
+    if (width < startSide || width > maxSide) return false;
+
+    return (width - startSide) % (size * 2) === 0;
 }
 
 /**
@@ -135,15 +165,32 @@ export const inflation: GameMode<InflationConfig> = {
             ctx.requestResize(startSide, startSide, "center");
     },
 
-    /* Nothing to rebuild that a tick will not rebuild anyway: the tally comes
+    /**
+     * Nothing to rebuild that a tick will not rebuild anyway: the tally comes
      * off the canvas and the deadline is a wait this season is welcome to
-     * start over. Joining a season already under way is the same. */
+     * start over.
+     *
+     * The size is a different question, and scratch cannot answer it - it
+     * starts empty whether this is a process restart mid-season (the canvas
+     * is exactly where this mode's own ticks left it) or the mode joining a
+     * season for the first time (the canvas is whatever size it happens to
+     * be, chosen by nobody who was thinking about this mode). `onLadder`
+     * tells the two apart instead: while this mode is running, nothing else
+     * may touch the canvas size (the trait is exclusive, and
+     * `GameService.expand` refuses while a mode is relocating), so only the
+     * second case can land off the sizes this mode's own steps can reach.
+     */
     onRecover(ctx) {
-        state(ctx).held = census(ctx);
+        Object.assign(state(ctx), census(ctx));
+
+        if (!onLadder(ctx.config, ctx.canvas.width, ctx.canvas.height)) {
+            const { startSide } = ctx.config;
+            ctx.requestResize(startSide, startSide, "center");
+        }
     },
 
     onExpand(ctx) {
-        state(ctx).held = census(ctx);
+        Object.assign(state(ctx), census(ctx));
     },
 
     /**
@@ -163,9 +210,22 @@ export const inflation: GameMode<InflationConfig> = {
         for (const id of ids) {
             const author =
                 ctx.canvas.getPixel(unpackX(id), unpackY(id))?.author ?? null;
+            const previous = s.owner.get(id);
+
+            /* Give up the pixel before taking it, so a repaint by the same
+             * author is a no-op rather than a second credit for one pixel. */
+            if (previous !== undefined && previous !== author) {
+                const count = s.held.get(previous) ?? 0;
+                if (count <= 1) s.held.delete(previous);
+                else s.held.set(previous, count - 1);
+                s.owner.delete(id);
+            }
+
             if (author === null || isSystemAuthor(author)) continue;
+            if (previous === author) continue;
 
             s.held.set(author, (s.held.get(author) ?? 0) + 1);
+            s.owner.set(id, author);
         }
 
         /* Only upwards, and only past the growth line. A placement can just as
@@ -182,7 +242,7 @@ export const inflation: GameMode<InflationConfig> = {
         const s = state(ctx);
 
         // Rebuilt every tick so the incremental tally cannot drift.
-        s.held = census(ctx);
+        Object.assign(s, census(ctx));
 
         const current = share(ctx);
 

@@ -44,16 +44,16 @@ export const remove: RouteOptions<
         if (player.role >= request.user!.role) throw new NotAllowedError(id);
 
         await request.server.repository.users.updateOne(
-            { _id: player._id },
-            { $set: { banned: null } },
+            { id: player.id },
+            { banned: null },
         );
 
         await request.server.repository.bans.updateOne(
-            { _id: player.banned },
-            { $set: { revokedBy: request.user!._id, revokedAt: new Date() } },
+            { id: player.banned },
+            { revokedBy: request.user!.id, revokedAt: new Date() },
         );
 
-        const ws = clients.auth.get(player._id);
+        const ws = clients.auth.get(player.id);
         if (ws && ws.readyState === SOCKET_OPEN) {
             const message = Envelope.encode({
                 id: 0,

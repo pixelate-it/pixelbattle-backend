@@ -21,20 +21,19 @@ function makeRequest({
     let created = false;
 
     const request = {
-        user: { _id: 1n, role, tag: null },
+        user: { id: 1n, role, tag: null },
         body: { name: "void" },
         server: {
             log: { info() {} },
             repository: {
                 tags: {
                     findOwnedBy: async () => null,
-                    findNameHolder: async () =>
-                        nameTaken ? { _id: 3n } : null,
+                    findNameHolder: async () => (nameTaken ? { id: 3n } : null),
                     lastDisbandedBy: async () => disbandedAt,
                     create: async () => {
                         created = true;
                         return {
-                            _id: 2n,
+                            id: 2n,
                             name: "void",
                             owner: 1n,
                             creator: 1n,

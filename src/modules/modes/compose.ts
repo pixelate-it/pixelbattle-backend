@@ -36,9 +36,8 @@ export function composePlacement(
     }
 
     for (const mode of modes) {
-        const veto = mode.def.vetoPlacement?.(
-            mode.ctx as ModeContext,
-            placement,
+        const veto = safeCall(mode, "vetoPlacement", () =>
+            mode.def.vetoPlacement?.(mode.ctx as ModeContext, placement),
         );
         if (veto) throw veto.error;
     }
@@ -46,10 +45,12 @@ export function composePlacement(
     const filter = (color: number) =>
         modes.reduce(
             (current, mode) =>
-                mode.def.filterColor?.(
-                    mode.ctx as ModeContext,
-                    current,
-                    placement,
+                safeCall(mode, "filterColor", () =>
+                    mode.def.filterColor?.(
+                        mode.ctx as ModeContext,
+                        current,
+                        placement,
+                    ),
                 ) ?? current,
             color,
         );
@@ -57,16 +58,18 @@ export function composePlacement(
     const factor = modes.reduce(
         (product, mode) =>
             product *
-            (mode.def.cooldownFactor?.(mode.ctx as ModeContext, placement) ??
-                1),
+            (safeCall(mode, "cooldownFactor", () =>
+                mode.def.cooldownFactor?.(mode.ctx as ModeContext, placement),
+            ) ?? 1),
         1,
     );
 
     const penalty = modes.reduce(
         (sum, mode) =>
             sum +
-            (mode.def.cooldownPenalty?.(mode.ctx as ModeContext, placement) ??
-                0),
+            (safeCall(mode, "cooldownPenalty", () =>
+                mode.def.cooldownPenalty?.(mode.ctx as ModeContext, placement),
+            ) ?? 0),
         0,
     );
 
@@ -76,19 +79,22 @@ export function composePlacement(
      * at. Validation guarantees at most one mode carries it, so `find` is not
      * picking a winner - there is only ever one. */
     const owner = modes.find((mode) => mode.def.resolveCooldown);
-    if (owner)
-        cooldown = clamp(
+    if (owner) {
+        const resolved = safeCall(owner, "resolveCooldown", () =>
             owner.def.resolveCooldown!(
                 owner.ctx as ModeContext,
                 cooldown,
                 placement,
             ),
         );
+        if (resolved !== undefined) cooldown = clamp(resolved);
+    }
 
     const extra = modes.flatMap(
         (mode) =>
-            mode.def.expandPlacement?.(mode.ctx as ModeContext, placement) ??
-            [],
+            safeCall(mode, "expandPlacement", () =>
+                mode.def.expandPlacement?.(mode.ctx as ModeContext, placement),
+            ) ?? [],
     );
 
     return {
@@ -101,6 +107,28 @@ export function composePlacement(
         })),
         cooldown,
     };
+}
+
+/**
+ * Runs one mode's hook and isolates a bug in it from the placement itself -
+ * a mode that throws here loses its say for this call rather than costing
+ * every player their placement for as long as it stays active, the same rule
+ * ModeService.forEach already follows for a sweep tick.
+ */
+function safeCall<T>(
+    mode: BoundMode,
+    hook: string,
+    run: () => T,
+): T | undefined {
+    try {
+        return run();
+    } catch (err) {
+        mode.ctx.log.error(
+            { err, mode: mode.def.id, hook },
+            "mode.compose_failed",
+        );
+        return undefined;
+    }
 }
 
 /**

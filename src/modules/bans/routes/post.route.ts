@@ -49,7 +49,7 @@ export const post: RouteOptions<
     async handler(request, response) {
         const { id, reason = null, until = null } = request.body;
 
-        if (id === request.user!._id.toString()) throw new NotAllowedError(id);
+        if (id === request.user!.id.toString()) throw new NotAllowedError(id);
         if (until !== null && until < Date.now())
             throw new InvalidDateError(until ?? 0);
 

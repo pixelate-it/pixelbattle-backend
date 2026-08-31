@@ -252,6 +252,23 @@ describe("infection", () => {
         expect(count()).toBe(4);
     });
 
+    /* The sweep's shared budget can run out mid-seed the same as it can
+     * mid-spread - only what `paint` actually landed may count as infected,
+     * or the published size (and the growth-rate slowdown it drives) outruns
+     * what is really on the canvas. */
+    test("an outbreak the budget cuts short only marks what actually landed", () => {
+        const { ctx, count } = harness({
+            config: { seedCount: 4 },
+            budget: 2,
+        });
+        infection.onStart!(ctx);
+
+        run(ctx, 1);
+
+        expect(count()).toBe(2);
+        expect(infection.publicState!(ctx)!.infection!.infected).toBe(2);
+    });
+
     /* A resize no longer moves anything the mode holds, but a cut can destroy
      * it - so the hook stays, and re-deriving from the canvas is still both
      * simpler and more obviously right than reconciling by hand. */

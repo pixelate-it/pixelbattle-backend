@@ -23,7 +23,7 @@ const MEMBER = 2n;
 const OUTSIDER = 3n;
 
 const makeTag = (over: Partial<MongoTag> = {}): MongoTag => ({
-    _id: 10n,
+    id: 10n,
     name: "void",
     creator: OWNER,
     owner: OWNER,
@@ -34,15 +34,14 @@ const makeTag = (over: Partial<MongoTag> = {}): MongoTag => ({
     ...over,
 });
 
-const makeUser = (_id: bigint, tag: bigint | null): MongoUser => ({
-    _id,
-    username: `user${_id}`,
+const makeUser = (id: bigint, tag: bigint | null): MongoUser => ({
+    id,
+    username: `user${id}`,
     tag,
     role: UserRole.User,
-    badges: 0,
+    badges: "0",
     avatar: null,
     banned: null,
-    connections: {},
 });
 
 /**
@@ -57,9 +56,9 @@ function makeApp(
     users: MongoUser[],
     reqs: MongoTagRequest[] = [],
 ) {
-    const tagStore = new Map(tags.map((tag) => [tag._id, tag]));
-    const userStore = new Map(users.map((user) => [user._id, user]));
-    const reqStore = new Map(reqs.map((item) => [item._id, item]));
+    const tagStore = new Map(tags.map((tag) => [tag.id, tag]));
+    const userStore = new Map(users.map((user) => [user.id, user]));
+    const reqStore = new Map(reqs.map((item) => [item.id, item]));
     const invalidated: MongoUser[] = [];
 
     const matches = (
@@ -67,24 +66,17 @@ function makeApp(
         filter: Record<string, unknown>,
     ) => Object.entries(filter).every(([key, value]) => doc[key] === value);
 
-    const update = <T extends { _id: bigint }>(
+    // Flat, `id`-keyed: what BaseRepository speaks for every ported module now.
+    const update = <T extends { id: bigint }>(
         store: Map<bigint, T>,
         filter: Record<string, unknown>,
-        change: { $set?: object; $inc?: Record<string, number> },
+        change: Partial<T>,
     ) => {
-        const current = store.get(filter._id as bigint);
+        const current = store.get(filter.id as bigint);
         if (!current || !matches(current as never, filter)) return null;
 
-        const next = { ...current, ...change.$set } as T;
-
-        const before = current as unknown as Record<string, number>;
-
-        for (const [key, by] of Object.entries(change.$inc ?? {})) {
-            (next as unknown as Record<string, number>)[key] =
-                (before[key] ?? 0) + by;
-        }
-
-        store.set(next._id, next);
+        const next = { ...current, ...change };
+        store.set(next.id, next);
         return next;
     };
 
@@ -92,18 +84,31 @@ function makeApp(
         log: { info() {}, warn() {}, error() {} },
         repository: {
             tags: {
-                findById: async (_id: bigint) => tagStore.get(_id) ?? null,
-                updateOne: async (filter: never, change: never) =>
-                    update(tagStore, filter, change),
-                bumpMembers: async (_id: bigint, by: number) =>
-                    update(tagStore, { _id }, { $inc: { memberCount: by } }),
-                syncMembers: async (_id: bigint, memberCount: number) =>
-                    update(tagStore, { _id }, { $set: { memberCount } }),
+                findById: async (id: bigint) => tagStore.get(id) ?? null,
+                updateOne: async (
+                    filter: Record<string, unknown>,
+                    change: Partial<MongoTag>,
+                ) => update(tagStore, filter, change),
+                bumpMembers: async (id: bigint, by: number) => {
+                    const current = tagStore.get(id);
+                    if (!current) return null;
+
+                    const next = {
+                        ...current,
+                        memberCount: current.memberCount + by,
+                    };
+                    tagStore.set(id, next);
+                    return next;
+                },
+                syncMembers: async (id: bigint, memberCount: number) =>
+                    update(tagStore, { id }, { memberCount }),
             },
             users: {
-                findById: async (_id: bigint) => userStore.get(_id) ?? null,
-                updateOne: async (filter: never, change: never) =>
-                    update(userStore, filter, change),
+                findById: async (id: bigint) => userStore.get(id) ?? null,
+                updateOne: async (
+                    filter: Record<string, unknown>,
+                    change: Partial<MongoUser>,
+                ) => update(userStore, filter, change),
                 /* Records what was handed to it. A bulk write bypasses the
                  * repository cache, so anything that issues one has to say
                  * which documents went stale - and the point of asserting on
@@ -111,32 +116,29 @@ function makeApp(
                  * rejoin or found a tag for a full TTL. */
                 invalidate: (documents: MongoUser[]) =>
                     invalidated.push(...documents),
-                collection: {
-                    find: (filter: { tag: bigint }) => ({
-                        toArray: async () =>
-                            [...userStore.values()].filter(
-                                (user) => user.tag === filter.tag,
-                            ),
-                    }),
-                    countDocuments: async (filter: { tag: bigint }) =>
-                        [...userStore.values()].filter(
-                            (user) => user.tag === filter.tag,
-                        ).length,
-                    updateMany: async (
-                        filter: { tag: bigint },
-                        change: { $set: Partial<MongoUser> },
-                    ) => {
-                        let modifiedCount = 0;
+                findMany: async (filter: { tag: bigint }) =>
+                    [...userStore.values()].filter(
+                        (user) => user.tag === filter.tag,
+                    ),
+                countDocuments: async (filter: { tag: bigint }) =>
+                    [...userStore.values()].filter(
+                        (user) => user.tag === filter.tag,
+                    ).length,
+                // Mirrors the real repository method: reads its own members
+                // and invalidates them, rather than leaving that to the
+                // caller - see users/repository.ts's own note.
+                clearTagForMembers: async (tag: bigint) => {
+                    const members = [...userStore.values()].filter(
+                        (user) => user.tag === tag,
+                    );
 
-                        for (const [_id, user] of userStore) {
-                            if (user.tag !== filter.tag) continue;
+                    for (const user of members) {
+                        userStore.set(user.id, { ...user, tag: null });
+                    }
 
-                            userStore.set(_id, { ...user, ...change.$set });
-                            modifiedCount++;
-                        }
+                    invalidated.push(...members);
 
-                        return { modifiedCount };
-                    },
+                    return members.length;
                 },
             },
             tagRequests: {
@@ -149,7 +151,7 @@ function makeApp(
                     ) ?? null,
                 create: async (tag: bigint, user: bigint) => {
                     const item: MongoTagRequest = {
-                        _id: BigInt(reqStore.size + 100),
+                        id: BigInt(reqStore.size + 100),
                         tag,
                         user,
                         status: TagRequestStatus.Pending,
@@ -157,36 +159,30 @@ function makeApp(
                         resolvedBy: null,
                     };
 
-                    reqStore.set(item._id, item);
+                    reqStore.set(item.id, item);
                     return item;
                 },
                 resolve: async (
-                    _id: bigint,
+                    id: bigint,
                     status: TagRequestStatus,
                     resolvedBy: bigint | null,
                 ) =>
                     update(
                         reqStore,
-                        { _id, status: TagRequestStatus.Pending },
-                        {
-                            $set: {
-                                status,
-                                resolvedAt: new Date(),
-                                resolvedBy,
-                            },
-                        },
+                        { id, status: TagRequestStatus.Pending },
+                        { status, resolvedAt: new Date(), resolvedBy },
                     ),
                 cancelAllFor: async (tag: bigint) => {
                     let modified = 0;
 
-                    for (const [_id, item] of reqStore) {
+                    for (const [id, item] of reqStore) {
                         if (
                             item.tag !== tag ||
                             item.status !== TagRequestStatus.Pending
                         )
                             continue;
 
-                        reqStore.set(_id, {
+                        reqStore.set(id, {
                             ...item,
                             status: TagRequestStatus.Cancelled,
                         });
@@ -248,7 +244,7 @@ describe("tag membership", () => {
             [makeUser(OUTSIDER, null)],
             [
                 {
-                    _id: 100n,
+                    id: 100n,
                     tag: 10n,
                     user: OUTSIDER,
                     status: TagRequestStatus.Pending,
@@ -304,7 +300,7 @@ describe("tag disband", () => {
             [makeUser(OWNER, 10n), makeUser(MEMBER, 10n)],
             [
                 {
-                    _id: 100n,
+                    id: 100n,
                     tag: 10n,
                     user: OUTSIDER,
                     status: TagRequestStatus.Pending,
@@ -347,7 +343,7 @@ describe("tag disband", () => {
 
         await disband(app, tag);
 
-        expect(invalidated.map((user) => user._id).sort()).toEqual([
+        expect(invalidated.map((user) => user.id).sort()).toEqual([
             OWNER,
             MEMBER,
         ]);
@@ -387,7 +383,7 @@ describe("tag transfer", () => {
 
 describe("tag requests", () => {
     const pending = (over: Partial<MongoTagRequest> = {}): MongoTagRequest => ({
-        _id: 100n,
+        id: 100n,
         tag: 10n,
         user: OUTSIDER,
         status: TagRequestStatus.Pending,
