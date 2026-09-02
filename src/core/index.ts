@@ -60,6 +60,20 @@ const BOOT_ORDER = [
 ];
 
 (async () => {
+    try {
+        await boot();
+    } catch (err) {
+        // Uncaught here, this was a top-level promise rejection: Bun logs a
+        // warning but does not reliably exit non-zero, so a plugin that
+        // throws during registration (or listen() failing on an occupied
+        // port) could leave the process alive and bound to nothing, with no
+        // signal for an orchestrator to restart it on.
+        app.log.error(err, "boot.failed");
+        process.exit(1);
+    }
+})();
+
+async function boot() {
     const startedAt = Date.now();
     const timings: { plugin: string; ms: number }[] = [];
 
@@ -105,4 +119,4 @@ const BOOT_ORDER = [
             ? parseInt(process.env.LISTEN_PORT)
             : 8080,
     });
-})();
+}
