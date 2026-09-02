@@ -23,6 +23,27 @@ export interface RestoredPixel {
      * Null for a pixel the replay never saw painted.
      */
     placedAt: number | null;
+    /**
+     * What the live canvas actually held when this difference was found -
+     * not the target above, but the reason this pixel is in the plan at all.
+     *
+     * The replay this plan comes from runs for as long as the recording is
+     * long (~2.4 s/million deltas), during which real players keep placing
+     * pixels the plan knows nothing about. A coordinate the recording ever
+     * mentions can get a brand new, entirely legitimate placement in that
+     * window, which reads as "the live canvas disagrees with the
+     * counterfactual" exactly the same way the offender's damage does.
+     * Carrying what was actually seen lets the write side tell the two apart
+     * before it overwrites anything: if the canvas no longer looks like this,
+     * someone touched the pixel since the plan was made, and clobbering it
+     * would be the exact bug a rollback exists to fix, aimed at an innocent
+     * placement instead.
+     */
+    observed: {
+        color: number;
+        author: bigint | null;
+        tag: bigint | null;
+    };
 }
 
 export interface RollbackPlan {
@@ -202,11 +223,14 @@ export async function planRollback(
         if (!live.contains(x, y)) continue;
 
         const meta = live.getPixel(x, y);
+        const observedColor = live.getColor(x, y);
+        const observedAuthor = meta?.author ?? null;
+        const observedTag = meta?.tag ?? null;
 
         if (
-            live.getColor(x, y) === want.color &&
-            (meta?.author ?? null) === want.author &&
-            (meta?.tag ?? null) === want.tag
+            observedColor === want.color &&
+            observedAuthor === want.author &&
+            observedTag === want.tag
         )
             continue;
 
@@ -217,6 +241,11 @@ export async function planRollback(
             author: want.author,
             tag: want.tag,
             placedAt: want.at,
+            observed: {
+                color: observedColor,
+                author: observedAuthor,
+                tag: observedTag,
+            },
         });
     }
 

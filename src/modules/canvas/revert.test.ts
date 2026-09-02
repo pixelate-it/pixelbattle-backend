@@ -1,0 +1,183 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
+import Long from "long";
+import type { FastifyInstance } from "fastify";
+import { RecordingChunk } from "@proto";
+import { config } from "@core/config";
+import { revertPixels } from "./revert";
+import { pack } from "./coordinates";
+import type { PixelMeta } from "./types";
+
+const NOW = new Date("2026-07-26T12:00:00.000Z").getTime();
+const CUTOFF = NOW - 60_000;
+const HUMAN = 7n;
+const BOT = 66n;
+
+let dir: string;
+let previousDir: string;
+
+beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "pixelbattle-revert-"));
+    previousDir = config.recording.dir;
+    config.recording.dir = dir;
+});
+
+afterEach(async () => {
+    config.recording.dir = previousDir;
+    await rm(dir, { recursive: true, force: true });
+});
+
+/** Writes a minimal but valid recording: header, sizing keyframe, deltas. */
+async function writeRecording(
+    name: string,
+    deltas: { at: number; changes: object[] }[],
+) {
+    const chunks: RecordingChunk[] = [
+        RecordingChunk.create({
+            timestamp: Long.fromNumber(NOW - 3_600_000),
+            header: {
+                version: 3,
+                name: "Season",
+                startedAt: Long.fromNumber(NOW - 3_600_000),
+            },
+        }),
+        RecordingChunk.create({
+            timestamp: Long.fromNumber(NOW - 3_600_000),
+            resize: { width: 4, height: 4, minX: 0, minY: 0 },
+        }),
+        ...deltas.map((delta) =>
+            RecordingChunk.create({
+                timestamp: Long.fromNumber(delta.at),
+                delta: { changes: delta.changes as never },
+            }),
+        ),
+    ];
+
+    const buffer = Buffer.concat(
+        chunks.map((chunk) => {
+            const body = RecordingChunk.encode(chunk).finish();
+            const prefix = Buffer.allocUnsafe(4);
+            prefix.writeUInt32BE(body.byteLength);
+            return Buffer.concat([prefix, Buffer.from(body)]);
+        }),
+    );
+
+    await writeFile(join(dir, name), buffer);
+
+    return name;
+}
+
+const px = (x: number, y: number, color: number, author: bigint) => ({
+    x,
+    y,
+    color,
+    author: Long.fromBigInt(author),
+});
+
+/**
+ * A canvas minimal enough for revertPixels: planRollback's `LiveCanvas`
+ * surface plus the write path's own `flush`/`exclusive`/`setPixel`.
+ * `onExclusive` fires right as each `exclusive()` task is about to run -
+ * flush's call is the first, the write's the second - which is the hook a
+ * test uses to land a "bystander" placement exactly between the plan being
+ * computed and the write that acts on it.
+ */
+function makeCanvas(onExclusive?: (call: number) => void) {
+    const colors = new Map<number, number>();
+    const metas = new Map<number, PixelMeta>();
+    let exclusiveCalls = 0;
+
+    const paint = (
+        x: number,
+        y: number,
+        color: number,
+        author: bigint | null,
+    ) => {
+        colors.set(pack(x, y), color);
+        metas.set(pack(x, y), { x, y, author, tag: null, placedAt: Date.now() });
+    };
+
+    return {
+        contains: () => true,
+        getColor: (x: number, y: number) => colors.get(pack(x, y)) ?? 0xffffff,
+        getPixel: (x: number, y: number) => metas.get(pack(x, y)),
+        setPixel: (pixel: {
+            x: number;
+            y: number;
+            color: number;
+            author: bigint | null;
+        }) => paint(pixel.x, pixel.y, pixel.color, pixel.author),
+        flush: async () => {},
+        exclusive: async <T>(task: () => Promise<T> | T) => {
+            exclusiveCalls++;
+            onExclusive?.(exclusiveCalls);
+            return task();
+        },
+        _paint: paint,
+        _colors: colors,
+        _metas: metas,
+    };
+}
+
+describe("revertPixels", () => {
+    test("restores what the offender painted over", async () => {
+        const filename = await writeRecording("1.mltn", [
+            { at: NOW - 120_000, changes: [px(1, 1, 0x112233, HUMAN)] },
+            { at: NOW, changes: [px(1, 1, 0x000000, BOT)] },
+        ]);
+        const canvas = makeCanvas();
+        const app = { canvas } as unknown as FastifyInstance;
+
+        const outcome = await revertPixels(app, BOT, CUTOFF, filename, true);
+
+        expect(outcome).toEqual({ pixels: 1, applied: true });
+        expect(canvas._colors.get(pack(1, 1))).toBe(0x112233);
+        expect(canvas._metas.get(pack(1, 1))?.author).toBe(HUMAN);
+    });
+
+    test("only counts, and writes nothing, when apply is false", async () => {
+        const filename = await writeRecording("1.mltn", [
+            { at: NOW - 120_000, changes: [px(1, 1, 0x112233, HUMAN)] },
+            { at: NOW, changes: [px(1, 1, 0x000000, BOT)] },
+        ]);
+        const canvas = makeCanvas();
+        const app = { canvas } as unknown as FastifyInstance;
+
+        const outcome = await revertPixels(app, BOT, CUTOFF, filename, false);
+
+        expect(outcome).toEqual({ pixels: 1, applied: false });
+        // Nothing was written - the canvas never left blank.
+        expect(canvas._colors.has(pack(1, 1))).toBe(false);
+    });
+
+    /**
+     * The bug this guards: `planRollback`'s replay can take seconds, so its
+     * diff is already stale by the time this write runs. Without the
+     * observed-value check, a real placement landing in that window - on any
+     * coordinate the recording ever mentions, not just the offender's - gets
+     * silently overwritten by a plan that was computed before it existed.
+     */
+    test("skips a pixel a bystander repainted after the plan was made", async () => {
+        const filename = await writeRecording("1.mltn", [
+            { at: NOW - 120_000, changes: [px(1, 1, 0x112233, HUMAN)] },
+            { at: NOW, changes: [px(1, 1, 0x000000, BOT)] },
+        ]);
+
+        const canvas = makeCanvas((call) => {
+            // Between the plan's diff and the write's own lock: a real
+            // player paints over the exact pixel the plan is about to fix.
+            if (call === 2) canvas._paint(1, 1, 0xabcdef, 5n);
+        });
+        const app = { canvas } as unknown as FastifyInstance;
+
+        const outcome = await revertPixels(app, BOT, CUTOFF, filename, true);
+
+        // The plan still reports the one difference it found...
+        expect(outcome).toEqual({ pixels: 0, applied: true });
+        // ...but the bystander's placement is what actually survives.
+        expect(canvas._colors.get(pack(1, 1))).toBe(0xabcdef);
+        expect(canvas._metas.get(pack(1, 1))?.author).toBe(5n);
+    });
+});
