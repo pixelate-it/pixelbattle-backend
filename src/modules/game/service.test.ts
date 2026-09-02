@@ -906,6 +906,107 @@ describe("GameService mode revert", () => {
 
         expect(reverted).toBe(false);
     });
+
+    /**
+     * Between seasons `current` stays pointed at the last Ended game so its
+     * art keeps being served - which used to mean disableMode had nothing
+     * stopping it from reverting pixels on a season nobody can place on
+     * anymore, the one thing rollback itself refuses outright.
+     */
+    test("refuses to touch a mode once the season is no longer running", async () => {
+        const { app } = makeApp([running()]);
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        let stopped = false;
+        (app as unknown as { modes: unknown }).modes = {
+            stop: async () => {
+                stopped = true;
+                return 0;
+            },
+            notify: () => {},
+        };
+        let reverted = false;
+        (service as unknown as { revertMode(): Promise<number> }).revertMode =
+            async () => {
+                reverted = true;
+                return 0;
+            };
+
+        // The season ended (or was cancelled/restarted) between the click
+        // this simulates and the moderator's request landing.
+        service.current = { ...service.current, status: GameStatus.Ended };
+
+        const result = await service.disableMode(
+            "infection" as never,
+            "revert",
+        );
+
+        expect(result).toBeNull();
+        expect(reverted).toBe(false);
+        expect(stopped).toBe(false);
+    });
+
+    /**
+     * disableMode awaits revertMode - which can run for seconds - between
+     * reading `current.modes` and writing the whole array back. Without
+     * serializing it against enableMode, a mode switched on while the revert
+     * is in flight gets read into neither version and its write is simply
+     * overwritten once the revert's own stale copy lands.
+     */
+    test("does not lose a mode enabled while its own revert is still running", async () => {
+        const { app, store } = makeApp([running()]);
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        (app as unknown as { modes: unknown }).modes = {
+            stop: async () => 0,
+            resume: () => {},
+            notify: () => {},
+        };
+
+        let releaseRevert = () => {};
+        const revertGate = new Promise<void>((resolve) => {
+            releaseRevert = resolve;
+        });
+
+        (service as unknown as { revertMode(): Promise<number> }).revertMode =
+            async () => {
+                await revertGate;
+                return 3;
+            };
+
+        const disabling = service.disableMode("infection" as never, "revert");
+
+        const enabling = service.enableMode(
+            "inflation" as never,
+            {},
+            (requested) =>
+                requested.map((mode) => ({
+                    id: mode.id as never,
+                    config: mode.config ?? {},
+                    disabledAt: null,
+                    enabledAt: new Date(),
+                    trialUntil: null,
+                })),
+        );
+
+        // If enableMode were not serialized behind disableMode, it would
+        // already have read-modified-written by now, before the revert gate
+        // even opens.
+        await Promise.resolve();
+        await Promise.resolve();
+        releaseRevert();
+
+        await Promise.all([disabling, enabling]);
+
+        const modes = store.get(1n)!.modes;
+        const infection = modes.find((mode) => mode.id === "infection");
+        const inflation = modes.find((mode) => mode.id === "inflation");
+
+        expect(asDate(infection!.disabledAt!).getTime()).not.toBeNaN();
+        expect(inflation).toBeDefined();
+    });
 });
 
 describe("GameService canvas resize", () => {
