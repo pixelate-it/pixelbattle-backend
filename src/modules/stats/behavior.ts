@@ -141,8 +141,22 @@ export function recordInterval(acc: BehaviorAccumulator, at: number | null) {
  * detection, which needs per-pixel ownership state neither replay shares,
  * so it stays local to each).
  */
-export function recordReclaim(acc: BehaviorAccumulator, latencyMs: number) {
+/**
+ * `latencyMs` is `null` when the pixel's previous acquisition has no known
+ * time - a legacy delta predating per-pixel offsets - which happens
+ * independently of whether *this* reclaim is real. `reclaimCount` (and with
+ * it `reclaimRate`, the SPRT signal that actually separates the population)
+ * still counts it either way; only the threshold check and the latency
+ * mean/M2 need an actual number, so they are skipped rather than fed one
+ * that would silently poison the accumulator for the rest of the season.
+ */
+export function recordReclaim(
+    acc: BehaviorAccumulator,
+    latencyMs: number | null,
+) {
     acc.reclaimCount++;
+    if (latencyMs === null) return;
+
     if (latencyMs < config.stats.reclaimFastThresholdMs) acc.fastReclaimCount++;
 
     const welford = updateWelford(
