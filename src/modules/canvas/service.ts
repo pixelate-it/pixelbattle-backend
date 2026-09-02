@@ -186,6 +186,31 @@ export class CanvasService {
     }
 
     /**
+     * Puts back a whole canvas a caller captured before an operation it could
+     * not complete - `GameService.start()`'s own snapshot, taken so a failed
+     * roll doesn't strand the season it just blanked with nothing to show for
+     * it. Swaps the buffers wholesale, the same as `blank()`. Not `restore()`:
+     * that name is already a single pixel's, restored from a recording.
+     */
+    public restoreSnapshot(snapshot: {
+        width: number;
+        height: number;
+        minX: number;
+        minY: number;
+        colors: Uint8ClampedArray;
+        pixels: Map<number, PixelMeta>;
+    }) {
+        this.width = snapshot.width;
+        this.height = snapshot.height;
+        this.colors = snapshot.colors;
+        this.pixels = snapshot.pixels;
+        this.minX = snapshot.minX;
+        this.minY = snapshot.minY;
+        this.changes.clear();
+        this.dirty = true;
+    }
+
+    /**
      * Digest of everything painted on the canvas.
      *
      * Written into a recording's `Footer` so a second implementation - molten

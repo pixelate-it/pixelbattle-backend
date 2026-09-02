@@ -388,6 +388,18 @@ export class GameService {
         const previous = this.current;
         this.current = started;
 
+        /* Taken before the canvas is touched, so a failed roll or image
+         * build doesn't leave the previous season's own art wiped along with
+         * the aborted start - reset() has no undo of its own. */
+        const canvasSnapshot = {
+            width: canvas.width,
+            height: canvas.height,
+            minX: canvas.minX,
+            minY: canvas.minY,
+            colors: canvas.colors,
+            pixels: canvas.pixels,
+        };
+
         let filename: string;
 
         try {
@@ -420,6 +432,10 @@ export class GameService {
             this.app.log.error(
                 { err, game: game.id.toString() },
                 "game.start_failed",
+            );
+
+            await canvas.exclusive(async () =>
+                canvas.restoreSnapshot(canvasSnapshot),
             );
 
             this.current = previous;
