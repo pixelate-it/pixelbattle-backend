@@ -111,6 +111,20 @@ export class GameService {
     private readonly eventAttempts = new Map<bigint, number>();
     private static readonly maxEventAttempts = 5;
 
+    /* enableMode/disableMode each read `this.current.modes`, build the whole
+     * array from it and write it back wholesale - no conditional-update
+     * idiom exists for a JSONB array the way there is for `status`. Serial
+     * ordering is what keeps two concurrent calls from one reading the other
+     * clean out from under it; see exclusive() on CanvasService for the same
+     * pattern. */
+    private modesTail: Promise<unknown> = Promise.resolve();
+
+    private serializeModeChange<T>(task: () => Promise<T>): Promise<T> {
+        const run = this.modesTail.then(task, task);
+        this.modesTail = run.catch(() => {});
+        return run;
+    }
+
     /**
      * The game whose canvas is currently in memory. Stays pointed at the last
      * Ended game between seasons - that is what keeps the finished artwork
@@ -388,6 +402,18 @@ export class GameService {
         const previous = this.current;
         this.current = started;
 
+        /* Taken before the canvas is touched, so a failed roll or image
+         * build doesn't leave the previous season's own art wiped along with
+         * the aborted start - reset() has no undo of its own. */
+        const canvasSnapshot = {
+            width: canvas.width,
+            height: canvas.height,
+            minX: canvas.minX,
+            minY: canvas.minY,
+            colors: canvas.colors,
+            pixels: canvas.pixels,
+        };
+
         let filename: string;
 
         try {
@@ -420,6 +446,10 @@ export class GameService {
             this.app.log.error(
                 { err, game: game.id.toString() },
                 "game.start_failed",
+            );
+
+            await canvas.exclusive(async () =>
+                canvas.restoreSnapshot(canvasSnapshot),
             );
 
             this.current = previous;
@@ -725,51 +755,72 @@ export class GameService {
         released: number;
         reverted: number;
     } | null> {
-        const game = this.current;
-        const entry = (game.modes ?? []).find((mode) => mode.id === id);
+        return this.serializeModeChange(async () => {
+            const game = this.current;
 
-        if (!entry || entry.disabledAt) return null;
+            // Between seasons `current` is the last Ended game, still on
+            // screen - there is no live mode on it left to stop.
+            if (game.status !== GameStatus.Running) return null;
 
-        /**
-         * Undoing comes first, and before the document is even touched.
-         *
-         * Two reasons, and the second was learned the hard way. The pixels
-         * have to still be the mode's own to be findable at all, which
-         * `release` puts an end to. And if the undo cannot be done - an
-         * expansion inside the window makes it meaningless - the whole
-         * operation has to fail *here*, before anything changes: pressing
-         * "revert" and quietly getting "release" is not a smaller version of
-         * what was asked, it is a different, irreversible thing that also
-         * forecloses ever reverting. Stopping is still one click away under
-         * its own name.
-         */
-        const reverted = behaviour === "revert" ? await this.revertMode(id) : 0;
+            const entry = (game.modes ?? []).find((mode) => mode.id === id);
 
-        const modes = (game.modes ?? []).map((mode) =>
-            mode.id === id ? { ...mode, disabledAt: new Date() } : mode,
-        );
+            if (!entry || entry.disabledAt) return null;
 
-        const updated = await this.save(game.id, { modes });
-        if (this.current.id === updated.id) this.current = updated;
+            /**
+             * Undoing comes first, and before the document is even touched.
+             *
+             * Two reasons, and the second was learned the hard way. The pixels
+             * have to still be the mode's own to be findable at all, which
+             * `release` puts an end to. And if the undo cannot be done - an
+             * expansion inside the window makes it meaningless - the whole
+             * operation has to fail *here*, before anything changes: pressing
+             * "revert" and quietly getting "release" is not a smaller version of
+             * what was asked, it is a different, irreversible thing that also
+             * forecloses ever reverting. Stopping is still one click away under
+             * its own name.
+             */
+            const reverted =
+                behaviour === "revert" ? await this.revertMode(id) : 0;
 
-        const released =
-            (await this.app.modes?.stop(
-                id,
-                behaviour === "freeze" ? "freeze" : "release",
-            )) ?? 0;
+            /* revertMode can run for seconds - long enough for the season to
+             * have ended underneath it. Nothing else can have queued a mode
+             * change in that window (this whole task is serialized against
+             * enableMode/disableMode), but `modes` still has to be read fresh
+             * here rather than off the `game` captured above, or this write
+             * would blindly overwrite anything else that touched the game
+             * document while the revert was running. */
+            if (
+                this.current.id !== game.id ||
+                this.current.status !== GameStatus.Running
+            )
+                return null;
 
-        this.app.log.warn(
-            {
-                game: updated.id.toString(),
-                mode: id,
-                behaviour,
-                released,
-                reverted,
-            },
-            "game.mode_disabled",
-        );
+            const modes = (this.current.modes ?? []).map((mode) =>
+                mode.id === id ? { ...mode, disabledAt: new Date() } : mode,
+            );
 
-        return { game: updated, released, reverted };
+            const updated = await this.save(game.id, { modes });
+            if (this.current.id === updated.id) this.current = updated;
+
+            const released =
+                (await this.app.modes?.stop(
+                    id,
+                    behaviour === "freeze" ? "freeze" : "release",
+                )) ?? 0;
+
+            this.app.log.warn(
+                {
+                    game: updated.id.toString(),
+                    mode: id,
+                    behaviour,
+                    released,
+                    reverted,
+                },
+                "game.mode_disabled",
+            );
+
+            return { game: updated, released, reverted };
+        });
     }
 
     /**
@@ -838,54 +889,59 @@ export class GameService {
          */
         trialMs?: number,
     ): Promise<MongoGame | null> {
-        const game = this.current;
-        if (game.status !== GameStatus.Running) return null;
+        // Serialized against disableMode: that one awaits a possibly
+        // multi-second revert between reading `current.modes` and writing it
+        // back, and this must not read-modify-write the same field in between.
+        return this.serializeModeChange(async () => {
+            const game = this.current;
+            if (game.status !== GameStatus.Running) return null;
 
-        const existing = (game.modes ?? []).find((mode) => mode.id === id);
+            const existing = (game.modes ?? []).find((mode) => mode.id === id);
 
-        /* Validated through the same path a scheduled season takes, including
-         * the checks on which modes may share one - a mode added by hand must
-         * not be able to reach a combination the schedule would have refused. */
-        const others = (game.modes ?? []).filter(
-            (mode) => mode.id !== id && !mode.disabledAt,
-        );
-        const [resolved] = resolve([
-            ...others.map((mode) => ({ id: mode.id, config: mode.config })),
-            { id, config: config ?? existing?.config },
-        ]).filter((mode) => mode.id === id);
+            /* Validated through the same path a scheduled season takes, including
+             * the checks on which modes may share one - a mode added by hand must
+             * not be able to reach a combination the schedule would have refused. */
+            const others = (game.modes ?? []).filter(
+                (mode) => mode.id !== id && !mode.disabledAt,
+            );
+            const [resolved] = resolve([
+                ...others.map((mode) => ({ id: mode.id, config: mode.config })),
+                { id, config: config ?? existing?.config },
+            ]).filter((mode) => mode.id === id);
 
-        if (!resolved) return null;
+            if (!resolved) return null;
 
-        const entry: GameModeConfig = {
-            ...resolved,
-            disabledAt: null,
-            // Kept if it has been running since the start; stamped otherwise.
-            enabledAt: existing?.enabledAt ?? new Date(),
-            trialUntil: trialMs ? new Date(Date.now() + trialMs) : null,
-        };
+            const entry: GameModeConfig = {
+                ...resolved,
+                disabledAt: null,
+                // Kept if it has been running since the start; stamped otherwise.
+                enabledAt: existing?.enabledAt ?? new Date(),
+                trialUntil: trialMs ? new Date(Date.now() + trialMs) : null,
+            };
 
-        const modes = existing
-            ? (game.modes ?? []).map((mode) => (mode.id === id ? entry : mode))
-            : [...(game.modes ?? []), entry];
+            const modes = existing
+                ? (game.modes ?? []).map((mode) => (mode.id === id ? entry : mode))
+                : [...(game.modes ?? []), entry];
 
-        const updated = await this.save(game.id, { modes });
-        if (this.current.id === updated.id) this.current = updated;
+            const updated = await this.save(game.id, { modes });
+            if (this.current.id === updated.id) this.current = updated;
 
-        this.app.modes?.resume(id);
+            this.app.modes?.resume(id);
 
-        this.app.log.warn(
-            {
-                game: updated.id.toString(),
-                mode: id,
-                added: !existing,
-                trialUntil: timestamp(entry.trialUntil)?.toISOString() ?? null,
-            },
-            "game.mode_enabled",
-        );
+            this.app.log.warn(
+                {
+                    game: updated.id.toString(),
+                    mode: id,
+                    added: !existing,
+                    trialUntil: timestamp(entry.trialUntil)?.toISOString() ?? null,
+                },
+                "game.mode_enabled",
+            );
 
-        this.broadcastState();
+            this.broadcastState();
 
-        return updated;
+            return updated;
+        });
     }
 
     public async cancel(game: MongoGame): Promise<MongoGame | null> {

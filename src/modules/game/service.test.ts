@@ -125,6 +125,10 @@ function makeApp(seed: MongoGame[]) {
     return { app, store };
 }
 
+const freshColors = (size: number) => new Uint8ClampedArray(size).fill(255);
+type MockColors = ReturnType<typeof freshColors>;
+type MockPixels = Map<number, unknown>;
+
 /** Records the order of the canvas/recording calls a transition makes. */
 function makeCanvas(width = 100, height = 100) {
     const calls: string[] = [];
@@ -137,6 +141,10 @@ function makeCanvas(width = 100, height = 100) {
          * over a real column and nothing notices. */
         minX: 0,
         minY: 0,
+        // Distinct per instance so a restored reference is provably the same
+        // array, not a coincidentally-equal fresh one.
+        colors: freshColors(width * height) as MockColors,
+        pixels: new Map() as MockPixels,
         calls,
         exclusive: <T>(task: () => Promise<T>) => task(),
         flush: async () => {
@@ -151,6 +159,25 @@ function makeCanvas(width = 100, height = 100) {
             canvas.height = h;
             canvas.minX = min.x;
             canvas.minY = min.y;
+            // The real reset() swaps in a fresh blank buffer wholesale.
+            canvas.colors = freshColors(w * h);
+            canvas.pixels = new Map();
+        },
+        restoreSnapshot(snapshot: {
+            width: number;
+            height: number;
+            minX: number;
+            minY: number;
+            colors: MockColors;
+            pixels: MockPixels;
+        }) {
+            calls.push("restoreSnapshot");
+            canvas.width = snapshot.width;
+            canvas.height = snapshot.height;
+            canvas.minX = snapshot.minX;
+            canvas.minY = snapshot.minY;
+            canvas.colors = snapshot.colors;
+            canvas.pixels = snapshot.pixels;
         },
         resize(w: number, h: number, anchor: string) {
             calls.push(`resize:${w}x${h}:${anchor}`);
@@ -537,14 +564,22 @@ describe("GameService scheduling", () => {
         expect(canvas.calls).toEqual([]);
     });
 
-    test("rolls a failed start back to scheduled", async () => {
-        const canvas = makeCanvas();
+    test("rolls a failed start back to scheduled, and restores the canvas it blanked", async () => {
+        const canvas = makeCanvas(64, 32);
+        // Stands in for the previous season's own art, still on screen
+        // between seasons - reset() would otherwise wipe it for good.
+        canvas.colors[0] = 42;
+        const previousColors = canvas.colors;
+        const previousPixels = canvas.pixels;
+
         const { service, store } = await attach(
             [
                 makeGame({
                     id: 1n,
                     status: GameStatus.Ended,
                     startsAt: new Date(NOW - 10 * MINUTE),
+                    width: 64,
+                    height: 32,
                 }),
                 makeGame({ id: 2n, startsAt: new Date(NOW - MINUTE) }),
             ],
@@ -557,8 +592,8 @@ describe("GameService scheduling", () => {
             };
 
         // tick() swallows the failure, so the state it leaves behind is the
-        // whole assertion: the canvas is blanked either way, but the game has
-        // to stay startable.
+        // whole assertion: the game has to stay startable, and the canvas
+        // reset() blanked has to come back exactly as it was.
         await tick(service);
 
         const game = store.get(2n)!;
@@ -566,6 +601,13 @@ describe("GameService scheduling", () => {
         expect(game.status).toBe(GameStatus.Scheduled);
         expect(game.startedAt).toBeNull();
         expect(service.current.id).toBe(1n);
+
+        expect(canvas.width).toBe(64);
+        expect(canvas.height).toBe(32);
+        expect(canvas.colors).toBe(previousColors);
+        expect(canvas.colors[0]).toBe(42);
+        expect(canvas.pixels).toBe(previousPixels);
+        expect(canvas.calls).toContain("restoreSnapshot");
     });
 
     test("reconciles a canvas recovered at a larger size than stored", async () => {
@@ -863,6 +905,107 @@ describe("GameService mode revert", () => {
         await service.disableMode("infection" as never, "freeze");
 
         expect(reverted).toBe(false);
+    });
+
+    /**
+     * Between seasons `current` stays pointed at the last Ended game so its
+     * art keeps being served - which used to mean disableMode had nothing
+     * stopping it from reverting pixels on a season nobody can place on
+     * anymore, the one thing rollback itself refuses outright.
+     */
+    test("refuses to touch a mode once the season is no longer running", async () => {
+        const { app } = makeApp([running()]);
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        let stopped = false;
+        (app as unknown as { modes: unknown }).modes = {
+            stop: async () => {
+                stopped = true;
+                return 0;
+            },
+            notify: () => {},
+        };
+        let reverted = false;
+        (service as unknown as { revertMode(): Promise<number> }).revertMode =
+            async () => {
+                reverted = true;
+                return 0;
+            };
+
+        // The season ended (or was cancelled/restarted) between the click
+        // this simulates and the moderator's request landing.
+        service.current = { ...service.current, status: GameStatus.Ended };
+
+        const result = await service.disableMode(
+            "infection" as never,
+            "revert",
+        );
+
+        expect(result).toBeNull();
+        expect(reverted).toBe(false);
+        expect(stopped).toBe(false);
+    });
+
+    /**
+     * disableMode awaits revertMode - which can run for seconds - between
+     * reading `current.modes` and writing the whole array back. Without
+     * serializing it against enableMode, a mode switched on while the revert
+     * is in flight gets read into neither version and its write is simply
+     * overwritten once the revert's own stale copy lands.
+     */
+    test("does not lose a mode enabled while its own revert is still running", async () => {
+        const { app, store } = makeApp([running()]);
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        (app as unknown as { modes: unknown }).modes = {
+            stop: async () => 0,
+            resume: () => {},
+            notify: () => {},
+        };
+
+        let releaseRevert = () => {};
+        const revertGate = new Promise<void>((resolve) => {
+            releaseRevert = resolve;
+        });
+
+        (service as unknown as { revertMode(): Promise<number> }).revertMode =
+            async () => {
+                await revertGate;
+                return 3;
+            };
+
+        const disabling = service.disableMode("infection" as never, "revert");
+
+        const enabling = service.enableMode(
+            "inflation" as never,
+            {},
+            (requested) =>
+                requested.map((mode) => ({
+                    id: mode.id as never,
+                    config: mode.config ?? {},
+                    disabledAt: null,
+                    enabledAt: new Date(),
+                    trialUntil: null,
+                })),
+        );
+
+        // If enableMode were not serialized behind disableMode, it would
+        // already have read-modified-written by now, before the revert gate
+        // even opens.
+        await Promise.resolve();
+        await Promise.resolve();
+        releaseRevert();
+
+        await Promise.all([disabling, enabling]);
+
+        const modes = store.get(1n)!.modes;
+        const infection = modes.find((mode) => mode.id === "infection");
+        const inflation = modes.find((mode) => mode.id === "inflation");
+
+        expect(asDate(infection!.disabledAt!).getTime()).not.toBeNaN();
+        expect(inflation).toBeDefined();
     });
 });
 

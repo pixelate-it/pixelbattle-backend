@@ -176,10 +176,17 @@ describe("LiveStats.seed", () => {
         color = 0x112233,
     ) => ({ x, y: 0, color, author: Long.fromBigInt(author) });
 
-    /** Writes a minimal but valid recording: header, sizing keyframe, deltas. */
+    /**
+     * Writes a minimal but valid recording: header, sizing keyframe, deltas.
+     *
+     * `at: null` omits the chunk's own timestamp entirely - the legacy,
+     * pre-offset-tracking shape `pixelPlacedAt` reads as "no known time" for
+     * every pixel in it, rather than a delta whose flush just happens to be
+     * some real, non-null number.
+     */
     async function writeRecording(
         name: string,
-        deltas: { at: number; changes: object[] }[],
+        deltas: { at: number | null; changes: object[] }[],
     ) {
         const chunks: RecordingChunk[] = [
             RecordingChunk.create({
@@ -196,7 +203,9 @@ describe("LiveStats.seed", () => {
             }),
             ...deltas.map((delta) =>
                 RecordingChunk.create({
-                    timestamp: Long.fromNumber(delta.at),
+                    ...(delta.at !== null
+                        ? { timestamp: Long.fromNumber(delta.at) }
+                        : {}),
                     delta: { changes: delta.changes as never },
                 }),
             ),
@@ -229,6 +238,33 @@ describe("LiveStats.seed", () => {
         const behavior = stats.behaviorFor(ALICE)!;
         expect(behavior.reclaimCount).toBe(1);
         expect(behavior.fastReclaimCount).toBe(1);
+    });
+
+    /**
+     * The bug this guards: the replay used to store `at ?? 0` as the
+     * acquisition time whenever a delta carried none - Bob's, here - so
+     * Alice's later reclaim computed its latency against epoch 0 instead of
+     * leaving it unknown, a multi-decade "latency" that would have poisoned
+     * reclaimLatencyMean/M2 for the rest of the season.
+     */
+    test("rebuilds a reclaim through an acquisition with no known time, uncounted for latency", async () => {
+        const name = await writeRecording("1.mltn", [
+            { at: AT, changes: [px(0, ALICE)] },
+            // Bob's own delta carries no timestamp at all.
+            { at: null, changes: [px(0, BOB)] },
+            { at: AT + 1000, changes: [px(0, ALICE)] },
+        ]);
+
+        const stats = new LiveStats();
+        await stats.seed(1n, name, { width: 4, height: 4, minX: 0, minY: 0 });
+
+        const behavior = stats.behaviorFor(ALICE)!;
+        // Still recognised as a reclaim - the ownership pattern alone says
+        // so, independent of whether the timing is known.
+        expect(behavior.reclaimCount).toBe(1);
+        // But nothing here can say how fast it was.
+        expect(behavior.fastReclaimCount).toBe(0);
+        expect(behavior.reclaimLatencyMeanMs).toBeNull();
     });
 
     test("the replay wins over a live call landing before seeding finishes", async () => {

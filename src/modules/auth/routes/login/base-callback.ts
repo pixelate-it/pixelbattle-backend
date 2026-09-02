@@ -45,12 +45,16 @@ export abstract class BaseOAuthHandler<
         const { id, username } = this.extractUserData(userInfo);
 
         const user = await this.findUser(id);
-        const userId = user?.id ?? BigInt(snowflake.generate());
+        const requestedId = user?.id ?? BigInt(snowflake.generate());
 
-        await this.updateUser(userId, {
+        const resolved = await this.updateUser(requestedId, {
             id,
             username,
         });
+        // A losing side of a first-login race concedes to whoever actually
+        // won (see upsert's ConnectionRace) - sessions/JWTs must follow that
+        // winner, not the id this request happened to generate.
+        const userId = resolved?.id ?? requestedId;
 
         const refreshToken = generator.generateToken();
         const sid = snowflake.generate();
@@ -99,7 +103,7 @@ export abstract class BaseOAuthHandler<
         id: bigint,
         data: { id: string; username: string },
     ) {
-        await this.server.repository.users.upsert(this.providerName, id, data);
+        return this.server.repository.users.upsert(this.providerName, id, data);
     }
 
     protected checkEmailVerification = (userInfo: T): void => {

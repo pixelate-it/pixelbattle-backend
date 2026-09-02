@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { isDuplicateKeyError } from "@core/database";
 import {
     AlreadyInTagError,
     NotTagMemberError,
@@ -93,7 +94,17 @@ export async function join(
     );
     if (existing) throw new TagRequestPendingError();
 
-    await app.repository.tagRequests.create(tag.id, user);
+    try {
+        await app.repository.tagRequests.create(tag.id, user);
+    } catch (err) {
+        // Two concurrent joins both miss findPendingFor above and race each
+        // other into the partial unique index - concede to whichever one
+        // actually landed rather than 500ing the loser.
+        if (isDuplicateKeyError(err, "tag_requests_pending_uidx")) {
+            throw new TagRequestPendingError();
+        }
+        throw err;
+    }
 
     return false;
 }

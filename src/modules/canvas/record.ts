@@ -725,8 +725,27 @@ export class RecordingService {
 
         /* Keyframes used to be the only fsync point, at up to ten minutes
          * apart. Deltas are written once per config.syncTime, so syncing here
-         * costs one flush every 15s and bounds crash loss to a single tick. */
-        await this.file.datasync();
+         * costs one flush every 15s and bounds crash loss to a single tick.
+         *
+         * A failure here is not the same as a failure above: writeChunk
+         * already resolved, so the delta is physically in the file - write()
+         * can succeed and leave data only in the page cache, with fsync the
+         * point that discovers it never reached disk (ENOSPC, EIO). Thrown,
+         * this would reach flush()'s catch, which puts the ids back for the
+         * next tick to retry - and the next successful flush would then
+         * write these same pixels into a *second* delta chunk, since the
+         * first one it already wrote can't be un-written. Logged and
+         * swallowed instead: the trade is a wider-than-15s crash-loss window
+         * on this one tick against a recording that never doubles a
+         * placement. */
+        try {
+            await this.file.datasync();
+        } catch (err) {
+            this.logger.error(
+                { err, pixelCount: changes.length },
+                "recording.datasync_failed",
+            );
+        }
 
         /* After the fsync, so the offset the snapshot names is one the
          * recording is already durable up to - a snapshot pointing past what

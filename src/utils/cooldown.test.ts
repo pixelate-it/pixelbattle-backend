@@ -254,4 +254,55 @@ describe("EscalatingLockout", () => {
         setSystemTime(new Date(BASE + opts.violationWindowMs + 1));
         expect(lockout.activeViolationCount("ip1")).toBe(0);
     });
+
+    // sweep() is private and normally driven by a real setInterval, which
+    // setSystemTime does not fire - called directly here the same way
+    // GameService's tests reach its private tick().
+    const sweep = (lockout: EscalatingLockout<string>) =>
+        (lockout as unknown as { sweep(): void }).sweep();
+
+    /**
+     * lastSeen used to be stamped once, when a lockout begins. Once a tier's
+     * own duration (baseDurationMs * multiplier^tier) outgrows
+     * violationWindowMs - here, tier 2's 4000ms past a 3000ms window - the
+     * record already looked stale the instant the lockout expired, and the
+     * very next sweep deleted it, wiping the tier the lockout was supposed
+     * to protect.
+     */
+    it("does not wipe the tier on the sweep right after a lockout longer than the violation window expires", () => {
+        const narrowWindow = { ...opts, violationWindowMs: 3000 };
+        const lockout = new EscalatingLockout<string>(narrowWindow);
+
+        setSystemTime(new Date(BASE));
+        lockout.recordViolation("ip1");
+        lockout.recordViolation("ip1");
+        lockout.recordViolation("ip1");
+        expect(lockout.lockoutTier("ip1")).toBe(1);
+
+        // Tier 2: baseDurationMs * multiplier^1 = 4000ms, already past the
+        // 3000ms violation window.
+        setSystemTime(new Date(BASE + 1001));
+        lockout.recordViolation("ip1");
+        lockout.recordViolation("ip1");
+        lockout.recordViolation("ip1");
+        expect(lockout.remainingLockoutMs("ip1")).toBe(4000);
+        expect(lockout.lockoutTier("ip1")).toBe(2);
+
+        // A sweep while still locked out must not touch it.
+        setSystemTime(new Date(BASE + 1001 + 2000));
+        sweep(lockout);
+        expect(lockout.lockoutTier("ip1")).toBe(2);
+
+        // The lockout has just expired (armed at BASE+1001 for 4000ms) - the
+        // bug deleted the record on exactly this sweep.
+        setSystemTime(new Date(BASE + 1001 + 4001));
+        sweep(lockout);
+        expect(lockout.lockoutTier("ip1")).toBe(2);
+
+        // A genuinely quiet key still decays, once a full violationWindowMs
+        // has passed since the key actually went free.
+        setSystemTime(new Date(BASE + 1001 + 4001 + 3001));
+        sweep(lockout);
+        expect(lockout.lockoutTier("ip1")).toBe(0);
+    });
 });

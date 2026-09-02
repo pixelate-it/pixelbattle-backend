@@ -10,7 +10,11 @@ import { BROADCAST_CHUNK } from "./types";
 import { pack } from "./coordinates";
 
 export interface RevertOutcome {
-    /** Pixels the plan covers - restored if `apply`, counted if not. */
+    /**
+     * Pixels the plan covers when only counting; pixels actually written when
+     * `apply` ran - the two can differ, since a write is skipped wherever the
+     * canvas no longer matches what the plan observed there.
+     */
     pixels: number;
     applied: boolean;
 }
@@ -59,9 +63,29 @@ export async function revertPixels(
     if (!apply) return { pixels: plan.restore.length, applied: false };
 
     /* Under the canvas lock so a concurrent sync() cannot encode half the
-     * revert against one delta and half against the next. */
+     * revert against one delta and half against the next.
+     *
+     * The plan itself is minutes stale by the time it gets here - it comes
+     * from a replay of the whole recording - so every write is guarded by
+     * comparing the canvas' *current* state against what the plan observed
+     * when it found this difference. A mismatch means a real player placed
+     * on this coordinate after the plan was built and before this write
+     * runs; writing over that would silently erase a legitimate placement in
+     * the offender's name, which is the opposite of what a rollback is for.
+     */
+    const applied: typeof plan.restore = [];
+
     await canvas.exclusive(async () => {
         for (const pixel of plan.restore) {
+            const meta = canvas.getPixel(pixel.x, pixel.y);
+
+            const stillMatchesPlan =
+                canvas.getColor(pixel.x, pixel.y) === pixel.observed.color &&
+                (meta?.author ?? null) === pixel.observed.author &&
+                (meta?.tag ?? null) === pixel.observed.tag;
+
+            if (!stillMatchesPlan) continue;
+
             canvas.setPixel(
                 {
                     x: pixel.x,
@@ -72,16 +96,16 @@ export async function revertPixels(
                 },
                 pixel.placedAt,
             );
+
+            applied.push(pixel);
         }
     });
 
     /* A revert can hand pixels back to a player, or blank them - either way a
      * mode tracking the canvas needs to know they moved. */
-    app.modes?.notify(
-        new Set(plan.restore.map((pixel) => pack(pixel.x, pixel.y))),
-    );
+    app.modes?.notify(new Set(applied.map((pixel) => pack(pixel.x, pixel.y))));
 
-    for (const pixels of chunk(plan.restore, BROADCAST_CHUNK)) {
+    for (const pixels of chunk(applied, BROADCAST_CHUNK)) {
         broadcast(
             Envelope.encode({
                 id: 0,
@@ -99,5 +123,5 @@ export async function revertPixels(
         );
     }
 
-    return { pixels: plan.restore.length, applied: true };
+    return { pixels: applied.length, applied: true };
 }

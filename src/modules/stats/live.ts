@@ -176,7 +176,10 @@ export class LiveStats {
             oldOwner !== NONE &&
             !isSystemAuthor(oldOwner)
         ) {
-            recordReclaim(acc, at - oldTakenAt);
+            // oldTakenAt can carry seed()'s NaN sentinel forward (a legacy
+            // acquisition with no known time) - still a reclaim, just one
+            // whose latency nothing here can compute.
+            recordReclaim(acc, Number.isNaN(oldTakenAt) ? null : at - oldTakenAt);
         }
 
         if (author !== oldOwner) {
@@ -346,14 +349,25 @@ export class LiveStats {
                         oldOwner !== NONE &&
                         !isSystemAuthor(oldOwner)
                     ) {
-                        recordReclaim(acc, at - oldTakenAt);
+                        // oldTakenAt belongs to oldOwner's own acquisition -
+                        // NaN means this replay never learned when that
+                        // happened. Still a reclaim, just one whose latency
+                        // nothing here can compute.
+                        recordReclaim(
+                            acc,
+                            Number.isNaN(oldTakenAt) ? null : at - oldTakenAt,
+                        );
                     }
 
                     if (author !== oldOwner) {
                         ownership.set(id, {
                             owner: author,
                             previousOwner: oldOwner,
-                            takenAt: at ?? 0,
+                            /* NaN, not 0 - `at === null` means this specific
+                             * ownership change has no known time, and 0 (epoch)
+                             * would otherwise read as a real, ancient
+                             * timestamp the next reclaim subtracts against. */
+                            takenAt: at ?? NaN,
                         });
                     }
                 }

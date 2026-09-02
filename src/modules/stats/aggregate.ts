@@ -132,7 +132,13 @@ export async function aggregateSeason(
 
         if (author !== oldOwner) {
             previousOwner[id] = oldOwner;
-            if (at !== null) takenAt[id] = at;
+            /* NaN, not left alone - `at === null` here means this specific
+             * ownership change has no known time, and leaving takenAt[id] at
+             * whatever it held before would silently keep a timestamp from a
+             * completely different, earlier change of ownership. A later
+             * reclaim reads this value expecting it to belong to `oldOwner`;
+             * NaN is what tells it that pairing does not exist. */
+            takenAt[id] = at ?? NaN;
         }
 
         owner[id] = author;
@@ -269,7 +275,14 @@ export async function aggregateSeason(
                 oldOwner !== NONE &&
                 !isSystemAuthor(oldOwner)
             ) {
-                recordReclaim(tally.behavior, at - oldTakenAt);
+                // oldTakenAt belongs to oldOwner's own acquisition - NaN
+                // means own() never learned when that happened. Still a
+                // reclaim (recordReclaim counts it regardless), just one
+                // whose latency nothing here can compute.
+                recordReclaim(
+                    tally.behavior,
+                    Number.isNaN(oldTakenAt) ? null : at - oldTakenAt,
+                );
             }
 
             recordTrajectory(tally.behavior, pixel.x!, pixel.y!);

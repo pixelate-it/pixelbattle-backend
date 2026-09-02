@@ -413,6 +413,56 @@ describe("RecordingService.writeDelta", () => {
         expect(second).toHaveLength(1);
         expect(second[0]!.color).toBe(0x000000);
     });
+
+    /**
+     * `write()` can succeed and leave data only in the page cache, with
+     * datasync the point that discovers it never reached disk. By then the
+     * chunk is already physically in the file - a caller who retries the
+     * same pixels on the strength of a thrown `flush()` would write them a
+     * second time, since the first delta can't be un-written.
+     */
+    test("a failed fsync does not re-queue the delta for a duplicate write", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+
+        canvas.setPixel({ x: 1, y: 1, color: 0xff0000, author: 7n, tag: null });
+
+        const file = (recording as unknown as { file: { datasync(): Promise<void> } })
+            .file;
+        const realDatasync = file.datasync.bind(file);
+        // Only this one call fails - close() in afterEach needs a working
+        // fsync, and the point of the test is a single bad write, not a
+        // permanently broken file handle.
+        file.datasync = () => {
+            file.datasync = realDatasync;
+            return Promise.reject(new Error("no space left on device"));
+        };
+
+        // Only the fsync failed - the delta itself is written, so flush()
+        // must not throw or put the ids back for a retry.
+        await canvas.flush();
+        expect(canvas["changes"].size).toBe(0);
+
+        canvas.setPixel({ x: 2, y: 2, color: 0x00ff00, author: 7n, tag: null });
+        await canvas.flush();
+
+        const filename = recording.filename!;
+        const placed = (recording as unknown as { totalPixelsPlaced: number })
+            .totalPixelsPlaced;
+        await recording.close();
+
+        const deltas = (await chunks(dir, filename)).filter(
+            (chunk) => chunk.delta,
+        );
+
+        // One delta per flush - (1, 1) never comes back a second time.
+        expect(deltas).toHaveLength(2);
+        expect(deltas[0]!.delta!.changes).toHaveLength(1);
+        expect(deltas[0]!.delta!.changes![0]!.x).toBe(1);
+        expect(deltas[1]!.delta!.changes).toHaveLength(1);
+        expect(deltas[1]!.delta!.changes![0]!.x).toBe(2);
+        expect(placed).toBe(2);
+    });
 });
 
 describe("RecordingService per-pixel offsets", () => {

@@ -145,7 +145,19 @@ export class EscalatingLockout<K> {
             // Keep the record (and with it the escalation tier) while the key
             // is serving a lockout, so waiting one out is not a way to reset
             // the curve back to baseDurationMs.
-            if (this.isLockedOut(key)) continue;
+            //
+            // lastSeen is stamped once, when the lockout begins - so a tier
+            // whose own duration outlasts violationWindowMs (multiplier^tier
+            // grows past it eventually) would otherwise already read as
+            // stale the instant the lockout expires, deleting the record -
+            // and with it the tier - on the very next sweep. Refreshing it
+            // here instead makes the quiet window start counting from when
+            // the key actually goes free, which is what lockoutTier's own
+            // contract promises.
+            if (this.isLockedOut(key)) {
+                record.lastSeen = now;
+                continue;
+            }
             if (now - record.lastSeen > this.opts.violationWindowMs) {
                 this.records.delete(key);
             }

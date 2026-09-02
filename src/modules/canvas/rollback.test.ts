@@ -147,6 +147,8 @@ describe("planRollback", () => {
                 tag: null,
                 // The real placement time, not a bound.
                 placedAt: CUTOFF - 60_000,
+                // What the offender actually left there, live.
+                observed: { color: 0x000000, author: BOT, tag: null },
             },
         ]);
     });
@@ -171,6 +173,7 @@ describe("planRollback", () => {
                 author: null,
                 tag: null,
                 placedAt: null,
+                observed: { color: 0x000000, author: BOT, tag: null },
             },
         ]);
     });
@@ -217,6 +220,7 @@ describe("planRollback", () => {
                 author: HUMAN,
                 tag: null,
                 placedAt: CUTOFF + 20_000,
+                observed: { color: 0x000000, author: BOT, tag: null },
             },
         ]);
     });
@@ -259,6 +263,7 @@ describe("planRollback", () => {
                 author: null,
                 tag: null,
                 placedAt: null,
+                observed: { color: 0x000000, author: BOT, tag: null },
             },
         ]);
     });
@@ -317,6 +322,7 @@ describe("planRollback", () => {
                 author: HUMAN,
                 tag: null,
                 placedAt: CUTOFF - 60_000,
+                observed: { color: 0x000000, author: BOT, tag: null },
             },
         ]);
     });

@@ -373,6 +373,37 @@ describe("aggregateSeason", () => {
             expect(tally.behavior.reclaimCount).toBe(1);
             expect(tally.behavior.fastReclaimCount).toBe(1);
         });
+
+        /**
+         * The bug this guards: `own()` used to leave `takenAt[id]` at
+         * whatever it held before whenever a change of ownership carried no
+         * timestamp - here, Bob's acquisition. Alice's later reclaim would
+         * then compute its latency against *her own* much older placement
+         * instead of Bob's (unknown) one, poisoning reclaimLatencyMean/M2
+         * with a bogus, effectively-random value for the rest of the season.
+         */
+        test("a reclaim through an acquisition with no known time is counted but not timed", async () => {
+            const result = await aggregateSeason(
+                stream([
+                    sized(4, 4),
+                    delta(AT, [px(0, 0, ALICE)]),
+                    // Bob takes it, but this delta carries no timestamp at
+                    // all - the pre-offset-tracking format the bug lived on.
+                    delta(null, [px(0, 0, BOB)]),
+                    delta(AT + 1000, [px(0, 0, ALICE)]),
+                ]),
+            );
+
+            const tally = result.authors.get(ALICE)!.behavior;
+
+            // Still recognised as a reclaim - the ownership pattern alone
+            // says so, independent of whether the timing is known.
+            expect(tally.reclaimCount).toBe(1);
+            // But nothing here can say how fast it was, so it must not
+            // silently compute one from an unrelated, older timestamp.
+            expect(tally.fastReclaimCount).toBe(0);
+            expect(tally.reclaimLatencyCount).toBe(0);
+        });
     });
 
     describe("trajectory correlation (Phase 3)", () => {
