@@ -12,14 +12,16 @@ dist/
 .idea/
 .vscode/
 
-.claude/settings.local.json
+/.claude/settings.local.json
 
-*.pem
-recordings/
-scripts/*.json
+/*.pem
 
-# Local working notes: plans are written for review in the editor, not shipped.
-plans/
+/avatars/
+/recordings/
+
+/plans/
+
+/scripts/*.json
 
 # Scratch artefacts that land in the repo root while poking at a canvas.
 /*.png
