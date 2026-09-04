@@ -133,6 +133,49 @@ export class LiveStats {
     private seeding: Promise<void> | null = null;
 
     /**
+     * The ownership bookkeeping shared by every canvas write, authored or
+     * not - mirrors aggregate.ts's own `own()`, which runs "for every
+     * change regardless of authorship" for exactly the same reason: the
+     * ownership map has to agree with reality (including a moderator fill
+     * or a rollback restore) for a *later* real placement's reclaim check to
+     * mean anything. `record()` below layers placement/behaviour counting on
+     * top of this for a real, live placement; `recordSystemWrite()` calls
+     * only this, for a write nobody placed.
+     */
+    private updateOwnership(
+        author: bigint,
+        x: number,
+        y: number,
+        at: number,
+    ): { reclaimed: boolean; oldTakenAt: number } {
+        const id = pack(x, y);
+        const previous = this.ownership.get(id);
+        const oldOwner = previous?.owner ?? NONE;
+        const oldPreviousOwner = previous?.previousOwner ?? NONE;
+        const oldTakenAt = previous?.takenAt ?? 0;
+
+        /* Same rule as aggregate.ts's reclaim detection: a different real
+         * author has to have held the pixel in between, or this is not a
+         * reclaim - just an ordinary placement, or a mod fill everyone
+         * repainting over would otherwise be flagged for. */
+        const reclaimed =
+            author !== oldOwner &&
+            author === oldPreviousOwner &&
+            oldOwner !== NONE &&
+            !isSystemAuthor(oldOwner);
+
+        if (author !== oldOwner) {
+            this.ownership.set(id, {
+                owner: author,
+                previousOwner: oldOwner,
+                takenAt: at,
+            });
+        }
+
+        return { reclaimed, oldTakenAt };
+    }
+
+    /**
      * Counts one placement against its author, live - both the plain total
      * and the behaviour accumulators. Called from the pixel op.
      *
@@ -160,35 +203,49 @@ export class LiveStats {
         recordInterval(acc, at);
         recordTrajectory(acc, x, y);
 
-        const id = pack(x, y);
-        const previous = this.ownership.get(id);
-        const oldOwner = previous?.owner ?? NONE;
-        const oldPreviousOwner = previous?.previousOwner ?? NONE;
-        const oldTakenAt = previous?.takenAt ?? 0;
+        const { reclaimed, oldTakenAt } = this.updateOwnership(
+            author,
+            x,
+            y,
+            at,
+        );
 
-        /* Same rule as aggregate.ts's reclaim detection: a different real
-         * author has to have held the pixel in between, or this is not a
-         * reclaim - just an ordinary placement, or a mod fill everyone
-         * repainting over would otherwise be flagged for. */
-        if (
-            author !== oldOwner &&
-            author === oldPreviousOwner &&
-            oldOwner !== NONE &&
-            !isSystemAuthor(oldOwner)
-        ) {
+        if (reclaimed) {
             // oldTakenAt can carry seed()'s NaN sentinel forward (a legacy
             // acquisition with no known time) - still a reclaim, just one
             // whose latency nothing here can compute.
-            recordReclaim(acc, Number.isNaN(oldTakenAt) ? null : at - oldTakenAt);
+            recordReclaim(
+                acc,
+                Number.isNaN(oldTakenAt) ? null : at - oldTakenAt,
+            );
         }
+    }
 
-        if (author !== oldOwner) {
-            this.ownership.set(id, {
-                owner: author,
-                previousOwner: oldOwner,
-                takenAt: at,
-            });
-        }
+    /**
+     * Updates ownership for a canvas write that is not a placement - a
+     * moderator fill or a rollback restore - without counting it toward
+     * anyone's placed total or behaviour accumulators.
+     *
+     * Without this, `ownership` only ever hears about writes that went
+     * through the pixel op, so a fill or a rollback leaves it naming
+     * whoever held the pixel beforehand as its owner. The next player to
+     * place there then reads as reclaiming it from that stale prior owner,
+     * inflating their `reclaimRate` for a pixel they never actually took
+     * from anybody - see `pixel.op.ts`'s `stats.live.record()` call, the
+     * only other place ownership moves.
+     *
+     * `author` is whatever the write actually attributes the pixel to - null
+     * for a fill (always unattributed) or a rollback restoring a blank, but
+     * a real user id for a rollback handing a pixel back to whoever
+     * legitimately held it before the offender took it.
+     */
+    public recordSystemWrite(
+        author: bigint | null,
+        x: number,
+        y: number,
+        at: number = Date.now(),
+    ) {
+        this.updateOwnership(author ?? NONE, x, y, at);
     }
 
     /**

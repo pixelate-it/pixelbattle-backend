@@ -98,6 +98,17 @@ export async function revertPixels(
             );
 
             applied.push(pixel);
+
+            // Ownership only, never a placement - a restore is not the
+            // returned author placing again, but the map still has to agree
+            // with what the canvas now shows, or the next real placement on
+            // this pixel reads its reclaim against a stale prior owner.
+            app.stats?.live.recordSystemWrite(
+                pixel.author,
+                pixel.x,
+                pixel.y,
+                pixel.placedAt ?? Date.now(),
+            );
         }
     });
 

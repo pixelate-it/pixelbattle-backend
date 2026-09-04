@@ -85,7 +85,7 @@ export class GameEvents {
     async create(game: MongoGame): Promise<string | null> {
         if (!this.enabled) return null;
 
-        const event = await this.request<{ id: string }>(
+        const { data: event } = await this.request<{ id: string }>(
             "POST",
             `/guilds/${config.oauth2.discord.guildId}/scheduled-events`,
             this.payload(game),
@@ -130,20 +130,27 @@ export class GameEvents {
             return false;
         }
 
-        await this.request(
+        const { ok } = await this.request(
             "DELETE",
             `/guilds/${config.oauth2.discord.guildId}/scheduled-events/${game.discordEventId}`,
         );
 
-        return true;
+        return ok;
     }
 
+    /**
+     * `ok` and `data` are reported separately because a successful DELETE (or
+     * any 204) has no body: collapsing that into `data === null` made a
+     * request that failed indistinguishable from one that simply succeeded
+     * with nothing to return, which is what let `cancel()` above claim
+     * success unconditionally.
+     */
     private async request<T>(
         method: string,
         path: string,
         body?: unknown,
         attempt = 0,
-    ): Promise<T | null> {
+    ): Promise<{ ok: boolean; data: T | null }> {
         try {
             const response = await fetch(`${API_URL}${path}`, {
                 method,
@@ -179,16 +186,16 @@ export class GameEvents {
                     "game.discord_event_failed",
                 );
 
-                return null;
+                return { ok: false, data: null };
             }
 
-            if (response.status === 204) return null;
+            if (response.status === 204) return { ok: true, data: null };
 
-            return (await response.json()) as T;
+            return { ok: true, data: (await response.json()) as T };
         } catch (err) {
             this.logger.warn({ method, path, err }, "game.discord_event_error");
 
-            return null;
+            return { ok: false, data: null };
         }
     }
 }

@@ -44,7 +44,7 @@ export const remove: RouteOptions<
             }
         }
 
-        await disband(request.server, tag);
+        await disband(request.server, tag, request.user!.id, viaModerator);
 
         return response.code(204).send();
     },

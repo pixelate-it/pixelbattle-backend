@@ -371,12 +371,19 @@ export class BaseRepository<
         // or a multi-key filter - so this path only ever queries and warms
         // the positive cache; there's nowhere stable for a negative result
         // to live for a filter shape like this.
+
+        // Captured before the query is sent, same as findByField above: a
+        // read reflects whatever the DB had at issue time, so a slow read
+        // that started before a concurrent write must not be able to
+        // out-rank that write's cache eviction just because its response
+        // happened to arrive later.
+        const seq = this.nextSeq();
         const doc: Selectable<DB[TB]> | undefined = await applyWhere(
             this.db.selectFrom(this.table).selectAll(),
             filter,
         ).executeTakeFirst();
 
-        return doc ? this.saveToCache(doc as Selectable<DB[TB]>) : null;
+        return doc ? this.saveToCache(doc as Selectable<DB[TB]>, seq) : null;
     }
 
     async countDocuments(filter: WhereFilter<DB, TB> = {}): Promise<number> {
