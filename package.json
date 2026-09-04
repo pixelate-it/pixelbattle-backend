@@ -2,7 +2,7 @@
     "name": "pixelbattle-backend",
     "author": "pixelate-it",
     "module": "src/core/index.ts",
-    "version": "26.9.4",
+    "version": "26.9.5",
     "description": "Server side of https://pixelbattle.fun/",
     "type": "module",
     "private": true,
