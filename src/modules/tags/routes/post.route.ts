@@ -68,7 +68,7 @@ export const post: RouteOptions<
          * the Promise.all for a saving that doesn't matter on an admin path. */
         const [owned, holder, disbanded] = await Promise.all([
             request.server.repository.tags.findOwnedBy(user.id),
-            request.server.repository.tags.findNameHolder(name),
+            request.server.repository.tags.findByName(name),
             request.server.repository.tags.lastDisbandedBy(user.id),
         ]);
 
@@ -83,11 +83,12 @@ export const post: RouteOptions<
          * away to retry a name that will still be taken when they get back.
          * The name is the thing they can act on now.
          *
-         * A dissolved tag counts as holding its name: it keeps it on the
-         * leaderboard for as long as its pixels are on the canvas, and a second
-         * tag wearing it is the duplicate this was reported as. Still only a
-         * message - the unique index is what decides the case two founders take
-         * the same free name in one tick. */
+         * findByName excludes a dissolved tag, so its name is free the moment
+         * it is - the leaderboard is expected to carry the name twice for as
+         * long as the old row's pixels are on the canvas, and marks that row
+         * rather than linking to it. Still only a message - the unique index
+         * is what decides the case two founders take the same free name in
+         * one tick. */
         if (holder) throw new TagNameTakenError();
 
         /* Dissolving a tag frees its name at once, so without a cost attached

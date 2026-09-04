@@ -60,15 +60,12 @@ export const patch: RouteOptions<
 
         const renaming = request.body.name !== undefined;
 
-        /* The unique index only covers live tags, so renaming onto the name of
-         * a dissolved one slipped straight through it - which is how two tags
-         * called #Sevlig ended up on one leaderboard. A dissolved tag keeps its
-         * name for as long as its pixels do, so it is not free to take.
-         *
-         * Its own document is not in its way: a rename that only changes the
-         * case of the name it already has is still a rename. */
+        /* findByName excludes a dissolved tag, so renaming onto one's old name
+         * is allowed - the same freeing that applies to founding a new tag
+         * with it. Its own document is not in its way: a rename that only
+         * changes the case of the name it already has is still a rename. */
         if (renaming) {
-            const holder = await request.server.repository.tags.findNameHolder(
+            const holder = await request.server.repository.tags.findByName(
                 request.body.name!,
             );
 

@@ -47,21 +47,6 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
         );
     }
 
-    /**
-     * Whatever tag holds this name, dissolved or not.
-     *
-     * `findByName` is about reaching a tag; this is about whether a name may
-     * be taken, and a disbanded tag still has a claim on its own. The row
-     * keeps the name so the pixels painted under it keep resolving to it -
-     * so a second tag wearing the same name puts two of them on one
-     * leaderboard, indistinguishable except for which one has a page.
-     */
-    async findNameHolder(name: string) {
-        return this.findOne((eb) =>
-            eb(sql`lower(name)`, "=", name.toLowerCase()),
-        );
-    }
-
     /** A tag by id, or null if it never existed or has been disbanded. */
     async findLive(id: bigint) {
         const tag = await this.findById(id);

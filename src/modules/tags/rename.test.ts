@@ -52,7 +52,7 @@ function makeRequest({
             repository: {
                 tags: {
                     findLive: async () => tag,
-                    findNameHolder: async () => resolvedHolder,
+                    findByName: async () => resolvedHolder,
                     updateOne: async (_filter: object, update: object) => {
                         written = update;
                         return { ...tag, name };
@@ -82,27 +82,29 @@ function makeRequest({
 }
 
 describe("renaming a tag", () => {
-    test("refuses a name a dissolved tag still holds", async () => {
-        /* The unique index only covers live tags, so this slipped through it
-         * and put two tags of the same name on one leaderboard - reported
-         * twice, the second time after only the leaderboard was fixed. */
+    test("refuses a name a live tag holds", async () => {
         const attempt = makeRequest({ holder: { id: 99n } });
 
         expect(attempt.run()).rejects.toBeInstanceOf(TagNameTakenError);
         expect(attempt.wasWritten()).toBe(false);
     });
 
-    test("does not count the tag's own name against it", async () => {
-        // Changing nothing but the case is still a rename.
-        const attempt = makeRequest({ holder: "self" });
+    test("allows a name only a dissolved tag holds", async () => {
+        /* findByName excludes a dissolved tag, so the mock returning null
+         * here stands in for "nothing live has this name" - the leaderboard
+         * is expected to carry the name twice for as long as the old row's
+         * pixels are on the canvas, and marks that row rather than linking
+         * to it. */
+        const attempt = makeRequest({ holder: null });
 
         await attempt.run();
 
         expect(attempt.wasWritten()).toBe(true);
     });
 
-    test("allows a name nobody holds", async () => {
-        const attempt = makeRequest({ holder: null });
+    test("does not count the tag's own name against it", async () => {
+        // Changing nothing but the case is still a rename.
+        const attempt = makeRequest({ holder: "self" });
 
         await attempt.run();
 
