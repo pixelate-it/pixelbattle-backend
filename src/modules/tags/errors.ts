@@ -121,3 +121,21 @@ export class TagTransferTargetError extends ApiError {
     public statusCode = 409;
     public message = "You can only transfer a tag to one of its members";
 }
+
+/**
+ * Fetching a tag by id that exists but has been dissolved.
+ *
+ * Distinct from `EntityNotFoundError`, which `requireTag` still throws for an
+ * id that never existed - a disbanded tag's page is gone on purpose, not
+ * missing, and the client has a specific message for that rather than a
+ * generic "couldn't load" over a link that used to work.
+ */
+export class TagDisbandedError extends ApiError {
+    public statusCode = 410;
+    public message = "This tag has been disbanded";
+
+    constructor(name: string | null) {
+        super();
+        this.data = { name };
+    }
+}

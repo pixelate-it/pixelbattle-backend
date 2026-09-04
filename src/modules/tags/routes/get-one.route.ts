@@ -1,6 +1,8 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { requireTag, SNOWFLAKE_PARAM } from "../types";
+import { EntityNotFoundError } from "@core/errors/api";
+import { SNOWFLAKE_PARAM } from "../types";
+import { TagDisbandedError } from "../errors";
 import { TagJoinMode } from "../entity";
 import { reconcileMembers } from "../service";
 import { serializeTag } from "./serialize";
@@ -27,7 +29,19 @@ export const getOne: RouteOptions<
         },
     },
     async handler(request, response) {
-        const tag = await requireTag(request, request.params.id);
+        /* Not `requireTag`: that collapses "never existed" and "disbanded"
+         * into the same 404, which is right for every route that acts on a
+         * tag but wrong here, where a disbanded id most often means a link
+         * that used to work - the reader gets told which case it is instead
+         * of a generic "couldn't load". */
+        const found = await request.server.repository.tags.findById(
+            BigInt(request.params.id),
+        );
+
+        if (!found) throw new EntityNotFoundError("tag");
+        if (found.disbandedAt !== null) throw new TagDisbandedError(found.name);
+
+        const tag = found;
 
         /* This route already has the tag in hand, so measuring the members
          * costs one extra count and repairs the cached figure everywhere else
