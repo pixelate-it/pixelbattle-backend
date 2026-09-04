@@ -12,7 +12,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     env:
-      BUN_VERSION: "1.4.0"
+      BUN_VERSION: "1.4"
     steps:
       - uses: actions/checkout@v7
         with:

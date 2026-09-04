@@ -33,7 +33,7 @@ Three git submodules must be initialized (`git submodule update --init`):
 - `shared/` → `pixelate-it/pixelbattle-shared` (imported as `@shared`, e.g. `Snowflake` ID generator)
 - `molten/` → `pixelate-it/molten` (the `.mltn` canvas-recording binary format, `molten.ore`. `record.v1`/`.pbr` support was dropped once its one real season was converted — `Header.width`/`height` are reserved field numbers now, so such a file has nowhere to declare a canvas size and every reader refuses it. Its `molten/ore/*.proto` schemas are compiled into `src/proto/` alongside the app protocol by `proto:generate`. Changing them means editing the submodule, running `make proto` there for the Go side — needs `protoc`+`protoc-gen-go`, e.g. `nix shell nixpkgs#protobuf nixpkgs#protoc-gen-go` — and `bun run proto:generate` here)
 
-Local dev needs a `.env` (see `.env.example`) with an EC keypair for JWT (`ES256`) and a Postgres connection string. `flake.nix` provides a Nix devshell pinning Bun 1.3.14 if used.
+Local dev needs a `.env` (see `.env.example`) with an EC keypair for JWT (`ES256`) and a Postgres connection string. `flake.nix` provides a Nix devshell pinning Bun 1.4.1 if used.
 
 ## Architecture
 
