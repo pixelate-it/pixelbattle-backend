@@ -268,6 +268,25 @@ function register(socket: Socket, state: SocketState) {
     socket.subscribe(CANVAS_TOPIC);
     clients.all.add(socket);
 
+    /* A full GameState only goes out to everybody when something about it
+     * changes (GameService.broadcastState(), throttled per ModeService's own
+     * pushState()) - which is right for a broadcast, but leaves a socket that
+     * connects (or reconnects) *between* two such changes with nothing but
+     * whatever GET /game handed it at page load. That REST snapshot has no
+     * live mode figures at all (see useModesStore's own `scheduled` - just
+     * the season's config, not a mode's running state), so a season whose
+     * mode last changed minutes ago showed no progress to a client that
+     * joined or reconnected since - not "stale", just never sent anything to
+     * begin with. Sent here, once, so a fresh connection is never waiting on
+     * someone else's pixel to learn where things stand. */
+    socket.send(
+        Envelope.encode({
+            id: state.tid.nextId,
+            timestamp: Date.now(),
+            server: { state: state.connection.app.games.state() },
+        }).finish(),
+    );
+
     const user = state.connection.user;
 
     if (user) {
