@@ -21,8 +21,16 @@ export class SessionCleanupService {
     static create(app: FastifyInstance) {
         const service = new SessionCleanupService(app);
 
+        /* sweep() can reject on a transient DB error - an unhandled
+         * rejection is fatal under Bun and would take the whole process
+         * (canvas, websocket, everything) down with it. */
         service.interval = setInterval(
-            () => service.sweep(),
+            () =>
+                void service
+                    .sweep()
+                    .catch((err) =>
+                        app.log.error({ err }, "sessions.sweep_failed"),
+                    ),
             SWEEP_INTERVAL_MS,
         );
 

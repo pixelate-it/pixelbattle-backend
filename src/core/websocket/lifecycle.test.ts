@@ -61,12 +61,13 @@ beforeEach(() => {
 });
 
 describe("handleEnvelope", () => {
-    it("dispatches a well-formed envelope", () => {
+    it("dispatches a well-formed envelope", async () => {
         const ws = socket();
+        const one = state();
 
         handleEnvelope(
             ws,
-            state(),
+            one,
             operations,
             frame({
                 id: 1,
@@ -75,6 +76,12 @@ describe("handleEnvelope", () => {
             }),
             true,
         );
+
+        /* Operations are chained onto the connection's own queue rather than
+         * fired standalone (see SocketState.pending), so a well-formed
+         * envelope no longer dispatches synchronously - awaiting it here
+         * also keeps this test's dispatch from leaking into the next one. */
+        await one.pending;
 
         expect(dispatched).toEqual(["ping"]);
         expect(ws.closed).toEqual([]);

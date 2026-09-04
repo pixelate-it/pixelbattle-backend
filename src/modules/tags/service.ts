@@ -3,6 +3,7 @@ import { isDuplicateKeyError } from "@core/database";
 import {
     AlreadyInTagError,
     NotTagMemberError,
+    TagDisbandedError,
     TagJoinModeError,
     TagOwnerCannotLeaveError,
     TagRequestMissingError,
@@ -94,6 +95,16 @@ export async function join(
     );
     if (existing) throw new TagRequestPendingError();
 
+    // Narrows, rather than closes, a race with a concurrent disband: a
+    // request row has no way to condition its insert on another table's row
+    // state, so this is a best-effort re-check, not an atomic guarantee -
+    // same as the transfer() write above needing its own conditional update.
+    // Without it, a request filed in the gap between disband()'s
+    // cancelAllFor sweep and this insert would sit Pending forever under a
+    // tag nobody can ever accept it into again.
+    const live = await app.repository.tags.findLive(tag.id);
+    if (!live) throw new TagDisbandedError(tag.name);
+
     try {
         await app.repository.tagRequests.create(tag.id, user);
     } catch (err) {
@@ -134,8 +145,19 @@ export async function removeMember(
  *
  * Soft delete - the document stays so historical pixels, recordings and season
  * stats keep resolving to a real name. See `MongoTag.disbandedAt`.
+ *
+ * `actor` and `viaModerator` exist for the log line alone: the webhook in
+ * `delete.route.ts` already tells Discord about a moderator override, but
+ * until now the structured log carried no actor at all, for either path - so
+ * "who disbanded this" was only answerable for the moderator case, and only
+ * by cross-referencing the webhook rather than the application's own logs.
  */
-export async function disband(app: FastifyInstance, tag: MongoTag) {
+export async function disband(
+    app: FastifyInstance,
+    tag: MongoTag,
+    actor: bigint,
+    viaModerator = false,
+) {
     /* First, so the name is released and no further join can land while the
      * members are being cleared. */
     await app.repository.tags.updateOne(
@@ -152,6 +174,8 @@ export async function disband(app: FastifyInstance, tag: MongoTag) {
         {
             tag: tag.id.toString(),
             name: tag.name,
+            actor: actor.toString(),
+            viaModerator,
             members: modifiedCount,
             cancelled,
         },
@@ -170,7 +194,17 @@ export async function transfer(
     // Otherwise a tag could be handed to a stranger, or to nobody at all.
     if (!member || member.tag !== tag.id) throw new TagTransferTargetError();
 
-    return app.repository.tags.updateOne({ id: tag.id }, { owner: target });
+    // Conditional on the tag still being live: the ownership check above and
+    // this write are not atomic, so a disband racing this call must not be
+    // able to resurrect ownership on the now-dead tag.
+    const updated = await app.repository.tags.updateOne(
+        { id: tag.id, disbandedAt: null },
+        { owner: target },
+    );
+
+    if (!updated) throw new TagDisbandedError(tag.name);
+
+    return updated;
 }
 
 /**

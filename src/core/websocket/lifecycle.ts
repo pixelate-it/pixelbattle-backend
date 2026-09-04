@@ -182,6 +182,18 @@ export interface SocketState {
     messageCount: number;
     /** This connection's clock as observed, not as assumed - `observeClock`. */
     clockOffset: number | null;
+    /**
+     * The tail of this connection's own operation queue.
+     *
+     * Envelopes are decoded and validated as they arrive, but the handler
+     * they dispatch to is chained onto this rather than fired standalone -
+     * two `pixel` envelopes decoded back-to-back must not run concurrently,
+     * or the second one's cooldown check can run (and pass) before the first
+     * one has charged it. Always settled - the handler's own `.catch` turns
+     * a rejection into an error envelope before it reaches here - so it is
+     * safe to keep chaining onto indefinitely.
+     */
+    pending: Promise<void>;
 }
 
 export function createSocketState(connection: SocketConnection): SocketState {
@@ -204,6 +216,7 @@ export function createSocketState(connection: SocketConnection): SocketState {
         messageWindowStart: Date.now(),
         messageCount: 0,
         clockOffset: null,
+        pending: Promise.resolve(),
     };
 }
 
@@ -366,39 +379,45 @@ export function handleEnvelope(
         if (shouldRotate && state.rotationTimer)
             clearTimeout(state.rotationTimer);
 
-        const dispatched = operations.get(op)!({
-            socket,
-            connection: state.connection,
-            message,
-            tid: state.tid,
-        }).catch((err) => {
-            /* Anything that is not a WebSocketError is a bug in the handler,
-             * and it used to be logged and dropped. The client is waiting on a
-             * correlated ack, though, so dropping it is not "the request
-             * failed" but "the connection went quiet": five seconds later the
-             * frontend gives up on the socket, reconnects into the same bug,
-             * and after ten of those tells the player they have no connection.
-             * One bad handler should cost one refused placement, not the
-             * session. */
-            if (!(err instanceof WebSocketError))
-                log.error({ err, op }, "ws.operation_failed");
+        const runOperation = () =>
+            operations.get(op)!({
+                socket,
+                connection: state.connection,
+                message,
+                tid: state.tid,
+            }).catch((err) => {
+                /* Anything that is not a WebSocketError is a bug in the handler,
+                 * and it used to be logged and dropped. The client is waiting on a
+                 * correlated ack, though, so dropping it is not "the request
+                 * failed" but "the connection went quiet": five seconds later the
+                 * frontend gives up on the socket, reconnects into the same bug,
+                 * and after ten of those tells the player they have no connection.
+                 * One bad handler should cost one refused placement, not the
+                 * session. */
+                if (!(err instanceof WebSocketError))
+                    log.error({ err, op }, "ws.operation_failed");
 
-            if (socket.readyState !== SOCKET_OPEN) return;
+                if (socket.readyState !== SOCKET_OPEN) return;
 
-            socket.send(
-                Envelope.encode({
-                    id: state.tid.nextId,
-                    timestamp: Date.now(),
-                    correlationId: message.id,
-                    error:
-                        err instanceof WebSocketError
-                            ? buildError(err)
-                            : // Nothing more specific to say: the client's own
-                              // fallback copy covers it.
-                              { code: ErrorCode.ERROR_CODE_UNSPECIFIED },
-                }).finish(),
-            );
-        });
+                socket.send(
+                    Envelope.encode({
+                        id: state.tid.nextId,
+                        timestamp: Date.now(),
+                        correlationId: message.id,
+                        error:
+                            err instanceof WebSocketError
+                                ? buildError(err)
+                                : // Nothing more specific to say: the client's own
+                                  // fallback copy covers it.
+                                  { code: ErrorCode.ERROR_CODE_UNSPECIFIED },
+                    }).finish(),
+                );
+            });
+
+        // Chained onto this connection's own queue rather than fired
+        // standalone - see SocketState.pending's doc comment for why.
+        const dispatched = state.pending.then(runOperation);
+        state.pending = dispatched;
 
         if (shouldRotate)
             dispatched.finally(() =>

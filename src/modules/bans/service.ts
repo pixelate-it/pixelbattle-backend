@@ -11,7 +11,18 @@ export class BanService {
     static create(app: FastifyInstance) {
         const service = new BanService(app);
 
-        service.interval = setInterval(() => service.expire(), 60_000);
+        /* expire() can reject on a transient DB error - an unhandled
+         * rejection is fatal under Bun and would take the whole process
+         * (canvas, websocket, everything) down with it. */
+        service.interval = setInterval(
+            () =>
+                void service
+                    .expire()
+                    .catch((err) =>
+                        app.log.error({ err }, "bans.expire_failed"),
+                    ),
+            60_000,
+        );
 
         return service;
     }

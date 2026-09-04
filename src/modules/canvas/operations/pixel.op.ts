@@ -162,13 +162,18 @@ export const pixel: WebSocketOperation = {
     payload: "pixel",
     async handler({ message, socket, connection, tid }) {
         const user = await authorize(connection);
-        if (user.banned) return;
+        /* Thrown, not a silent return: a handler that resolves without
+         * answering leaves the client waiting on this envelope's correlated
+         * ack until CLIENT_ACK_TIMEOUT, which it can't tell apart from the
+         * connection having gone quiet - see the generic catch below, which
+         * exists precisely to answer cases like this one. */
+        if (user.banned) throw new Error("User is banned");
 
         if (cooldown.has(user.id))
             throw new UserCooldownError(cooldown.get(user.id)!);
 
         const { pixel } = message.client!;
-        if (!pixel) return;
+        if (!pixel) throw new Error("Missing pixel payload");
 
         const { x, y, color } = pixel;
 
@@ -177,7 +182,7 @@ export const pixel: WebSocketOperation = {
             typeof y !== "number" ||
             typeof color !== "number"
         )
-            return console.error("Invalid pixel data");
+            throw new Error("Invalid pixel data");
         if (!connection.app.canvas.contains(x, y))
             throw new PixelOutOfBoundsError(
                 connection.app.canvas.width * connection.app.canvas.height - 1,

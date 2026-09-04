@@ -448,9 +448,17 @@ export class GameService {
                 "game.start_failed",
             );
 
-            await canvas.exclusive(async () =>
-                canvas.restoreSnapshot(canvasSnapshot),
-            );
+            await canvas.exclusive(async () => {
+                /* roll() above may have already opened and started writing
+                 * the new game's recording file before the failure - closing
+                 * it here (rather than leaving it dangling until the next
+                 * successful start() implicitly does via its own roll())
+                 * keeps `canvas.recording` from naming a file for a game
+                 * that is no longer current while the canvas it describes
+                 * has just been reverted underneath it. */
+                await canvas.recording?.close();
+                canvas.restoreSnapshot(canvasSnapshot);
+            });
 
             this.current = previous;
 

@@ -30,18 +30,26 @@ export const bindUser = fp(
         app.decorateRequest("user", null);
 
         app.addHook("preHandler", async (request) => {
+            let payload: jwt;
             try {
-                const payload = await request.jwtVerify<jwt>();
-                const id = BigInt(payload.sub);
-
-                const user = await request.server.repository.users.findById(id);
-
-                if (!user) return;
-
-                request.user = user;
+                payload = await request.jwtVerify<jwt>();
             } catch (e) {
+                // Missing, expired or forged token: not an error, just an
+                // unauthenticated request.
                 return;
             }
+
+            /* Deliberately not inside the try above: a DB failure looking up
+             * this token's user is a real infrastructure problem and must
+             * surface as one (a 500), not be swallowed the same way an
+             * invalid token is - that would read as every authenticated
+             * route mass-logging-out instead of the outage it actually is. */
+            const id = BigInt(payload.sub);
+            const user = await request.server.repository.users.findById(id);
+
+            if (!user) return;
+
+            request.user = user;
         });
     },
     {

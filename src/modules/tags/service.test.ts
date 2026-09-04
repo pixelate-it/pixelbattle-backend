@@ -85,6 +85,12 @@ function makeApp(
         repository: {
             tags: {
                 findById: async (id: bigint) => tagStore.get(id) ?? null,
+                // Mirrors the real repository: a live tag by id, or null if
+                // it never existed or has been disbanded.
+                findLive: async (id: bigint) => {
+                    const tag = tagStore.get(id);
+                    return tag && tag.disbandedAt === null ? tag : null;
+                },
                 updateOne: async (
                     filter: Record<string, unknown>,
                     change: Partial<MongoTag>,
@@ -310,7 +316,7 @@ describe("tag disband", () => {
             ],
         );
 
-        await disband(app, tag);
+        await disband(app, tag, OWNER);
 
         const after = tagStore.get(10n)!;
 
@@ -341,7 +347,7 @@ describe("tag disband", () => {
             ],
         );
 
-        await disband(app, tag);
+        await disband(app, tag, OWNER);
 
         expect(invalidated.map((user) => user.id).sort()).toEqual([
             OWNER,
