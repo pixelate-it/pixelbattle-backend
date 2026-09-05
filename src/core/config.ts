@@ -245,10 +245,23 @@ export const config = {
             algorithm: import.meta.env.JWT_ALGORITHM as Algorithm,
         },
         websocket: {
-            maxPastDrift: parseInt(import.meta.env.WEBSOCKET_MAX_PAST_DRIFT!),
-            maxFutureDrift: parseInt(
-                import.meta.env.WEBSOCKET_MAX_FUTURE_DRIFT!,
-            ),
+            /* How far a connection's clock may sit from ours before the skew
+             * is worth a log line. Telemetry only - nothing on the server
+             * reads the timestamp these bound (see observeClock).
+             *
+             * Given defaults like every other knob here because the failure
+             * without them was silent in the worst direction:
+             * `parseInt(undefined)` is NaN, every comparison against NaN is
+             * false, and observeClock then logs nothing whatever a client's
+             * clock is doing. A deployment that had not set these two read as
+             * a perfectly synchronised player base. The numbers are the ones
+             * .env.example has always documented. */
+            maxPastDrift: import.meta.env.WEBSOCKET_MAX_PAST_DRIFT
+                ? parseInt(import.meta.env.WEBSOCKET_MAX_PAST_DRIFT)
+                : 15_000,
+            maxFutureDrift: import.meta.env.WEBSOCKET_MAX_FUTURE_DRIFT
+                ? parseInt(import.meta.env.WEBSOCKET_MAX_FUTURE_DRIFT)
+                : 3_000,
             maxMessagesPerSecond: import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE
                 ? parseInt(import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE)
                 : 20,
