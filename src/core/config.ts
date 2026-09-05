@@ -1,4 +1,5 @@
 import type { Algorithm } from "fast-jwt";
+import pino from "pino";
 
 /**
  * Whether this process is `bun test`.
@@ -15,6 +16,21 @@ import type { Algorithm } from "fast-jwt";
 const TESTING = import.meta.env.NODE_ENV === "test";
 
 /**
+ * A structured logger for config validation that runs before `app.log`
+ * exists - this module is imported (and its top-level code run) well before
+ * `core/index.ts` constructs the Fastify instance, so there is no decorator
+ * to log through yet. Deliberately not `console.warn`: every other boot-time
+ * misconfig warning in this codebase (`pow.lockout_tier_threshold_unconditional`,
+ * `pow.difficulty_accepts_any_nonce`) is a structured pino event an operator's
+ * log pipeline can filter on, and a config-parsing warning is exactly the same
+ * kind of thing. Silenced under the test runner for the same reason the
+ * webhook is, just below.
+ */
+const bootLogger = pino({
+    level: TESTING ? "silent" : (import.meta.env.LOG_LEVEL ?? "info"),
+});
+
+/**
  * Silences a webhook under the test runner.
  *
  * `lifecycle.test.ts` drives real `violation()` calls to prove the lockout
@@ -29,6 +45,34 @@ const TESTING = import.meta.env.NODE_ENV === "test";
  * empty URL as a no-op.
  */
 const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
+
+/**
+ * `parseInt`, but a *set* value that doesn't actually parse falls back to
+ * `fallback` instead of becoming `NaN`.
+ *
+ * The `raw ? parseInt(raw) : fallback` idiom used everywhere else in this file
+ * only guards an *unset* env var - a set-but-malformed one (a typo, a stray
+ * unit suffix) is still truthy and still reaches `parseInt`, which returns
+ * `NaN` just as silently. For most knobs here that is caught fast (a `NaN`
+ * timeout or threshold breaks something visibly), but the two clock-drift
+ * bounds below compare *against* `NaN`, and every such comparison is `false` -
+ * so the deployment reads as a perfectly synchronised player base instead of
+ * failing loudly. Warned here rather than silently falling back, for the same
+ * reason the websocket plugin's own boot-time misconfig checks warn instead of
+ * clamping: reinterpreting a deployment's config without saying so is the
+ * worse surprise.
+ */
+function intEnv(name: string, raw: string | undefined, fallback: number) {
+    if (!raw) return fallback;
+
+    const parsed = parseInt(raw);
+    if (Number.isNaN(parsed)) {
+        bootLogger.warn({ name, raw, fallback }, "config.invalid_env_value");
+        return fallback;
+    }
+
+    return parsed;
+}
 
 export const config = {
     /** Postgres connection string. Schema is applied by hand: `bun run migrate`. */
@@ -245,9 +289,31 @@ export const config = {
             algorithm: import.meta.env.JWT_ALGORITHM as Algorithm,
         },
         websocket: {
-            maxPastDrift: parseInt(import.meta.env.WEBSOCKET_MAX_PAST_DRIFT!),
-            maxFutureDrift: parseInt(
-                import.meta.env.WEBSOCKET_MAX_FUTURE_DRIFT!,
+            /* How far a connection's clock may sit from ours before the skew
+             * is worth a log line. Telemetry only - nothing on the server
+             * reads the timestamp these bound (see observeClock).
+             *
+             * Given defaults like every other knob here because the failure
+             * without them was silent in the worst direction:
+             * `parseInt(undefined)` is NaN, every comparison against NaN is
+             * false, and observeClock then logs nothing whatever a client's
+             * clock is doing. A deployment that had not set these two read as
+             * a perfectly synchronised player base. The numbers are the ones
+             * .env.example has always documented.
+             *
+             * `intEnv` rather than the bare ternary every other knob here
+             * uses: it also catches a *set* value that fails to parse, which
+             * the bare form would still hand to `parseInt` and get `NaN` from
+             * - the exact same silent failure, just for a different input. */
+            maxPastDrift: intEnv(
+                "WEBSOCKET_MAX_PAST_DRIFT",
+                import.meta.env.WEBSOCKET_MAX_PAST_DRIFT,
+                15_000,
+            ),
+            maxFutureDrift: intEnv(
+                "WEBSOCKET_MAX_FUTURE_DRIFT",
+                import.meta.env.WEBSOCKET_MAX_FUTURE_DRIFT,
+                3_000,
             ),
             maxMessagesPerSecond: import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE
                 ? parseInt(import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE)

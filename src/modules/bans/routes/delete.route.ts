@@ -1,11 +1,9 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { clients } from "@core/websocket";
 import { NotAllowedError } from "../errors";
 import { EntityNotFoundError } from "@core/errors/api";
-import { Envelope } from "@proto";
 import { webhook } from "@utils";
-import { SOCKET_OPEN } from "@core/websocket/types";
+import { notifyBanChange } from "../notify";
 
 export const remove: RouteOptions<
     Server,
@@ -53,16 +51,7 @@ export const remove: RouteOptions<
             { revokedBy: request.user!.id, revokedAt: new Date() },
         );
 
-        const ws = clients.auth.get(player.id);
-        if (ws && ws.readyState === SOCKET_OPEN) {
-            const message = Envelope.encode({
-                id: 0,
-                timestamp: Date.now(),
-                server: { user: {} },
-            }).finish();
-
-            ws.send(message);
-        }
+        notifyBanChange(player.id, null);
 
         webhook.moderation
             .unban({ moderator: request.user!, player })

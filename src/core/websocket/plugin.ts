@@ -20,6 +20,7 @@ import {
     disposeSocketState,
     handleEnvelope,
     handleHandshake,
+    ipLockout,
     openSocket,
     releaseIpSlot,
     violation,
@@ -41,6 +42,37 @@ type Socket = ServerWebSocket<SocketState>;
 
 /** The topic every connected socket is subscribed to. */
 export const CANVAS_TOPIC = "canvas";
+
+/**
+ * How often every socket's outbound queue is measured.
+ *
+ * One walk over the connections, which is precisely the shape the fanout gave
+ * up - so it runs on a clock of its own rather than on a frame, and costs one
+ * cheap getter per client rather than anything scaling with placement volume.
+ *
+ * Short against the fastest observed fill: a client that has stopped reading
+ * crossed the 64 KiB limit in two broadcast ticks (~100ms) in the trace that
+ * motivated `peakBuffered` at all. A queue can still overflow and be closed
+ * between two samples - that gap is real and not fully closeable without
+ * measuring on every write, which would reintroduce the per-client loop the
+ * topic-publish fanout exists to avoid (BENCHMARKS.md §8-9) - but a shorter
+ * tick shrinks the window a lot for little cost, since this loop does no work
+ * beyond the getter itself.
+ */
+const BUFFER_SAMPLE_MS = 200;
+
+/**
+ * How much of `maxBufferedBytes` a socket must have been seen holding for its
+ * close to be reported as a drop for falling behind.
+ *
+ * Not the limit itself, and it cannot be: the server closes the socket the
+ * instant the limit is crossed, so the last figure anything gets to observe is
+ * one that is still under it. Half the budget is not a connection that is
+ * coping - at ~20 bytes a frame it is some 25,000 frames behind - so it is the
+ * honest bar for "dropped because it could not keep up", and it claims no
+ * precision the measurement can't support.
+ */
+const backpressureWarnAt = config.security.websocket.maxBufferedBytes * 0.5;
 
 /**
  * Resolves the player behind an upgrade request.
@@ -72,18 +104,63 @@ async function resolveUser(app: FastifyInstance, cookieHeader: string | null) {
     }
 }
 
+/**
+ * Warns at boot about a PoW config that silently defeats itself, sharing the
+ * one shape both checks below need: log the fields that explain why, once,
+ * under the given event name.
+ */
+function warnMisconfig(
+    app: FastifyInstance,
+    triggered: boolean,
+    event: string,
+    fields: Record<string, number>,
+) {
+    if (triggered) app.log.warn(fields, event);
+    return triggered;
+}
+
 export const websocket = fp(
     async function websocket(app) {
-        if (
+        warnMisconfig(
+            app,
             pow.tierThresholdIsUnconditional(
                 config.security.pow.lockoutTierThreshold,
-            )
-        ) {
-            app.log.warn(
-                { threshold: config.security.pow.lockoutTierThreshold },
-                "pow.lockout_tier_threshold_unconditional",
+            ),
+            "pow.lockout_tier_threshold_unconditional",
+            { threshold: config.security.pow.lockoutTierThreshold },
+        );
+
+        /* The louder of the two, and the one that was missing: a difficulty of
+         * zero (or, by the same effect, a misconfigured negative one) accepts
+         * any nonce at all, so the handshake stops asking for anything and
+         * every bot in front of it connects for free. Nothing about a running
+         * server looks different, which is why it is said out loud here -
+         * and in production it refuses to boot rather than run a socket
+         * server whose door has no lock, the same way a missing DATABASE or
+         * JWT key already fails fast instead of serving traffic in a state
+         * nobody would choose on purpose. Dev/test stay a warning: a laptop
+         * with PoW turned off on purpose is a normal thing to want locally. */
+        const difficultyFree = pow.difficultyIsFree(
+            config.security.pow.baseDifficulty,
+            config.security.pow.maxDifficulty,
+        );
+        const difficultyFields = {
+            base: config.security.pow.baseDifficulty,
+            max: config.security.pow.maxDifficulty,
+        };
+        if (difficultyFree && process.env.NODE_ENV === "production") {
+            app.log.error(difficultyFields, "pow.difficulty_accepts_any_nonce");
+            throw new Error(
+                "Refusing to start: POW_BASE_DIFFICULTY/POW_MAX_DIFFICULTY " +
+                    "leave the proof-of-work handshake accepting any nonce.",
             );
         }
+        warnMisconfig(
+            app,
+            difficultyFree,
+            "pow.difficulty_accepts_any_nonce",
+            difficultyFields,
+        );
 
         const server = Bun.serve<SocketState, never>({
             port: config.socketPort,
@@ -117,10 +194,36 @@ export const websocket = fp(
                     return new Response(null, { status: 403 });
                 }
 
-                const { user, auth } = await resolveUser(
-                    app,
-                    request.headers.get("cookie"),
-                );
+                /* Nothing is resolved for an address that is already locked
+                 * out. The refusal itself still belongs to `open`, because it
+                 * has to be a close code - the remaining milliseconds ride in
+                 * the reason so the client comes back exactly when they run
+                 * out, where an HTTP 403 would reach the browser as a bare
+                 * 1006 and be retried on the blind backoff. But verifying an
+                 * ES256 token and reading a player out of the repository on
+                 * the way there is work bought by precisely the caller who
+                 * should not be able to buy any, and this listener has no rate
+                 * limit of its own: the global one is Fastify's, on the HTTP
+                 * port. The upgrade that survives is cheap by comparison, and
+                 * it is what pays for the client being told when to return.
+                 *
+                 * A lockout expiring between this test and admit()'s own leaves
+                 * a signed-in player on an anonymous socket, since identity is
+                 * fixed at the upgrade and cannot be filled in afterwards. The
+                 * window is not "microseconds" - admit() only runs once the
+                 * WebSocket upgrade handshake completes, a real round trip on
+                 * the wire, not a synchronous continuation of this check - but
+                 * it lands on the path that already exists for exactly this
+                 * state: the first placement is refused as unauthenticated
+                 * (the cookie was valid all along, so the client's own refresh
+                 * succeeds at once), the client refreshes its token and comes
+                 * back on CLIENT_REAUTH. One wasted click, bounded, on a
+                 * lockout expiry raced against a handshake - rarer than the
+                 * cookie expiry that path was written for, and no slower to
+                 * recover from. */
+                const { user, auth } = ipLockout.isLockedOut(ip)
+                    ? { user: null, auth: null }
+                    : await resolveUser(app, request.headers.get("cookie"));
 
                 const state = createSocketState({
                     app,
@@ -187,17 +290,28 @@ export const websocket = fp(
                     const state = ws.data;
                     const { ip, user } = state.connection;
 
-                    /* Backpressure is the server's own doing now
+                    /* Backpressure is the server's own doing
                      * (`closeOnBackpressureLimit` above), so it arrives here as
-                     * a close nobody asked for, with the queue still on the
-                     * socket. Counted and logged rather than left silent: a
-                     * player dropped for a slow link deserves an entry that
-                     * says so, and it is *not* a violation - being on a bad
-                     * connection is not something they control. */
-                    const buffered = ws.getBufferedAmount();
-                    if (
-                        buffered >= config.security.websocket.maxBufferedBytes
-                    ) {
+                     * a close nobody asked for. Counted and logged rather than
+                     * left silent: a player dropped for a slow link deserves an
+                     * entry that says so, and it is *not* a violation - being on
+                     * a bad connection is not something they control.
+                     *
+                     * Read off the sampler rather than from the socket. This
+                     * used to ask `ws.getBufferedAmount()` right here, which
+                     * looks like the obvious place and is the one place the
+                     * figure is already gone: measured against a client that
+                     * completed the handshake and then read nothing, the queue
+                     * went 0 -> 590 -> 66136 over two writes, the server closed
+                     * the socket for crossing its 65536 limit, and the number
+                     * this handler saw was 0. The condition could not be met,
+                     * so the log line and the counter were both dead. Calling
+                     * it here again would read the same zero for the same
+                     * reason, so `state.peakBuffered` - the sampler's last
+                     * reading for this socket, not an all-time high - is the
+                     * only figure worth asking. */
+                    const buffered = state.peakBuffered;
+                    if (buffered >= backpressureWarnAt) {
                         metrics.ws.backpressureDrops.inc();
                         app.log.warn(
                             { ip, bufferedAmount: buffered, code, reason },
@@ -230,10 +344,22 @@ export const websocket = fp(
              * everything else ran into - BENCHMARKS.md §8 and §9. */
             publish(frame) {
                 const startedAt = performance.now();
+                const receivers = clients.all.size;
                 const sent = server.publish(CANVAS_TOPIC, frame);
 
-                metrics.ws.framesSent.inc(clients.all.size);
-                if (sent > 0) metrics.ws.bytesSent.inc(sent);
+                metrics.ws.framesSent.inc(receivers);
+                /* Multiplied out, because `publish()` answers with the
+                 * message's own length whatever the number of subscribers -
+                 * measured: 100 bytes reported for a 100-byte payload at one,
+                 * two and three of them. Added as it came back, this counter
+                 * meant one copy per broadcast while `framesSent` right above
+                 * it meant one per client, so the ratio between the two said
+                 * nothing, and the same metric changed units depending on
+                 * which fanout was installed (`socketFanout` counts a copy per
+                 * client). A negative answer is the write going to
+                 * backpressure and a zero is it being dropped - neither is
+                 * bytes on the wire, which is what the guard is for. */
+                if (sent > 0) metrics.ws.bytesSent.inc(sent * receivers);
                 metrics.ws.fanoutSeconds.observe(
                     (performance.now() - startedAt) / 1000,
                 );
@@ -242,18 +368,50 @@ export const websocket = fp(
 
         metrics.ws.clients.bind(() => clients.all.size);
         metrics.ws.authenticated.bind(() => clients.auth.size);
-        /* The one gauge that walks every socket. It is a call each, no writes,
-         * and it happens once per scrape rather than per frame. */
-        metrics.ws.bufferedMax.bind(() => {
+
+        /* The one walk over every socket. It is a call each and no writes, and
+         * it happens on its own clock rather than per frame - which is the
+         * whole reason the fanout is a topic publish and not a loop.
+         *
+         * On its own clock rather than per metrics scrape, which is where it
+         * used to live, because two things need it and only one of them is a
+         * scrape. A queue that is filling does so over seconds and the socket
+         * is closed the moment it crosses the limit, so a figure sampled every
+         * fifteen seconds reports zero almost always and is gone by the time
+         * the close handler wants it. */
+        let bufferedMax = 0;
+        const sampler = setInterval(() => {
             let most = 0;
+
             for (const client of clients.all) {
-                const buffered = (client as Socket).getBufferedAmount();
+                const socket = client as Socket;
+                const buffered = socket.getBufferedAmount();
+
                 if (buffered > most) most = buffered;
+
+                /* Overwritten, not ratcheted: `peakBuffered` is "as of the
+                 * last tick", not an all-time high. Ratcheting would leave one
+                 * transient spike inflating this socket's figure for every
+                 * tick afterwards, including the one a completely unrelated
+                 * close reads at the end of a long, otherwise healthy
+                 * connection - see the doc comment on `SocketState.peakBuffered`. */
+                socket.data.peakBuffered = buffered;
             }
-            return most;
-        });
+
+            // The process-wide gauge (`ws_buffered_bytes_max`, below) and the
+            // per-socket figure above are both "as of the last tick" and nothing
+            // more - neither is, or should become, an all-time maximum. Do not
+            // derive one from the other; they answer different questions ("how
+            // backed up is the worst client right now" vs. "how backed up was
+            // *this* client a moment ago") and conflating them reintroduces the
+            // same staleness bug on whichever one loses its own sampling.
+            bufferedMax = most;
+        }, BUFFER_SAMPLE_MS);
+
+        metrics.ws.bufferedMax.bind(() => bufferedMax);
 
         app.addHook("onClose", async () => {
+            clearInterval(sampler);
             server.stop(true);
         });
     },

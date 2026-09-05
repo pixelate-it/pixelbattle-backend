@@ -30,7 +30,10 @@ export function getDifficulty(signals: DifficultySignals): number {
         difficulty += 1;
     if (signals.recentLockouts >= pow.lockoutTierThreshold) difficulty += 1;
 
-    return Math.min(difficulty, pow.maxDifficulty);
+    /* Floored at 0: a misconfigured negative `baseDifficulty` or
+     * `maxDifficulty` must read the same as a difficulty of zero (no work
+     * required), not as a value `check()` cannot even evaluate. */
+    return Math.max(0, Math.min(difficulty, pow.maxDifficulty));
 }
 
 /**
@@ -46,6 +49,27 @@ export function tierThresholdIsUnconditional(threshold: number): boolean {
     return threshold <= 0;
 }
 
+/**
+ * Whether the configured difficulty asks for no work at all.
+ *
+ * `check()` compares a digest against `difficulty` leading zero nibbles, and
+ * every digest has zero of them - so at 0 any nonce passes, including one the
+ * client never hashed anything to find (`pow.test.ts` pins exactly that). The
+ * handshake is then switched off: a reasonable thing to want on a laptop, and
+ * never a thing to arrive at by accident on a deployment that believes it has
+ * a proof of work in front of its socket.
+ *
+ * `maxDifficulty` counts as much as the base, because `getDifficulty` caps
+ * against it - a zero there overrides whatever the base was set to.
+ *
+ * Reported at boot rather than clamped, for the same reason
+ * `tierThresholdIsUnconditional` is: quietly reinterpreting a deployment's own
+ * configuration is the worse surprise.
+ */
+export function difficultyIsFree(base: number, max: number): boolean {
+    return Math.min(base, max) <= 0;
+}
+
 export function check(
     challenge: string,
     nonce: string,
@@ -54,7 +78,12 @@ export function check(
     const hasher = new Bun.CryptoHasher("sha256");
     const hash = hasher.update(challenge).update(nonce).digest("hex");
 
-    return hash.startsWith("0".repeat(difficulty));
+    /* Clamped defensively, not just trusted to arrive non-negative:
+     * `String.repeat` throws on a negative count, and a negative difficulty
+     * (a misconfigured `POW_BASE_DIFFICULTY`/`POW_MAX_DIFFICULTY`, however
+     * `getDifficulty` is meant to prevent it) must fail open the same way a
+     * difficulty of 0 does, not throw and refuse every handshake outright. */
+    return hash.startsWith("0".repeat(Math.max(0, difficulty)));
 }
 
 export function generate() {

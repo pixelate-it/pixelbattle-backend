@@ -5,7 +5,11 @@ import type {
 } from "@core/websocket";
 // Leaf import: the barrel re-exports `./types` as types only, and this is a value.
 import { SOCKET_OPEN } from "@core/websocket/types";
-import { UserCooldownError, UserNotFoundError } from "@modules/users/errors.ws";
+import {
+    UserBannedError,
+    UserCooldownError,
+    UserNotFoundError,
+} from "@modules/users/errors.ws";
 import { PixelOutOfBoundsError } from "../errors.ws";
 import { GameNotRunningError } from "@modules/game/errors.ws";
 // Leaf import, not the barrel: the game module's routes import the canvas
@@ -165,13 +169,27 @@ export const pixel: WebSocketOperation = {
         /* Thrown, not a silent return: a handler that resolves without
          * answering leaves the client waiting on this envelope's correlated
          * ack until CLIENT_ACK_TIMEOUT, which it can't tell apart from the
-         * connection having gone quiet - see the generic catch below, which
-         * exists precisely to answer cases like this one. */
-        if (user.banned) throw new Error("User is banned");
+         * connection having gone quiet.
+         *
+         * A WebSocketError rather than a bare one, which is what this was.
+         * The client saw no difference - both arrive as an unspecified error
+         * envelope - but the server did: anything that is not a
+         * WebSocketError is logged at error level as `ws.operation_failed`,
+         * a line that means "a handler has a bug in it". A banned player
+         * clicking the canvas is a rule working, and it was writing one of
+         * those per click. */
+        if (user.banned) throw new UserBannedError();
 
         if (cooldown.has(user.id))
             throw new UserCooldownError(cooldown.get(user.id)!);
 
+        /* This one and the three below it stay bare Errors on purpose, unlike
+         * the refusals above. `op === "pixel"` is what dispatched this handler
+         * and protobufjs's oneof getter only answers with a field it has set,
+         * while `Pixel`'s three numbers default to 0 rather than to absent -
+         * so neither condition is reachable from the wire. They are assertions
+         * about the dispatch layer's invariant, and if one fires it really is
+         * the bug `ws.operation_failed` says it is. */
         const { pixel } = message.client!;
         if (!pixel) throw new Error("Missing pixel payload");
 

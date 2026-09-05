@@ -48,6 +48,24 @@ export interface RestoredPixel {
 
 export interface RollbackPlan {
     restore: RestoredPixel[];
+    /**
+     * How many delta chunks mentioned each coordinate once the offender's
+     * reverted placements are left out, keyed by `pack(x, y)`.
+     *
+     * The heat map counts flush windows, not placements (see
+     * `LiveStats.recordWindow`), and it only ever goes up - so a reverted
+     * pixel stayed as hot as the vandalism that put it there, and the artwork
+     * a moderator had just erased was still legible on `heatmap.png`. This is
+     * the same number `LiveStats.seed()` derives from the recording, counted
+     * against the canvas the revert is about to produce rather than the one
+     * that is on screen.
+     *
+     * A generator over the replay's own map rather than a second copy of it:
+     * one entry per coordinate the file mentions is the largest structure in
+     * here, and duplicating it to hand it over would double the peak for no
+     * reason. Consume it once, before the plan goes out of scope.
+     */
+    heat: () => Iterable<readonly [number, number]>;
 }
 
 /** What the rollback compares its replay against. `CanvasService` satisfies it. */
@@ -76,6 +94,37 @@ interface Recorded {
 }
 
 /**
+ * One coordinate, as the two counterfactuals the plan needs see it.
+ *
+ * There are two because "the offender did not paint in the last N hours" and
+ * "the offender never painted here" are different canvases, and a rollback
+ * wants the first everywhere except on the coordinates it is actually
+ * reverting, where it wants the second.
+ *
+ * Keeping only the first is what made the window read as if it did nothing. A
+ * bot that repaints its own artwork has painted every one of its coordinates
+ * both inside the window and before it, so omitting the recent placements left
+ * the earlier ones standing - the same pixels, usually the same colours - and
+ * the plan found nothing to put back. The count that came out was identical
+ * for one hour and for three, and stayed identical until the window happened
+ * to reach past the bot's very first pass, at which point the whole drawing
+ * appeared at once. Neither number was wrong about what it measured; it just
+ * was not the question the moderator asked.
+ */
+interface Cell {
+    /** With the offender's in-window placements left out. */
+    current: Recorded;
+    /**
+     * With every placement of the offender's left out, whenever it happened.
+     * Null when nobody else has ever painted this coordinate, which reads as
+     * blank - the same answer, arrived at by having no answer.
+     */
+    foreign: Recorded | null;
+    /** Delta chunks that mentioned this coordinate, the omitted ones aside. */
+    windows: number;
+}
+
+/**
  * The canvas as the recording says it was, keyed by coordinate.
  *
  * Flat typed arrays used to be worth it here - one entry per addressable pixel
@@ -86,7 +135,7 @@ interface Recorded {
  * and it is sparse - only what the recording actually mentions - so on any
  * real season it holds far fewer entries than the canvas has pixels.
  */
-type Frame = Map<number, Recorded>;
+type Frame = Map<number, Cell>;
 
 /**
  * Rebuilds the canvas as it would be had one author never painted, and reports
@@ -139,22 +188,47 @@ export async function planRollback(
         if (!frame || pixel.x == null || pixel.y == null) return;
 
         const key = pack(pixel.x, pixel.y);
+        const mine = toBig(pixel.author) === offender;
 
         /* The offender's own work, inside the window - left out, which is the
          * whole mechanism. A pixel with no time at all predates any window a
          * rollback can cover, since the window is bounded in hours, so it
-         * stays. */
-        if (toBig(pixel.author) === offender && at !== null && at >= since) {
+         * stays.
+         *
+         * Left out of the heat count too: the coordinate is about to stop
+         * showing what this placement put there, and a heat map still lit
+         * where the canvas has been cleared is the artwork surviving its own
+         * removal. */
+        if (mine && at !== null && at >= since) {
             touched.add(key);
             return;
         }
 
-        frame.set(key, {
+        const record: Recorded = {
             color: pixel.color ?? BLANK_COLOR,
             author: toBig(pixel.author),
             tag: toBig(pixel.tag),
             at,
-        });
+        };
+
+        const cell = frame.get(key);
+
+        if (!cell) {
+            frame.set(key, {
+                current: record,
+                foreign: mine ? null : record,
+                windows: 1,
+            });
+
+            return;
+        }
+
+        cell.current = record;
+        cell.windows++;
+
+        // The offender's own older work is not what a coordinate they are
+        // being reverted on should fall back to - see `Cell`.
+        if (!mine) cell.foreign = record;
     };
 
     for await (const event of events) {
@@ -194,7 +268,13 @@ export async function planRollback(
             apply(pixel, pixelPlacedAt(event.at, pixel));
     }
 
-    if (!frame) return { restore: [] };
+    const heat = function* (): Iterable<readonly [number, number]> {
+        if (!frame) return;
+
+        for (const [key, cell] of frame) yield [key, cell.windows] as const;
+    };
+
+    if (!frame) return { restore: [], heat };
 
     const restore: RestoredPixel[] = [];
 
@@ -213,7 +293,13 @@ export async function planRollback(
      * deliberately holds nothing for them - blank is the answer there, and it
      * is an answer, not an absence. */
     for (const key of new Set([...frame.keys(), ...touched])) {
-        const want = frame.get(key) ?? BLANK;
+        const cell = frame.get(key);
+
+        /* A coordinate being reverted falls back past the offender's own
+         * earlier work; every other one keeps whatever the replay left there.
+         * Absent either way means nobody painted here, which is blank. */
+        const want =
+            (touched.has(key) ? cell?.foreign : cell?.current) ?? BLANK;
 
         const x = unpackX(key);
         const y = unpackY(key);
@@ -249,5 +335,5 @@ export async function planRollback(
         });
     }
 
-    return { restore };
+    return { restore, heat };
 }
