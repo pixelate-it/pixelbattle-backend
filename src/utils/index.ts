@@ -1,6 +1,5 @@
 export * from "./generator";
 export * from "./header";
-export * from "./terminal";
 
 export * as webhook from "./webhook";
 

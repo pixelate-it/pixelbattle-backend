@@ -2,7 +2,6 @@ import "./extends";
 
 import fastify from "fastify";
 import pino from "pino";
-import { konsole } from "@utils";
 import { errorHandler, hooks, plugins, repository, routes } from "@core/app";
 import { websocket } from "@core/websocket/plugin";
 
@@ -78,17 +77,25 @@ async function boot() {
     const timings: { plugin: string; ms: number }[] = [];
 
     for (const [index, decorator] of BOOT_ORDER.entries()) {
-        konsole.progress(
-            `loading ${decorator.name} (${index + 1}/${BOOT_ORDER.length})`,
+        /* Through the logger, not a raw stdout overwrite: a plugin's own
+         * registration can log (canvas replaying a recording, the socket
+         * server binding its port), and those go through this same pino
+         * stream. A hand-rolled progress line lived outside it and had no
+         * newline of its own, so such a log landed mid-line and corrupted
+         * both messages instead of printing after it. */
+        app.log.info(
+            {
+                plugin: decorator.name,
+                index: index + 1,
+                total: BOOT_ORDER.length,
+            },
+            "boot.loading_plugin",
         );
 
         const at = Date.now();
         await app.register(decorator);
         timings.push({ plugin: decorator.name, ms: Date.now() - at });
     }
-
-    // Leaves the line clean before anything worth reading is printed on it.
-    konsole.endProgress();
 
     /* Through the logger rather than console.log, so boot lines carry the same
      * timestamps and level as everything after them - and so a production
