@@ -134,6 +134,30 @@ describe("PlacementPublisher", () => {
         expect(client.batches()).toEqual([[[1, 0xffffff]]]);
     });
 
+    /* A contract() cuts the canvas synchronously, but the publisher's own
+     * queue is a separate object `reframe()` knows nothing about - without
+     * prune(), flush() would still ask the shrunk canvas for a colour at a
+     * coordinate it no longer covers. */
+    it("prune() drops a queued pixel the canvas no longer covers", () => {
+        const client = listener();
+        const inside = new Set([1]);
+
+        const publisher = new PlacementPublisher(
+            {
+                getColor: () => 0xff0000,
+                contains: (x: number) => inside.has(x),
+            } as unknown as CanvasService,
+            1000,
+        );
+
+        publisher.add(key(1)); // leading edge, already sent
+        publisher.add(key(2)); // queued, but the canvas no longer covers it
+        publisher.prune();
+        publisher.flush();
+
+        expect(client.batches()).toEqual([[[1, 0xff0000]]]);
+    });
+
     it("reports through the logger when a flush outruns its own window", () => {
         listener();
         const warned: string[] = [];

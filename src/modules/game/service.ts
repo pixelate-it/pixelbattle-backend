@@ -608,6 +608,15 @@ export class GameService {
                     ? canvas.contract(width, height, anchor)
                     : { offset: { x: 0, y: 0 }, destroyed: 0 };
 
+            /* A cut can leave the publisher's queue naming a pixel the canvas
+             * no longer covers - `reframe()` drops it from `pixels`/`changes`,
+             * but the publisher is a separate object with a separate queue,
+             * and `flush()` reads a queued id's colour with no bounds check
+             * of its own. Still inside `exclusive()`, so nothing can queue a
+             * pixel against the old window after this and before the canvas
+             * catches up. */
+            if (cut.destroyed) this.app.publisher?.prune();
+
             await canvas.recording!.writeResize();
 
             return {

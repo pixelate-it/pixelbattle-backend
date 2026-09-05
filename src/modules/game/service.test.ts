@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { setSystemTime } from "bun:test";
 import type { FastifyInstance } from "fastify";
-import type { CanvasService } from "@modules/canvas";
+import type { CanvasAnchor, CanvasService } from "@modules/canvas";
 import { config } from "@core/config";
 import { GameStatus, type MongoGame } from "./entity";
 import { GameService } from "./service";
@@ -1017,7 +1017,7 @@ describe("GameService canvas resize", () => {
         await service.attach(canvas);
         canvas.calls.length = 0;
 
-        return { service, store, canvas };
+        return { service, store, canvas, app };
     };
 
     const running = () =>
@@ -1065,6 +1065,47 @@ describe("GameService canvas resize", () => {
             "writeResize",
             "buildImage",
         ]);
+    });
+
+    /**
+     * The bug this guards: `reframe()` drops a cut pixel from the canvas'
+     * own `pixels`/`changes`, but `app.publisher` is a separate object with
+     * its own queue that nothing else told about the cut - so a pixel still
+     * queued for this tick's broadcast could outlive the window it was named
+     * against. `prune()` has to run inside the same `exclusive()` hold the
+     * cut itself ran in, which is exactly where `resizeCanvas` calls it.
+     */
+    test("prunes the publisher's queue when a cut actually destroys pixels", async () => {
+        const { service, canvas, app } = await attach([running()]);
+        const pruneCalls: number[] = [];
+        (app as unknown as { publisher: { prune(): void } }).publisher = {
+            prune: () => pruneCalls.push(1),
+        };
+
+        // The mock always reports 0 destroyed - override it to report what
+        // a real contract() does whenever the shrink actually cuts painted
+        // pixels, which is the only case prune() needs to run for.
+        const originalContract = canvas.contract.bind(canvas);
+        canvas.contract = (w: number, h: number, anchor: CanvasAnchor) => ({
+            ...originalContract(w, h, anchor),
+            destroyed: 3,
+        });
+
+        await service.resizeCanvas(296, 296, "center");
+
+        expect(pruneCalls).toEqual([1]);
+    });
+
+    test("does not prune on a pure grow, which never cuts anything", async () => {
+        const { service, app } = await attach([running()]);
+        const pruneCalls: number[] = [];
+        (app as unknown as { publisher: { prune(): void } }).publisher = {
+            prune: () => pruneCalls.push(1),
+        };
+
+        await service.resizeCanvas(400, 400, "center");
+
+        expect(pruneCalls).toEqual([]);
     });
 });
 

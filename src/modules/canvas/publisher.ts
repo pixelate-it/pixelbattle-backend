@@ -109,6 +109,28 @@ export class PlacementPublisher {
         this.pending.clear();
     }
 
+    /**
+     * Drops any pending id the canvas no longer covers.
+     *
+     * A grow never needs this - a coordinate survives a `resize()`, which is
+     * the point of naming a pixel by one - but `contract()` can cut a pixel
+     * that is still queued for this tick's own broadcast, and `flush()` reads
+     * its colour from the canvas with no bounds check of its own (`getColor`
+     * trusts every caller to have checked `contains()` first). Left alone,
+     * that reads a stale offset into the just-shrunk buffer - the wrong
+     * pixel's colour, or worse - instead of dropping the pixel the way
+     * `reframe()` already drops it from `pixels`/`changes`. Call this right
+     * after a contract, while still holding `exclusive()`, so nothing can add
+     * a pixel against the old window in between.
+     */
+    public prune() {
+        for (const id of this.pending) {
+            if (!this.canvas.contains(unpackX(id), unpackY(id))) {
+                this.pending.delete(id);
+            }
+        }
+    }
+
     /** How many pixels are waiting. For metrics. */
     public get size() {
         return this.pending.size;
