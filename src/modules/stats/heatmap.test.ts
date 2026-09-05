@@ -197,4 +197,57 @@ describe("Heatmap", () => {
         expect(heat.peak).toBe(0);
         expect(heat.counts[0]).toBe(0);
     });
+
+    describe("replace", () => {
+        /* The only thing that ever lowers a count, and why: a rollback clears
+         * the canvas but the map used to stay lit exactly where the erased
+         * artwork had been, so it went on being legible after its removal. */
+        test("takes counts down as well as up, and drops what is not named", () => {
+            const heat = new Heatmap();
+            heat.reset(2, 2);
+
+            heat.record(0, 0);
+            heat.record(0, 0);
+            heat.record(0, 0);
+            heat.record(1, 1);
+
+            heat.replace([
+                [0, 0, 1],
+                // (1, 1) is left out entirely - it cools to nothing.
+            ]);
+
+            expect(heat.counts[0]).toBe(1);
+            expect(heat.counts[3]).toBe(0);
+            // Rescaled, or every remaining pixel renders against a peak that
+            // belongs to a placement that no longer counts.
+            expect(heat.peak).toBe(1);
+        });
+
+        test("bumps the version so the render cache re-renders", () => {
+            const heat = new Heatmap();
+            heat.reset(2, 2);
+            const before = heat.version;
+
+            heat.replace([[0, 0, 2]]);
+
+            expect(heat.version).toBeGreaterThan(before);
+        });
+
+        /* Same rule as `record`: the map is a rectangle, and a coordinate off
+         * it has no cell. Per axis, because a column past the right edge is
+         * still a valid offset one row down. */
+        test("ignores a coordinate the window does not cover", () => {
+            const heat = new Heatmap();
+            heat.reset(2, 2, -1, -1);
+
+            heat.replace([
+                [-1, -1, 4],
+                [1, -1, 9],
+                [5, -1, 7],
+            ]);
+
+            expect(heat.counts[0]).toBe(4);
+            expect(heat.peak).toBe(4);
+        });
+    });
 });

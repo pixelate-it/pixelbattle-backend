@@ -96,7 +96,13 @@ function makeCanvas(onExclusive?: (call: number) => void) {
         author: bigint | null,
     ) => {
         colors.set(pack(x, y), color);
-        metas.set(pack(x, y), { x, y, author, tag: null, placedAt: Date.now() });
+        metas.set(pack(x, y), {
+            x,
+            y,
+            author,
+            tag: null,
+            placedAt: Date.now(),
+        });
     };
 
     return {
@@ -132,7 +138,7 @@ describe("revertPixels", () => {
 
         const outcome = await revertPixels(app, BOT, CUTOFF, filename, true);
 
-        expect(outcome).toEqual({ pixels: 1, applied: true });
+        expect(outcome).toEqual({ pixels: 1, applied: true, removed: null });
         expect(canvas._colors.get(pack(1, 1))).toBe(0x112233);
         expect(canvas._metas.get(pack(1, 1))?.author).toBe(HUMAN);
     });
@@ -147,7 +153,7 @@ describe("revertPixels", () => {
 
         const outcome = await revertPixels(app, BOT, CUTOFF, filename, false);
 
-        expect(outcome).toEqual({ pixels: 1, applied: false });
+        expect(outcome).toEqual({ pixels: 1, applied: false, removed: null });
         // Nothing was written - the canvas never left blank.
         expect(canvas._colors.has(pack(1, 1))).toBe(false);
     });
@@ -175,7 +181,7 @@ describe("revertPixels", () => {
         const outcome = await revertPixels(app, BOT, CUTOFF, filename, true);
 
         // The plan still reports the one difference it found...
-        expect(outcome).toEqual({ pixels: 0, applied: true });
+        expect(outcome).toEqual({ pixels: 0, applied: true, removed: null });
         // ...but the bystander's placement is what actually survives.
         expect(canvas._colors.get(pack(1, 1))).toBe(0xabcdef);
         expect(canvas._metas.get(pack(1, 1))?.author).toBe(5n);
@@ -206,7 +212,65 @@ describe("revertPixels", () => {
 
         // Nothing was actually written - the coordinate isn't on the canvas
         // any more, so it never joins `applied`.
-        expect(outcome).toEqual({ pixels: 0, applied: true });
+        expect(outcome).toEqual({ pixels: 0, applied: true, removed: null });
         expect(canvas._colors.has(pack(1, 1))).toBe(false);
+    });
+
+    /**
+     * The heat map is cumulative and had nothing that lowered a count, so a
+     * reverted pixel went on reading exactly as hot as the vandalism that put
+     * it there - the artwork stayed legible on heatmap.png after the canvas
+     * had been cleared of it.
+     */
+    describe("heat", () => {
+        const withStats = (canvas: object) => {
+            const replaced: (readonly [number, number])[][] = [];
+
+            return {
+                replaced,
+                app: {
+                    canvas,
+                    stats: {
+                        live: {
+                            recordSystemWrite: () => {},
+                            replaceWindows: (
+                                counts: Iterable<readonly [number, number]>,
+                            ) => replaced.push([...counts]),
+                        },
+                    },
+                } as unknown as FastifyInstance,
+            };
+        };
+
+        test("cools the map to what the recording would have held without the reverted work", async () => {
+            const filename = await writeRecording("1.mltn", [
+                { at: NOW - 120_000, changes: [px(1, 1, 0x112233, HUMAN)] },
+                { at: NOW, changes: [px(1, 1, 0x000000, BOT)] },
+                { at: NOW, changes: [px(2, 2, 0x000000, BOT)] },
+            ]);
+            const { replaced, app } = withStats(makeCanvas());
+
+            await revertPixels(app, BOT, CUTOFF, filename, true);
+
+            expect(replaced).toHaveLength(1);
+
+            const counts = new Map(replaced[0]!);
+
+            // The human's own window survives; neither of the bot's does.
+            expect(counts.get(pack(1, 1))).toBe(1);
+            expect(counts.has(pack(2, 2))).toBe(false);
+        });
+
+        test("leaves the map alone when only counting", async () => {
+            const filename = await writeRecording("1.mltn", [
+                { at: NOW - 120_000, changes: [px(1, 1, 0x112233, HUMAN)] },
+                { at: NOW, changes: [px(1, 1, 0x000000, BOT)] },
+            ]);
+            const { replaced, app } = withStats(makeCanvas());
+
+            await revertPixels(app, BOT, CUTOFF, filename, false);
+
+            expect(replaced).toHaveLength(0);
+        });
     });
 });

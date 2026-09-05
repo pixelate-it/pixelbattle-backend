@@ -114,6 +114,55 @@ export class Heatmap {
         if (next > this.peak) this.peak = next;
     }
 
+    /**
+     * Replaces every count with the ones `cells` names, dropping the rest.
+     *
+     * The one thing that ever lowers a count. Heat is otherwise cumulative on
+     * purpose - a pixel that was fought over stays as hot as the fight - but a
+     * rollback declares a stretch of placements void, and a map still lit
+     * where the canvas has been cleared is the vandalism surviving its own
+     * removal. The counts come from the same replay the revert itself is
+     * planned from (`planRollback`'s `heat`), so what is left is exactly what
+     * the recording would have produced had the reverted placements never
+     * happened.
+     *
+     * Coordinates outside the current window are dropped rather than kept for
+     * a canvas that might grow back onto them, which is what `record` does
+     * with them too.
+     *
+     * Not durable: `LiveStats.seed()` rebuilds the heat from the raw
+     * recording on the next boot, and the recording still holds the reverted
+     * placements - the map warms back up to what it was. Making that survive a
+     * restart means the replay learning which rollbacks were applied, which
+     * nothing persists yet.
+     */
+    public replace(
+        cells: Iterable<readonly [x: number, y: number, count: number]>,
+    ) {
+        this.counts = new Uint32Array(this.width * this.height);
+        this.peak = 0;
+        this.version++;
+
+        for (const [x, y, count] of cells) {
+            if (count <= 0) continue;
+
+            const column = x - this.minX;
+            const row = y - this.minY;
+
+            if (
+                column < 0 ||
+                row < 0 ||
+                column >= this.width ||
+                row >= this.height
+            )
+                continue;
+
+            this.counts[row * this.width + column] = count;
+
+            if (count > this.peak) this.peak = count;
+        }
+    }
+
     public get total() {
         return this.counts.length;
     }

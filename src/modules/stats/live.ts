@@ -304,6 +304,23 @@ export class LiveStats {
         for (const id of ids) this.heat.record(unpackX(id), unpackY(id));
     }
 
+    /**
+     * Swaps the heat map for the one a rollback's replay just derived.
+     *
+     * Takes packed coordinates, like `recordWindow`, because that is what the
+     * canvas side of a revert already holds - `Heatmap` itself stays free of
+     * the packing, since a rectangle is indexed by row and column and nothing
+     * else (see the coordinates note in CLAUDE.md).
+     */
+    public replaceWindows(counts: Iterable<readonly [number, number]>) {
+        this.heat.replace(
+            (function* () {
+                for (const [id, count] of counts)
+                    yield [unpackX(id), unpackY(id), count] as const;
+            })(),
+        );
+    }
+
     /** Drops everything, for a season that has just started. */
     public reset(
         game: bigint | null,
