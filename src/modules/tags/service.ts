@@ -58,12 +58,12 @@ export async function addMember(
     tag: bigint,
     user: bigint,
 ) {
-    const moved = await app.repository.users.updateOne(
-        { id: user, tag: null },
-        { tag },
-    );
+    const moved = await app.repository.users.claimTagMembership(user, tag);
 
-    // They joined something else between the check and here.
+    // Either they joined something else between the check and here, or the
+    // tag was disbanded in the same window - claimTagMembership's own guard
+    // can't tell the two apart, and doesn't need to: either way the
+    // membership never took.
     if (!moved) throw new AlreadyInTagError();
 
     await app.repository.tags.bumpMembers(tag, 1);
@@ -231,9 +231,9 @@ export async function acceptRequest(
 
     if (!claimed) throw new TagRequestResolvedError();
 
-    const moved = await app.repository.users.updateOne(
-        { id: claimed.user, tag: null },
-        { tag: tag.id },
+    const moved = await app.repository.users.claimTagMembership(
+        claimed.user,
+        tag.id,
     );
 
     if (!moved) return false;

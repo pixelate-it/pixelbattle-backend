@@ -80,6 +80,37 @@ export class UserRepository extends BaseRepository<
     }
 
     /**
+     * Moves a user into a tag, but only if the tag is still live - one
+     * statement, so a concurrent disband can't land between reading the
+     * tag's state and writing the membership. Bypasses updateOne's flat
+     * filter shape for the same reason bumpMembers bypasses its flat
+     * Updateable shape: what this needs to condition on lives on a
+     * different table.
+     */
+    async claimTagMembership(user: bigint, tag: bigint) {
+        const result = await this.db
+            .updateTable("users")
+            .set({ tag })
+            .where("id", "=", user)
+            .where("tag", "is", null)
+            .where((eb) =>
+                eb.exists(
+                    eb
+                        .selectFrom("tags")
+                        .select("id")
+                        .where("id", "=", tag)
+                        .where("disbandedAt", "is", null),
+                ),
+            )
+            .returningAll()
+            .executeTakeFirst();
+
+        if (!result) return null;
+
+        return this.swapCache(result);
+    }
+
+    /**
      * `GET /users/search` is public - projected the same way `GET
      * /moderators` is, rather than handing back `findMany`'s `selectAll()`
      * rows (`banned`, `badges`, `avatar`, `tag` included) to anyone who asks.

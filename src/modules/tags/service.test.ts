@@ -7,8 +7,10 @@ import {
     type MongoTag,
     type MongoTagRequest,
 } from "./entity";
+import { AlreadyInTagError } from "./errors";
 import {
     acceptRequest,
+    addMember,
     cancelRequest,
     disband,
     join,
@@ -115,6 +117,21 @@ function makeApp(
                     filter: Record<string, unknown>,
                     change: Partial<MongoUser>,
                 ) => update(userStore, filter, change),
+                // Mirrors the real repository's one-statement guard: succeeds
+                // only if the user is still tagless *and* the tag is still
+                // live, so a disband racing this can never leave a member
+                // stuck on a tag nobody can ever surface again.
+                claimTagMembership: async (user: bigint, tag: bigint) => {
+                    const targetUser = userStore.get(user);
+                    const targetTag = tagStore.get(tag);
+                    if (!targetUser || targetUser.tag !== null) return null;
+                    if (!targetTag || targetTag.disbandedAt !== null)
+                        return null;
+
+                    const next = { ...targetUser, tag };
+                    userStore.set(user, next);
+                    return next;
+                },
                 /* Records what was handed to it. A bulk write bypasses the
                  * repository cache, so anything that issues one has to say
                  * which documents went stale - and the point of asserting on
@@ -357,6 +374,32 @@ describe("tag disband", () => {
         // Read before the write, or the eviction misses the secondary keys.
         expect(invalidated.every((user) => user.tag === 10n)).toBe(true);
     });
+
+    /**
+     * The race this guards: `join()`'s own best-effort `findLive` check (see
+     * its comment) narrows this window but cannot close it - only the actual
+     * membership write can. `addMember` is called directly here, bypassing
+     * that check, to land exactly in the gap it cannot cover: the tag is
+     * already disbanded by the time the membership write itself runs.
+     */
+    test("refuses to add a member to a tag disbanded in the same window", async () => {
+        const tag = makeTag();
+        const { app, tagStore, userStore } = makeApp(
+            [tag],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+        );
+
+        await disband(app, tag, OWNER);
+
+        expect(addMember(app, tag.id, OUTSIDER)).rejects.toBeInstanceOf(
+            AlreadyInTagError,
+        );
+
+        // The membership never took, and the (already zeroed) count wasn't
+        // bumped back up over it.
+        expect(userStore.get(OUTSIDER)!.tag).toBeNull();
+        expect(tagStore.get(10n)!.memberCount).toBe(0);
+    });
 });
 
 describe("tag transfer", () => {
@@ -446,6 +489,36 @@ describe("tag requests", () => {
         // Their real membership is untouched, and nothing is miscounted.
         expect(userStore.get(OUTSIDER)!.tag).toBe(99n);
         expect(tagStore.get(10n)!.memberCount).toBe(1);
+        expect(reqStore.get(100n)!.status).toBe(TagRequestStatus.Accepted);
+    });
+
+    /**
+     * The race this guards: a disband's own sweep (`cancelAllFor`) would
+     * normally cancel this same pending request, which is what the *other*
+     * protection here already covers. This test instead lands in the gap
+     * between disband's two writes - the tag is already marked disbanded,
+     * but the sweep has not reached this particular request yet - which
+     * only the membership write's own liveness check can catch.
+     */
+    test("resolves but does not move an applicant into a tag disbanded in the same window", async () => {
+        const tag = makeTag({ joinMode: TagJoinMode.Request, memberCount: 1 });
+        const { app, tagStore, userStore, reqStore } = makeApp(
+            [tag],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+            [pending()],
+        );
+
+        // Simulates disband()'s first write having landed without its
+        // cancelAllFor sweep having reached this request yet.
+        tagStore.set(10n, { ...tag, disbandedAt: new Date() });
+
+        const joined = await acceptRequest(app, tag, 100n, OWNER);
+
+        expect(joined).toBe(false);
+        expect(userStore.get(OUTSIDER)!.tag).toBeNull();
+        expect(tagStore.get(10n)!.memberCount).toBe(1);
+        // The request itself still resolves - it's the membership write that
+        // refuses, same as the "joined elsewhere" case above.
         expect(reqStore.get(100n)!.status).toBe(TagRequestStatus.Accepted);
     });
 
