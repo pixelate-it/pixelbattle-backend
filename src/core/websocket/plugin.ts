@@ -264,10 +264,22 @@ export const websocket = fp(
              * everything else ran into - BENCHMARKS.md §8 and §9. */
             publish(frame) {
                 const startedAt = performance.now();
+                const receivers = clients.all.size;
                 const sent = server.publish(CANVAS_TOPIC, frame);
 
-                metrics.ws.framesSent.inc(clients.all.size);
-                if (sent > 0) metrics.ws.bytesSent.inc(sent);
+                metrics.ws.framesSent.inc(receivers);
+                /* Multiplied out, because `publish()` answers with the
+                 * message's own length whatever the number of subscribers -
+                 * measured: 100 bytes reported for a 100-byte payload at one,
+                 * two and three of them. Added as it came back, this counter
+                 * meant one copy per broadcast while `framesSent` right above
+                 * it meant one per client, so the ratio between the two said
+                 * nothing, and the same metric changed units depending on
+                 * which fanout was installed (`socketFanout` counts a copy per
+                 * client). A negative answer is the write going to
+                 * backpressure and a zero is it being dropped - neither is
+                 * bytes on the wire, which is what the guard is for. */
+                if (sent > 0) metrics.ws.bytesSent.inc(sent * receivers);
                 metrics.ws.fanoutSeconds.observe(
                     (performance.now() - startedAt) / 1000,
                 );
