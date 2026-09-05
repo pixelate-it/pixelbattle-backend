@@ -9,6 +9,19 @@ import { readRecordingEvents, recordingPath } from "./reader";
 import { BROADCAST_CHUNK } from "./types";
 import { pack } from "./coordinates";
 
+export interface RevertOptions {
+    /**
+     * Rewrite the recording without the offender's placements, rather than
+     * appending the repair on top of them.
+     *
+     * Off by default, and deliberately: this is the one operation here that
+     * edits the season's archive, and the season's timelapse stops showing
+     * that the artwork was ever there. A moderator reverting a vandal has
+     * decided that; a mode being switched off has not.
+     */
+    compact?: boolean;
+}
+
 export interface RevertOutcome {
     /**
      * Pixels the plan covers when only counting; pixels actually written when
@@ -17,6 +30,17 @@ export interface RevertOutcome {
      */
     pixels: number;
     applied: boolean;
+    /**
+     * Placements the recording was rewritten without, or null when it was left
+     * as an append-only log.
+     *
+     * Worth reporting rather than assuming: a season whose `RecordingService`
+     * is not the one holding this file - a document naming a recording nothing
+     * is appending to - can still be planned against and written to the canvas,
+     * but there is no writer to rewrite anything, and a revert that silently
+     * stayed append-only would be the old bug wearing the new name.
+     */
+    removed: number | null;
 }
 
 /**
@@ -37,14 +61,30 @@ export async function revertPixels(
     since: number,
     filename: string,
     apply: boolean,
+    options: RevertOptions = {},
 ): Promise<RevertOutcome> {
+    const { compact = false } = options;
     const canvas = app.canvas;
+
+    /* The writer for this very file, or nothing. `filename` can come off the
+     * game document, which names a recording this process may not be the one
+     * appending to - and rewriting a file somebody else holds open is how two
+     * writers end up with two different seasons. */
+    const recording =
+        canvas.recording?.filename === filename ? canvas.recording : null;
 
     /* The replay reads the file, so everything placed since the last flush has
      * to be in it - otherwise the last few seconds of ordinary play read as
      * differences to undo. Taken under the lock the writes will use, so
      * nothing can slip in between. */
-    await canvas.exclusive(() => canvas.flush());
+    const until = await canvas.exclusive(async () => {
+        await canvas.flush();
+
+        /* Where the plan is about to be computed against. A `sync()` can land
+         * between here and the compaction, and what it appends is a placement
+         * the plan never saw - see `RecordingService.compact`. */
+        return recording?.length ?? 0;
+    });
 
     const plan = await planRollback(
         readRecordingEvents(recordingPath(filename)),
@@ -60,7 +100,8 @@ export async function revertPixels(
         );
     }
 
-    if (!apply) return { pixels: plan.restore.length, applied: false };
+    if (!apply)
+        return { pixels: plan.restore.length, applied: false, removed: null };
 
     /* Under the canvas lock so a concurrent sync() cannot encode half the
      * revert against one delta and half against the next.
@@ -74,8 +115,21 @@ export async function revertPixels(
      * the offender's name, which is the opposite of what a rollback is for.
      */
     const applied: typeof plan.restore = [];
+    let removed: number | null = null;
 
     await canvas.exclusive(async () => {
+        /* First, and inside the lock, because everything below depends on
+         * having succeeded: the canvas writes that follow are not recorded -
+         * the rewritten file already describes their result - so a compaction
+         * that threw after them would leave a canvas the recording disagrees
+         * with, and only a restart would say so.
+         *
+         * Nothing can append while this runs: `sync()` takes this same lock.
+         * Placements carry on into `canvas.changes` untouched, so what a long
+         * rewrite costs is a later flush, not a frozen game. */
+        if (compact && recording)
+            ({ removed } = await recording.compact(offender, since, until));
+
         for (const pixel of plan.restore) {
             /* The plan is a replay of the whole recording and can be seconds
              * stale by the time it gets here - long enough for a concurrent
@@ -95,16 +149,28 @@ export async function revertPixels(
 
             if (!stillMatchesPlan) continue;
 
-            canvas.setPixel(
-                {
-                    x: pixel.x,
-                    y: pixel.y,
-                    color: pixel.color,
-                    author: pixel.author,
-                    tag: pixel.tag,
-                },
-                pixel.placedAt,
-            );
+            const write = {
+                x: pixel.x,
+                y: pixel.y,
+                color: pixel.color,
+                author: pixel.author,
+                tag: pixel.tag,
+            };
+
+            /* `restore` rather than `setPixel` once the file has been
+             * rewritten, because it is the write that does *not* mark the
+             * pixel dirty. The compacted recording already says the canvas
+             * looks like this; recording it again would append a delta
+             * crediting the restored author with a placement they never made -
+             * counted a second time by the season aggregation, and a second
+             * flush window against the heat map, which is most of what this
+             * whole exercise is trying to stop.
+             *
+             * Without a compaction the old behaviour is the right one: the
+             * file still holds the offender's work, so the repair has to be
+             * recorded or a restart undoes it. */
+            if (removed === null) canvas.setPixel(write, pixel.placedAt);
+            else canvas.restore(write, pixel.placedAt);
 
             applied.push(pixel);
 
@@ -125,6 +191,21 @@ export async function revertPixels(
      * mode tracking the canvas needs to know they moved. */
     app.modes?.notify(new Set(applied.map((pixel) => pack(pixel.x, pixel.y))));
 
+    /* The heat map is cumulative and has no way down of its own, so without
+     * this the artwork stays legible on heatmap.png until the next restart -
+     * reverted pixels reading exactly as hot as the vandalism that put them
+     * there. The replay above already knows what the counts would have been
+     * without the placements it just undid, so this costs nothing but the
+     * walk, and after a compaction it is the same number a replay of the
+     * rewritten file now produces rather than a figure only this process
+     * holds. Done after the writes rather than before: a plan that threw on
+     * the way to applying must not have cooled the map on its own.
+     *
+     * Whole-map rather than per-reverted-pixel because a count is per flush
+     * window, not per placement: subtracting one from each coordinate would
+     * be right only for an offender who painted it exactly once. */
+    app.stats?.live.replaceWindows(plan.heat());
+
     for (const pixels of chunk(applied, BROADCAST_CHUNK)) {
         broadcast(
             Envelope.encode({
@@ -143,5 +224,5 @@ export async function revertPixels(
         );
     }
 
-    return { pixels: applied.length, applied: true };
+    return { pixels: applied.length, applied: true, removed };
 }

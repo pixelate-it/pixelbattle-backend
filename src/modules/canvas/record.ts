@@ -1,4 +1,4 @@
-import { mkdir, open, opendir, rename, stat, truncate } from "fs/promises";
+import { mkdir, open, opendir, rename, rm, stat, truncate } from "fs/promises";
 import type { FileHandle } from "fs/promises";
 import { basename, join } from "path";
 import Long from "long";
@@ -12,6 +12,7 @@ import {
 } from "@proto";
 import type { CanvasService } from "./service";
 import { config } from "@core/config";
+import { RollbackUnavailableError } from "./errors";
 import { MAX_CHUNK_SIZE, readRecording, type RecordingDefect } from "./reader";
 import { unpackX, unpackY } from "./coordinates";
 
@@ -55,6 +56,11 @@ const RECOVER_VERSION = 3;
 // Written beside `<name>.mltn`, so which recording a snapshot belongs to is a
 // fact about its name rather than a field anyone can get wrong.
 const RECOVER_SUFFIX = ".recover";
+
+/* What a rollback renames the file it rewrote to. Dated, because a season can
+ * be rolled back more than once and each copy is the evidence for one of
+ * them. */
+const PRE_ROLLBACK_SUFFIX = ".pre-rollback-";
 
 /* Pixels per keyframe chunk in a snapshot. A PixelData runs to ~34 bytes, so
  * this is a comfortable fraction of the 64 MiB every reader here caps a chunk
@@ -161,6 +167,16 @@ export class RecordingService {
      * because a snapshot has to name an offset that is exactly a chunk
      * boundary and only the writer knows where those are. */
     private writtenBytes = 0;
+
+    /**
+     * How far the recording currently reaches, as a chunk boundary.
+     *
+     * Exposed for a rollback, which needs the offset its plan was computed
+     * against so that `compact` leaves everything past it alone.
+     */
+    public get length() {
+        return this.writtenBytes;
+    }
 
     /* When the last snapshot was taken, so `snapshotMs` means what it says
      * regardless of how often a flush happens to land. */
@@ -1140,6 +1156,176 @@ export class RecordingService {
         );
 
         await this.file.datasync();
+    }
+
+    /**
+     * Rewrites the recording without one author's placements, and keeps the
+     * original beside it.
+     *
+     * The only thing in this codebase that edits a recording rather than
+     * appending to it, and it exists because a rollback that only appends is
+     * not really a rollback. A revert used to write *new* deltas putting the
+     * old art back, which leaves the vandalism in the file forever - so every
+     * reader that derives anything from the log went on counting it. The heat
+     * map stayed lit exactly where the canvas had been cleared, and the season
+     * aggregation went on crediting a banned bot with its placements, its
+     * tag's share of the canvas, and whatever achievements they earned. There
+     * is nothing an append could have said to stop that: a recording is a log,
+     * and a log has no way to take something back.
+     *
+     * What this costs is the archive's other job. The season's timelapse and
+     * the history scrubber replay this file, so once a rollback has run they
+     * no longer show that the artwork was ever there. That is the deliberate
+     * trade, and it is why the file this replaces is kept as
+     * `<recording>.pre-rollback-<timestamp>` rather than deleted - the record
+     * of what happened survives, it simply stops being the one everything
+     * downstream reads.
+     *
+     * Only chunks below `until` are filtered. That offset is where the plan
+     * this serves was computed against, so anything past it is a placement the
+     * plan never saw and the live canvas still shows - filtering it would put
+     * the file and the canvas into disagreement that only a restart reveals.
+     *
+     * Two phases, so a moderation action does not freeze the game for as long
+     * as it takes to rewrite a season. The filtered prefix is written to a
+     * temporary file with nothing locked, since the bytes it reads can no
+     * longer change; only the tail copy and the swap need the caller to be
+     * holding the canvas, and those are a copy and two renames.
+     *
+     * Throws rather than half-applying. Every failure path leaves the original
+     * file in place and untouched, which is what makes it safe to call before
+     * the canvas has been written to.
+     */
+    public async compact(
+        offender: bigint,
+        since: number,
+        until: number,
+    ): Promise<{ removed: number }> {
+        if (!this.filename) throw new RollbackUnavailableError();
+
+        const filepath = join(config.recording.dir, this.filename);
+        const stamp = Date.now();
+        const temporary = `${filepath}.compacting.${stamp}`;
+
+        const handle = await open(temporary, "w");
+
+        let removed = 0;
+        let placed = 0;
+        let written = 0;
+
+        const frame = async (body: Uint8Array) => {
+            const buf = Buffer.allocUnsafe(4 + body.byteLength);
+
+            buf.writeUInt32BE(body.byteLength);
+            buf.set(body, 4);
+
+            await handle.write(buf);
+            written += buf.byteLength;
+        };
+
+        try {
+            for await (const entry of readRecording(filepath)) {
+                const { chunk, offset, body } = entry;
+
+                /* Past where the plan looked. Copied through untouched - see
+                 * the note on `until` above. */
+                if (offset >= until || !chunk.delta) {
+                    if (chunk.delta) placed += chunk.delta.changes?.length ?? 0;
+
+                    await frame(body);
+                    continue;
+                }
+
+                const changes = chunk.delta.changes ?? [];
+                const at = fromLong(chunk.timestamp);
+                const stampedAt = at === null ? null : Number(at);
+
+                const kept = changes.filter((pixel) => {
+                    const author = fromLong(pixel.author);
+                    if (author !== offender) return true;
+
+                    const placedAt = placedAtFrom(stampedAt, pixel.offset);
+
+                    /* The same predicate `planRollback` omitted them by, and
+                     * it has to stay the same one: the plan decided what the
+                     * canvas should look like, and this decides what the file
+                     * says about it. Two spellings of one rule is how they
+                     * come to disagree. */
+                    return placedAt === null || placedAt < since;
+                });
+
+                removed += changes.length - kept.length;
+                placed += kept.length;
+
+                /* A delta that held nothing but the offender's work is dropped
+                 * rather than written empty: `writeDelta` never produces one,
+                 * so a reader has never had to expect one. */
+                if (!kept.length) continue;
+
+                await frame(
+                    kept.length === changes.length
+                        ? body
+                        : RecordingChunk.encode({
+                              timestamp: chunk.timestamp,
+                              delta: { changes: kept },
+                          }).finish(),
+                );
+            }
+
+            /* Everything appended while the phase above ran. Under the
+             * caller's lock, so this is the last of it. */
+            for await (const entry of readRecording(filepath, {
+                start: until,
+            })) {
+                if (entry.chunk.delta)
+                    placed += entry.chunk.delta.changes?.length ?? 0;
+
+                await frame(entry.body);
+            }
+
+            /* Before the swap, not after: a rename is atomic, and the point of
+             * that is nothing observing a file whose contents are not on the
+             * disk yet. */
+            await handle.datasync();
+        } finally {
+            await handle.close();
+        }
+
+        /* The old file first, so there is never a moment with no recording at
+         * this path - and so a failure between the two leaves the original
+         * reachable under a name that says what it is. */
+        await rename(filepath, `${filepath}${PRE_ROLLBACK_SUFFIX}${stamp}`);
+        await rename(temporary, filepath);
+
+        /* The snapshot describes byte offsets in a file that no longer exists.
+         * Left in place it is worse than useless: `isChunkBoundary` would
+         * probe the *new* file at the old offset, and an offset that happens to
+         * land on a boundary there passes - restoring a canvas from before the
+         * rollback and replaying only what came after it. Deleted rather than
+         * rewritten, because a cache is allowed to simply not be there. */
+        await rm(this.recoverPath(filepath), { force: true }).catch(() => {});
+
+        /* Reopened because the handle still points at the file that was
+         * renamed away - an append through it would land in the archive copy
+         * and be invisible to every reader of the recording. */
+        await this.file?.close().catch(() => {});
+        this.file = await open(filepath, "a");
+
+        this.writtenBytes = written;
+        this.totalPixelsPlaced = placed;
+        this.snapshotAt = stamp;
+
+        this.logger.warn(
+            {
+                file: this.filename,
+                removed,
+                archived: basename(`${filepath}${PRE_ROLLBACK_SUFFIX}${stamp}`),
+                bytes: written,
+            },
+            "recording.compacted",
+        );
+
+        return { removed };
     }
 
     private async writeChunk(data: Uint8Array) {

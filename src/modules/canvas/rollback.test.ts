@@ -327,6 +327,143 @@ describe("planRollback", () => {
         ]);
     });
 
+    /**
+     * The bug that made the window read as if it did nothing.
+     *
+     * A bot that keeps repainting its own artwork has painted every one of
+     * its coordinates both inside the window and long before it. Omitting
+     * only the recent placements left its own earlier ones standing - same
+     * pixels, same colours - so the plan found nothing to put back, and a
+     * one-hour and a three-hour rollback reported an identical count (often
+     * zero) right up until the window happened to reach past the bot's very
+     * first pass, at which point the whole drawing appeared at once.
+     *
+     * A coordinate being reverted falls back past the offender's own work
+     * now, however old it is - which is what "roll this player back" means.
+     */
+    test("reverts past the offender's own earlier pass on the same pixel", async () => {
+        const events: RecordingEvent[] = [
+            {
+                type: "delta",
+                at: CUTOFF - 60_000,
+                changes: [px(1, 1, 0xff0000, HUMAN)],
+            },
+            // Painted over the human before the window, and refreshed inside
+            // it in exactly the same colour.
+            {
+                type: "delta",
+                at: CUTOFF - 30_000,
+                changes: [px(1, 1, 0x000000, BOT)],
+            },
+            {
+                type: "delta",
+                at: CUTOFF + 30_000,
+                changes: [px(1, 1, 0x000000, BOT)],
+            },
+        ];
+
+        const { restore } = await plan(events, BOT);
+
+        expect(restore).toEqual([
+            {
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: HUMAN,
+                tag: null,
+                placedAt: CUTOFF - 60_000,
+                observed: { color: 0x000000, author: BOT, tag: null },
+            },
+        ]);
+    });
+
+    /* The mirror of the case above, and why `foreign` is only consulted for a
+     * coordinate the window actually reaches: an offender who did nothing at
+     * all inside it keeps everything, however much they painted before. */
+    test("leaves a coordinate the window never reaches alone", async () => {
+        const events: RecordingEvent[] = [
+            {
+                type: "delta",
+                at: CUTOFF - 60_000,
+                changes: [px(1, 1, 0xff0000, HUMAN)],
+            },
+            {
+                type: "delta",
+                at: CUTOFF - 30_000,
+                changes: [px(1, 1, 0x000000, BOT)],
+            },
+        ];
+
+        expect((await plan(events, BOT)).restore).toEqual([]);
+    });
+
+    describe("heat", () => {
+        /* The counts the heat map is rebuilt from - one per delta chunk that
+         * mentioned the coordinate, which is what LiveStats.recordWindow
+         * counts live and what seed() reproduces from the file. */
+        test("counts a window per delta, and none for what is being reverted", async () => {
+            const events: RecordingEvent[] = [
+                {
+                    type: "delta",
+                    at: CUTOFF - 60_000,
+                    changes: [px(1, 1, 0xff0000, HUMAN)],
+                },
+                {
+                    type: "delta",
+                    at: CUTOFF - 30_000,
+                    changes: [px(1, 1, 0x00ff00, HUMAN)],
+                },
+                // Both inside the window, so neither counts.
+                {
+                    type: "delta",
+                    at: CUTOFF + 10_000,
+                    changes: [px(1, 1, 0x000000, BOT)],
+                },
+                {
+                    type: "delta",
+                    at: CUTOFF + 20_000,
+                    changes: [px(2, 2, 0x000000, BOT)],
+                },
+            ];
+
+            const heat = new Map((await plan(events, BOT)).heat());
+
+            expect(heat.get(pack(1, 1))).toBe(2);
+            // Only the offender ever touched it, and only inside the window.
+            expect(heat.has(pack(2, 2))).toBe(false);
+        });
+
+        /* Same rule the map itself follows: a cut destroys the pixel, so it
+         * destroys what was counted against it. */
+        test("drops what a cut put outside the canvas", async () => {
+            const events: RecordingEvent[] = [
+                {
+                    type: "delta",
+                    at: CUTOFF - 60_000,
+                    changes: [px(1, 1, 0xff0000, HUMAN)],
+                },
+                {
+                    type: "delta",
+                    at: CUTOFF - 50_000,
+                    changes: [px(3, 3, 0xff0000, HUMAN)],
+                },
+                {
+                    type: "resize",
+                    minX: 2,
+                    minY: 2,
+                    at: CUTOFF - 40_000,
+                    width: 2,
+                    height: 2,
+                },
+            ];
+
+            const heat = new Map((await plan(events, BOT)).heat());
+
+            expect(heat.has(pack(1, 1))).toBe(false);
+            expect(heat.get(pack(3, 3))).toBe(1);
+        });
+    });
+
     /* A cut destroys pixels outright, so the replay can know about somewhere
      * the canvas no longer has. Nothing to restore onto. */
     test("skips a pixel the canvas no longer covers", async () => {

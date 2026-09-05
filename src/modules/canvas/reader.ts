@@ -48,6 +48,19 @@ export interface RecordingChunkEntry {
     offset: number;
     /** Bytes this chunk occupies, length prefix included. */
     size: number;
+    /**
+     * The chunk's encoded body, length prefix excluded.
+     *
+     * For a reader that has to write chunks back out - compaction is the only
+     * one - so an untouched chunk is copied rather than re-encoded. A protobuf
+     * round trip is faithful to the fields this build knows about and to
+     * nothing else, which is the wrong bet to make against a file another
+     * implementation also writes.
+     *
+     * **A view into the read buffer, valid until the next iteration.** Copy it
+     * if it has to outlive the loop.
+     */
+    body: Buffer;
 }
 
 /**
@@ -103,7 +116,7 @@ export async function* readRecording(
                     return;
                 }
 
-                yield { chunk, offset: base + offset, size: 4 + length };
+                yield { chunk, offset: base + offset, size: 4 + length, body };
 
                 offset += 4 + length;
             }

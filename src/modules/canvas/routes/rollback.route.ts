@@ -128,6 +128,15 @@ export const rollback: RouteOptions<
             since,
             filename,
             apply,
+            /* The recording is rewritten without their work rather than
+             * having the repair appended on top of it. An append leaves the
+             * placements in the log forever, and everything downstream reads
+             * the log: the heat map stayed lit where the canvas had been
+             * cleared, and the season aggregation went on crediting a banned
+             * account with its pixels, its tag's share, and its achievements.
+             * The file this replaces is kept beside it - see
+             * `RecordingService.compact` for what that costs. */
+            { compact: true },
         );
 
         if (!outcome.applied) {
@@ -157,6 +166,11 @@ export const rollback: RouteOptions<
                 hours,
                 since,
                 pixels: outcome.pixels,
+                /* Null means the recording was left append-only, which for
+                 * this route is a degraded outcome rather than a choice: the
+                 * canvas was repaired but the log still holds what was undone,
+                 * and every reader of it still will too. */
+                removed: outcome.removed,
                 banned: issued !== null,
                 ip: getIpAddress(request),
             },
