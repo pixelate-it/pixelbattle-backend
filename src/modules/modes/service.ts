@@ -501,6 +501,7 @@ export class ModeService {
         const painter = new Painter(
             this.app.canvas,
             config.modes.maxPixelsPerSweep,
+            this.app.stats?.live,
         );
 
         const written = await this.app.canvas.exclusive(async () => {

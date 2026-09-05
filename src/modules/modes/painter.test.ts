@@ -168,4 +168,67 @@ describe("Painter", () => {
             /only available inside onTick/,
         );
     });
+
+    /* LiveStats.ownership has to agree with what the canvas now shows after a
+     * mode's overwrite, or the next real placement on that pixel reads its
+     * reclaim against a stale prior owner - see revert.ts's own
+     * recordSystemWrite call for the same reasoning on a different write path. */
+    describe("system-write recording", () => {
+        function stubRecorder() {
+            const calls: { author: bigint | null; x: number; y: number }[] =
+                [];
+
+            return {
+                calls,
+                recordSystemWrite: (
+                    author: bigint | null,
+                    x: number,
+                    y: number,
+                ) => calls.push({ author, x, y }),
+            };
+        }
+
+        test("records one system write per pixel actually painted", () => {
+            const { canvas } = fakeCanvas([null, PLAYER, null]);
+            const stats = stubRecorder();
+
+            const painter = new Painter(canvas, 10, stats);
+            painter.bind(SYSTEM_AUTHORS.infection, new Set());
+            painter.paint([px(0), px(1), px(2)]);
+
+            expect(stats.calls).toEqual([
+                { author: SYSTEM_AUTHORS.infection, x: 0, y: 0 },
+                { author: SYSTEM_AUTHORS.infection, x: 1, y: 0 },
+                { author: SYSTEM_AUTHORS.infection, x: 2, y: 0 },
+            ]);
+        });
+
+        test("does not record a pixel paint() skipped", () => {
+            const { canvas } = fakeCanvas([SYSTEM_AUTHORS.decay]);
+            const stats = stubRecorder();
+
+            // Budget of zero for the out-of-bounds case, and a foreign
+            // mode's pixel with no override for the mayWrite case - neither
+            // should reach setPixel, so neither should reach recordSystemWrite.
+            const painter = new Painter(canvas, 10, stats);
+            painter.bind(SYSTEM_AUTHORS.infection, new Set());
+
+            expect(painter.paint([{ x: 99, y: 99, color: 0x4b2d5e }])).toBe(
+                0,
+            );
+            expect(painter.paint([px(0)])).toBe(0); // decay's pixel, not overridden
+
+            expect(stats.calls).toEqual([]);
+        });
+
+        test("omitting the recorder entirely still paints normally", () => {
+            const { canvas, writes } = fakeCanvas([null]);
+
+            const painter = new Painter(canvas, 10);
+            painter.bind(SYSTEM_AUTHORS.infection, new Set());
+
+            expect(painter.paint([px(0)])).toBe(1);
+            expect(writes).toHaveLength(1);
+        });
+    });
 });

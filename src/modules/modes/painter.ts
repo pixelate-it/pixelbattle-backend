@@ -4,6 +4,23 @@ import { isSystemAuthor } from "./authors";
 import type { ExtraPixel } from "./types";
 
 /**
+ * The one method Painter needs from LiveStats, kept structural rather
+ * than importing `@modules/stats` - that module already imports
+ * `isSystemAuthor` from here, so the reverse import would close a
+ * barrel cycle (architecture.test.ts's cycle check scans for the
+ * literal `from "@modules/..."`, even inside an `import type`, and
+ * this file is re-exported from the modes barrel).
+ */
+export interface SystemWriteRecorder {
+    recordSystemWrite(
+        author: bigint | null,
+        x: number,
+        y: number,
+        at?: number,
+    ): void;
+}
+
+/**
  * The writing end of a sweep: enforces ownership and the shared pixel budget,
  * and remembers what actually landed so it can be broadcast as one frame.
  *
@@ -23,6 +40,7 @@ export class Painter {
     constructor(
         private readonly canvas: CanvasService,
         budget: number,
+        private readonly stats?: SystemWriteRecorder,
     ) {
         this.remaining = budget;
     }
@@ -87,6 +105,14 @@ export class Painter {
                  * paints fastest. */
                 tag: null,
             });
+
+            // Ownership only, never a placement - a mode's overwrite is not
+            // the previous owner placing again, but LiveStats.ownership
+            // still has to agree with what the canvas now shows, or the
+            // next real placement on this pixel reads its reclaim against a
+            // stale prior owner. Mirrors revert.ts's own recordSystemWrite
+            // call for exactly the same reason.
+            this.stats?.recordSystemWrite(this.author, pixel.x, pixel.y);
 
             this.written.add(pack(pixel.x, pixel.y));
             this.remaining--;
