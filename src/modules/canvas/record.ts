@@ -1272,16 +1272,15 @@ export class RecordingService {
                 );
             }
 
-            /* Everything appended while the phase above ran. Under the
-             * caller's lock, so this is the last of it. */
-            for await (const entry of readRecording(filepath, {
-                start: until,
-            })) {
-                if (entry.chunk.delta)
-                    placed += entry.chunk.delta.changes?.length ?? 0;
-
-                await frame(entry.body);
-            }
+            /* Nothing left to append: the loop above already read the file
+             * from byte 0 to whatever its end was the moment `compact()`
+             * started, which already covers everything from `until` onward -
+             * that is exactly what the `offset >= until` branch above copies
+             * through untouched. A second pass reading from `until` again
+             * would restream that same tail and duplicate it in the output;
+             * nothing can have been appended *during* this loop's own run
+             * either, since `sync()` takes the same lock the caller is
+             * already holding here (see `revert.ts`). */
 
             /* Before the swap, not after: a rename is atomic, and the point of
              * that is nothing observing a file whose contents are not on the
