@@ -180,4 +180,33 @@ describe("revertPixels", () => {
         expect(canvas._colors.get(pack(1, 1))).toBe(0xabcdef);
         expect(canvas._metas.get(pack(1, 1))?.author).toBe(5n);
     });
+
+    /**
+     * The bug this guards: `planRollback`'s replay can also be stale against
+     * the canvas' *shape*, not just its contents - a contract() racing the
+     * plan can cut the very coordinate it is about to restore. Without a
+     * fresh `contains()` check, the write would read/write through a stale
+     * offset into the now-smaller buffer instead of skipping the pixel the
+     * way a resize's own `reframe()` already does for `pixels`/`changes`.
+     */
+    test("skips a pixel the canvas no longer covers after a concurrent contract", async () => {
+        const filename = await writeRecording("1.mltn", [
+            { at: NOW - 120_000, changes: [px(1, 1, 0x112233, HUMAN)] },
+            { at: NOW, changes: [px(1, 1, 0x000000, BOT)] },
+        ]);
+        const canvas = makeCanvas((call) => {
+            // Between the plan being built (which still saw the pixel) and
+            // the write's own lock: a mode contracts the canvas out from
+            // under it.
+            if (call === 2) canvas.contains = () => false;
+        });
+        const app = { canvas } as unknown as FastifyInstance;
+
+        const outcome = await revertPixels(app, BOT, CUTOFF, filename, true);
+
+        // Nothing was actually written - the coordinate isn't on the canvas
+        // any more, so it never joins `applied`.
+        expect(outcome).toEqual({ pixels: 0, applied: true });
+        expect(canvas._colors.has(pack(1, 1))).toBe(false);
+    });
 });

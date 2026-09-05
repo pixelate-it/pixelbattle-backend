@@ -77,6 +77,15 @@ export async function revertPixels(
 
     await canvas.exclusive(async () => {
         for (const pixel of plan.restore) {
+            /* The plan is a replay of the whole recording and can be seconds
+             * stale by the time it gets here - long enough for a concurrent
+             * contract() to have cut the canvas. `getColor`/`setPixel` trust
+             * their caller to have checked `contains()` first, so a plan
+             * coordinate the canvas no longer covers has to be skipped here
+             * rather than read or written through a stale offset into the
+             * now-smaller buffer. */
+            if (!canvas.contains(pixel.x, pixel.y)) continue;
+
             const meta = canvas.getPixel(pixel.x, pixel.y);
 
             const stillMatchesPlan =
