@@ -172,11 +172,18 @@ export interface SocketState {
     /** Whether this socket holds a per-IP connection slot to give back. */
     slotHeld: boolean;
     /**
-     * The largest outbound queue this socket has been seen holding.
+     * This socket's outbound queue as of the last sample tick.
      *
      * Written by the transport, which is the only thing that can measure it,
      * and remembered rather than read on demand because by the time a socket
      * closes the figure is gone - see the sampler in `plugin.ts`.
+     *
+     * Overwritten every tick, not ratcheted up: an all-time maximum stays
+     * elevated for the rest of a connection's life after one transient spike
+     * that never crossed the hard limit, so a socket closing minutes or hours
+     * later for an unrelated reason (rotation, idle timeout, a normal
+     * disconnect) would still get blamed as a backpressure drop. A reading
+     * this stale is not evidence of anything happening at close time.
      */
     peakBuffered: number;
     tid: TemporaryId;
