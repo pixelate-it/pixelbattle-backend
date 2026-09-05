@@ -171,6 +171,14 @@ export interface SocketState {
     connection: SocketConnection;
     /** Whether this socket holds a per-IP connection slot to give back. */
     slotHeld: boolean;
+    /**
+     * The largest outbound queue this socket has been seen holding.
+     *
+     * Written by the transport, which is the only thing that can measure it,
+     * and remembered rather than read on demand because by the time a socket
+     * closes the figure is gone - see the sampler in `plugin.ts`.
+     */
+    peakBuffered: number;
     tid: TemporaryId;
     challenge: string;
     difficulty: number;
@@ -200,6 +208,7 @@ export function createSocketState(connection: SocketConnection): SocketState {
     return {
         connection,
         slotHeld: false,
+        peakBuffered: 0,
         tid: new TemporaryId(),
         challenge: pow.generate(),
         difficulty: pow.getDifficulty({

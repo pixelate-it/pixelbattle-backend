@@ -43,6 +43,30 @@ type Socket = ServerWebSocket<SocketState>;
 export const CANVAS_TOPIC = "canvas";
 
 /**
+ * How often every socket's outbound queue is measured.
+ *
+ * One walk over the connections, which is precisely the shape the fanout gave
+ * up - so it runs on a clock of its own rather than on a frame. A second is
+ * short next to how long a queue takes to fill (a client that has stopped
+ * reading accumulates one broadcast tick at a time, and the tick is 20-odd
+ * bytes) and long next to how often it costs anything.
+ */
+const BUFFER_SAMPLE_MS = 1000;
+
+/**
+ * How much of `maxBufferedBytes` a socket must have been seen holding for its
+ * close to be reported as a drop for falling behind.
+ *
+ * Not the limit itself, and it cannot be: the server closes the socket the
+ * instant the limit is crossed, so the last figure anything gets to observe is
+ * one that is still under it. Half the budget is not a connection that is
+ * coping - at ~20 bytes a frame it is some 25,000 frames behind - so it is the
+ * honest bar for "dropped because it could not keep up", and it claims no
+ * precision the measurement can't support.
+ */
+const backpressureWarnAt = config.security.websocket.maxBufferedBytes * 0.5;
+
+/**
  * Resolves the player behind an upgrade request.
  *
  * This is `bindUser` by hand, and it has to be: the socket no longer arrives as
@@ -187,17 +211,27 @@ export const websocket = fp(
                     const state = ws.data;
                     const { ip, user } = state.connection;
 
-                    /* Backpressure is the server's own doing now
+                    /* Backpressure is the server's own doing
                      * (`closeOnBackpressureLimit` above), so it arrives here as
-                     * a close nobody asked for, with the queue still on the
-                     * socket. Counted and logged rather than left silent: a
-                     * player dropped for a slow link deserves an entry that
-                     * says so, and it is *not* a violation - being on a bad
-                     * connection is not something they control. */
-                    const buffered = ws.getBufferedAmount();
-                    if (
-                        buffered >= config.security.websocket.maxBufferedBytes
-                    ) {
+                     * a close nobody asked for. Counted and logged rather than
+                     * left silent: a player dropped for a slow link deserves an
+                     * entry that says so, and it is *not* a violation - being on
+                     * a bad connection is not something they control.
+                     *
+                     * Read off the sampler rather than from the socket. This
+                     * used to ask `ws.getBufferedAmount()` right here, which
+                     * looks like the obvious place and is the one place the
+                     * figure is already gone: measured against a client that
+                     * completed the handshake and then read nothing, the queue
+                     * went 0 -> 590 -> 66136 over two writes, the server closed
+                     * the socket for crossing its 65536 limit, and the number
+                     * this handler saw was 0. The condition could not be met,
+                     * so the log line and the counter were both dead. */
+                    const buffered = Math.max(
+                        state.peakBuffered,
+                        ws.getBufferedAmount(),
+                    );
+                    if (buffered >= backpressureWarnAt) {
                         metrics.ws.backpressureDrops.inc();
                         app.log.warn(
                             { ip, bufferedAmount: buffered, code, reason },
@@ -242,18 +276,37 @@ export const websocket = fp(
 
         metrics.ws.clients.bind(() => clients.all.size);
         metrics.ws.authenticated.bind(() => clients.auth.size);
-        /* The one gauge that walks every socket. It is a call each, no writes,
-         * and it happens once per scrape rather than per frame. */
-        metrics.ws.bufferedMax.bind(() => {
+
+        /* The one walk over every socket. It is a call each and no writes, and
+         * it happens on its own clock rather than per frame - which is the
+         * whole reason the fanout is a topic publish and not a loop.
+         *
+         * On its own clock rather than per metrics scrape, which is where it
+         * used to live, because two things need it and only one of them is a
+         * scrape. A queue that is filling does so over seconds and the socket
+         * is closed the moment it crosses the limit, so a figure sampled every
+         * fifteen seconds reports zero almost always and is gone by the time
+         * the close handler wants it. */
+        let bufferedMax = 0;
+        const sampler = setInterval(() => {
             let most = 0;
+
             for (const client of clients.all) {
-                const buffered = (client as Socket).getBufferedAmount();
+                const socket = client as Socket;
+                const buffered = socket.getBufferedAmount();
+
                 if (buffered > most) most = buffered;
+                if (buffered > socket.data.peakBuffered)
+                    socket.data.peakBuffered = buffered;
             }
-            return most;
-        });
+
+            bufferedMax = most;
+        }, BUFFER_SAMPLE_MS);
+
+        metrics.ws.bufferedMax.bind(() => bufferedMax);
 
         app.addHook("onClose", async () => {
+            clearInterval(sampler);
             server.stop(true);
         });
     },
