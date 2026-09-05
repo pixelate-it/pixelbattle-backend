@@ -20,6 +20,7 @@ import {
     disposeSocketState,
     handleEnvelope,
     handleHandshake,
+    ipLockout,
     openSocket,
     releaseIpSlot,
     violation,
@@ -141,10 +142,21 @@ export const websocket = fp(
                     return new Response(null, { status: 403 });
                 }
 
-                const { user, auth } = await resolveUser(
-                    app,
-                    request.headers.get("cookie"),
-                );
+                /* Nothing is resolved for an address that is already locked
+                 * out. The refusal itself still belongs to `open`, because it
+                 * has to be a close code - the remaining milliseconds ride in
+                 * the reason so the client comes back exactly when they run
+                 * out, where an HTTP 403 would reach the browser as a bare
+                 * 1006 and be retried on the blind backoff. But verifying an
+                 * ES256 token and reading a player out of the repository on
+                 * the way there is work bought by precisely the caller who
+                 * should not be able to buy any, and this listener has no rate
+                 * limit of its own: the global one is Fastify's, on the HTTP
+                 * port. The upgrade that survives is cheap by comparison, and
+                 * it is what pays for the client being told when to return. */
+                const { user, auth } = ipLockout.isLockedOut(ip)
+                    ? { user: null, auth: null }
+                    : await resolveUser(app, request.headers.get("cookie"));
 
                 const state = createSocketState({
                     app,
