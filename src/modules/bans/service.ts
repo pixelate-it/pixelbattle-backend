@@ -1,7 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { clients } from "@core/websocket";
-import { Envelope } from "@proto";
-import { SOCKET_OPEN } from "@core/websocket/types";
+import { notifyBanChange } from "./notify";
 
 export class BanService {
     private interval?: Timer;
@@ -42,16 +40,7 @@ export class BanService {
                 { revokedBy: null, revokedAt: new Date() },
             );
 
-            const ws = clients.auth.get(ban.player);
-            if (ws && ws.readyState === SOCKET_OPEN) {
-                const message = Envelope.encode({
-                    id: 0,
-                    timestamp: Date.now(),
-                    server: { user: { banned: 0 } },
-                }).finish();
-
-                ws.send(message);
-            }
+            notifyBanChange(ban.player, null);
         }
     }
 

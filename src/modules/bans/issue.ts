@@ -1,11 +1,8 @@
 import type { FastifyInstance } from "fastify";
-import Long from "long";
-import { clients } from "@core/websocket";
-import { Envelope } from "@proto";
 import type { MongoUser } from "@modules/users";
 import { webhook } from "@utils";
 import type { MongoBan } from "./entity";
-import { SOCKET_OPEN } from "@core/websocket/types";
+import { notifyBanChange } from "./notify";
 
 /**
  * Records a ban, marks the player, tells them if they are connected, and posts
@@ -40,16 +37,7 @@ export async function issueBan(
 
     await app.repository.users.updateOne({ id: player.id }, { banned: ban.id });
 
-    const ws = clients.auth.get(player.id);
-    if (ws && ws.readyState === SOCKET_OPEN) {
-        ws.send(
-            Envelope.encode({
-                id: 0,
-                timestamp: Date.now(),
-                server: { user: { banned: Long.fromBigInt(ban.id) } },
-            }).finish(),
-        );
-    }
+    notifyBanChange(player.id, ban.id);
 
     // Fire-and-forget: Discord being down must not fail a moderation action.
     webhook.moderation.ban({ moderator, player, ban }).catch(() => {});
