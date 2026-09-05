@@ -177,18 +177,19 @@ export const pixel: WebSocketOperation = {
          * WebSocketError is logged at error level as `ws.operation_failed`,
          * a line that means "a handler has a bug in it". A banned player
          * clicking the canvas is a rule working, and it was writing one of
-         * those per click.
-         *
-         * The two checks below stay bare on purpose. `op === "pixel"` is
-         * what dispatched us and protobufjs's oneof getter only answers with
-         * a field it has set, and `Pixel`'s three numbers default to 0 rather
-         * than to absent - so neither condition is reachable from the wire,
-         * and if one ever fires it really is the bug that log line claims. */
+         * those per click. */
         if (user.banned) throw new UserBannedError();
 
         if (cooldown.has(user.id))
             throw new UserCooldownError(cooldown.get(user.id)!);
 
+        /* This one and the three below it stay bare Errors on purpose, unlike
+         * the refusals above. `op === "pixel"` is what dispatched this handler
+         * and protobufjs's oneof getter only answers with a field it has set,
+         * while `Pixel`'s three numbers default to 0 rather than to absent -
+         * so neither condition is reachable from the wire. They are assertions
+         * about the dispatch layer's invariant, and if one fires it really is
+         * the bug `ws.operation_failed` says it is. */
         const { pixel } = message.client!;
         if (!pixel) throw new Error("Missing pixel payload");
 

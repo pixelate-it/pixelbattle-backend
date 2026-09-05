@@ -173,7 +173,18 @@ export const websocket = fp(
                  * should not be able to buy any, and this listener has no rate
                  * limit of its own: the global one is Fastify's, on the HTTP
                  * port. The upgrade that survives is cheap by comparison, and
-                 * it is what pays for the client being told when to return. */
+                 * it is what pays for the client being told when to return.
+                 *
+                 * A lockout expiring between this test and admit()'s own leaves
+                 * a signed-in player on an anonymous socket, since identity is
+                 * fixed at the upgrade and cannot be filled in afterwards. Both
+                 * calls are synchronous and nothing awaits between them, so the
+                 * window is microseconds against a lockout of at least five
+                 * seconds - and it lands on the path that already exists for
+                 * exactly this state: the first placement is refused as
+                 * unauthenticated, the client refreshes its token and comes
+                 * back on CLIENT_REAUTH. One wasted click, bounded, on an event
+                 * far rarer than the cookie expiry that path was written for. */
                 const { user, auth } = ipLockout.isLockedOut(ip)
                     ? { user: null, auth: null }
                     : await resolveUser(app, request.headers.get("cookie"));

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "bun:test";
+import { describe, it, expect, afterEach, beforeEach } from "bun:test";
 import { clients } from "@core/websocket";
 import type { AppSocket } from "@core/websocket";
 import { Envelope } from "@proto";
@@ -24,6 +24,11 @@ function socket({ readyState = 1 } = {}) {
 const userState = (frame: Uint8Array) => Envelope.decode(frame).server!.user!;
 
 beforeEach(() => clients.auth.clear());
+/* `clients` is process-wide state shared with the transport, and `onlineCount`
+ * is literally `clients.auth.size` - so a socket left in it here is a player
+ * this server reports as online for the rest of the run. Cleaned up after, not
+ * only before, for the same reason broadcast.test.ts puts its fanout back. */
+afterEach(() => clients.auth.clear());
 
 describe("notifyBanChange", () => {
     it("announces a ban by its id", () => {
