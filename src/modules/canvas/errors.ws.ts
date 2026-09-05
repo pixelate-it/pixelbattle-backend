@@ -10,7 +10,6 @@ export interface CanvasWindow {
 
 export class PixelOutOfBoundsError extends WebSocketError {
     public statusCode = ErrorCode.ERROR_CODE_PIXEL_OUT_OF_BOUNDS;
-    public critical = false;
 
     constructor(window: CanvasWindow) {
         super();
@@ -27,7 +26,6 @@ export class PixelOutOfBoundsError extends WebSocketError {
  */
 export class ColorNotAllowedError extends WebSocketError {
     public statusCode = ErrorCode.ERROR_CODE_PIXEL_COLOR_NOT_ALLOWED;
-    public critical = false;
 
     constructor(colors: readonly number[]) {
         super();
