@@ -1,5 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import {
+    difficultyIsFree,
     getDifficulty,
     check,
     generate,
@@ -74,6 +75,31 @@ describe("tierThresholdIsUnconditional", () => {
 
     it("holds for what this deployment is actually configured with", () => {
         expect(tierThresholdIsUnconditional(pow.lockoutTierThreshold)).toBe(
+            false,
+        );
+    });
+});
+
+describe("difficultyIsFree", () => {
+    /* The condition `check`'s own first test demonstrates: at difficulty 0 it
+     * accepts a nonce nobody solved anything to produce. */
+    it("flags a base difficulty that accepts any nonce", () => {
+        expect(difficultyIsFree(0, 5)).toBe(true);
+        expect(difficultyIsFree(-1, 5)).toBe(true);
+    });
+
+    it("flags a cap of zero whatever the base asks for", () => {
+        // getDifficulty caps against maxDifficulty, so this one wins.
+        expect(difficultyIsFree(4, 0)).toBe(true);
+    });
+
+    it("accepts a difficulty that costs the client something", () => {
+        expect(difficultyIsFree(1, 5)).toBe(false);
+        expect(difficultyIsFree(3, 3)).toBe(false);
+    });
+
+    it("holds for what this deployment is actually configured with", () => {
+        expect(difficultyIsFree(pow.baseDifficulty, pow.maxDifficulty)).toBe(
             false,
         );
     });

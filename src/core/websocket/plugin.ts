@@ -110,6 +110,26 @@ export const websocket = fp(
             );
         }
 
+        /* The louder of the two, and the one that was missing: a difficulty of
+         * zero accepts any nonce at all, so the handshake stops asking for
+         * anything and every bot in front of it connects for free. Nothing
+         * about a running server looks different, which is why it is said out
+         * loud here. */
+        if (
+            pow.difficultyIsFree(
+                config.security.pow.baseDifficulty,
+                config.security.pow.maxDifficulty,
+            )
+        ) {
+            app.log.warn(
+                {
+                    base: config.security.pow.baseDifficulty,
+                    max: config.security.pow.maxDifficulty,
+                },
+                "pow.difficulty_accepts_any_nonce",
+            );
+        }
+
         const server = Bun.serve<SocketState, never>({
             port: config.socketPort,
 

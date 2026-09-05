@@ -46,6 +46,27 @@ export function tierThresholdIsUnconditional(threshold: number): boolean {
     return threshold <= 0;
 }
 
+/**
+ * Whether the configured difficulty asks for no work at all.
+ *
+ * `check()` compares a digest against `difficulty` leading zero nibbles, and
+ * every digest has zero of them - so at 0 any nonce passes, including one the
+ * client never hashed anything to find (`pow.test.ts` pins exactly that). The
+ * handshake is then switched off: a reasonable thing to want on a laptop, and
+ * never a thing to arrive at by accident on a deployment that believes it has
+ * a proof of work in front of its socket.
+ *
+ * `maxDifficulty` counts as much as the base, because `getDifficulty` caps
+ * against it - a zero there overrides whatever the base was set to.
+ *
+ * Reported at boot rather than clamped, for the same reason
+ * `tierThresholdIsUnconditional` is: quietly reinterpreting a deployment's own
+ * configuration is the worse surprise.
+ */
+export function difficultyIsFree(base: number, max: number): boolean {
+    return Math.min(base, max) <= 0;
+}
+
 export function check(
     challenge: string,
     nonce: string,
