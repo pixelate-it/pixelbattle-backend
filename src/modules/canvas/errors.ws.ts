@@ -1,13 +1,20 @@
 import { ErrorCode } from "@proto";
 import { WebSocketError } from "@core/errors";
 
+export interface CanvasWindow {
+    width: number;
+    height: number;
+    minX: number;
+    minY: number;
+}
+
 export class PixelOutOfBoundsError extends WebSocketError {
     public statusCode = ErrorCode.ERROR_CODE_PIXEL_OUT_OF_BOUNDS;
     public critical = false;
 
-    constructor(max: number) {
+    constructor(window: CanvasWindow) {
         super();
-        this.data = { max };
+        this.data = { bounds: window };
     }
 }
 

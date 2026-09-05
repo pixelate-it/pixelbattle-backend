@@ -441,7 +441,7 @@ export function disposeSocketState(state: SocketState) {
 export function buildError(err: WebSocketError) {
     const payload: any = { code: err.statusCode };
     if (err.data?.until) payload.cooldown = { until: err.data.until };
-    if (err.data?.max) payload.bounds = { max: err.data.max };
+    if (err.data?.bounds) payload.bounds = err.data.bounds;
     /* Length-checked rather than truthiness-checked: `details` is a oneof, so
      * setting an empty palette would still claim that branch and tell the
      * client its season allows no colors at all. */

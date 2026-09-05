@@ -184,9 +184,12 @@ export const pixel: WebSocketOperation = {
         )
             throw new Error("Invalid pixel data");
         if (!connection.app.canvas.contains(x, y))
-            throw new PixelOutOfBoundsError(
-                connection.app.canvas.width * connection.app.canvas.height - 1,
-            );
+            throw new PixelOutOfBoundsError({
+                width: connection.app.canvas.width,
+                height: connection.app.canvas.height,
+                minX: connection.app.canvas.minX,
+                minY: connection.app.canvas.minY,
+            });
 
         /* No second existence check here. The bounds test above is the whole
          * question - `pixels` holds an entry only for a pixel somebody has
