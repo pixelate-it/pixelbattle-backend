@@ -47,12 +47,19 @@ export const CANVAS_TOPIC = "canvas";
  * How often every socket's outbound queue is measured.
  *
  * One walk over the connections, which is precisely the shape the fanout gave
- * up - so it runs on a clock of its own rather than on a frame. A second is
- * short next to how long a queue takes to fill (a client that has stopped
- * reading accumulates one broadcast tick at a time, and the tick is 20-odd
- * bytes) and long next to how often it costs anything.
+ * up - so it runs on a clock of its own rather than on a frame, and costs one
+ * cheap getter per client rather than anything scaling with placement volume.
+ *
+ * Short against the fastest observed fill: a client that has stopped reading
+ * crossed the 64 KiB limit in two broadcast ticks (~100ms) in the trace that
+ * motivated `peakBuffered` at all. A queue can still overflow and be closed
+ * between two samples - that gap is real and not fully closeable without
+ * measuring on every write, which would reintroduce the per-client loop the
+ * topic-publish fanout exists to avoid (BENCHMARKS.md §8-9) - but a shorter
+ * tick shrinks the window a lot for little cost, since this loop does no work
+ * beyond the getter itself.
  */
-const BUFFER_SAMPLE_MS = 1000;
+const BUFFER_SAMPLE_MS = 200;
 
 /**
  * How much of `maxBufferedBytes` a socket must have been seen holding for its
@@ -97,38 +104,63 @@ async function resolveUser(app: FastifyInstance, cookieHeader: string | null) {
     }
 }
 
+/**
+ * Warns at boot about a PoW config that silently defeats itself, sharing the
+ * one shape both checks below need: log the fields that explain why, once,
+ * under the given event name.
+ */
+function warnMisconfig(
+    app: FastifyInstance,
+    triggered: boolean,
+    event: string,
+    fields: Record<string, number>,
+) {
+    if (triggered) app.log.warn(fields, event);
+    return triggered;
+}
+
 export const websocket = fp(
     async function websocket(app) {
-        if (
+        warnMisconfig(
+            app,
             pow.tierThresholdIsUnconditional(
                 config.security.pow.lockoutTierThreshold,
-            )
-        ) {
-            app.log.warn(
-                { threshold: config.security.pow.lockoutTierThreshold },
-                "pow.lockout_tier_threshold_unconditional",
-            );
-        }
+            ),
+            "pow.lockout_tier_threshold_unconditional",
+            { threshold: config.security.pow.lockoutTierThreshold },
+        );
 
         /* The louder of the two, and the one that was missing: a difficulty of
-         * zero accepts any nonce at all, so the handshake stops asking for
-         * anything and every bot in front of it connects for free. Nothing
-         * about a running server looks different, which is why it is said out
-         * loud here. */
-        if (
-            pow.difficultyIsFree(
-                config.security.pow.baseDifficulty,
-                config.security.pow.maxDifficulty,
-            )
-        ) {
-            app.log.warn(
-                {
-                    base: config.security.pow.baseDifficulty,
-                    max: config.security.pow.maxDifficulty,
-                },
-                "pow.difficulty_accepts_any_nonce",
+         * zero (or, by the same effect, a misconfigured negative one) accepts
+         * any nonce at all, so the handshake stops asking for anything and
+         * every bot in front of it connects for free. Nothing about a running
+         * server looks different, which is why it is said out loud here -
+         * and in production it refuses to boot rather than run a socket
+         * server whose door has no lock, the same way a missing DATABASE or
+         * JWT key already fails fast instead of serving traffic in a state
+         * nobody would choose on purpose. Dev/test stay a warning: a laptop
+         * with PoW turned off on purpose is a normal thing to want locally. */
+        const difficultyFree = pow.difficultyIsFree(
+            config.security.pow.baseDifficulty,
+            config.security.pow.maxDifficulty,
+        );
+        const difficultyFields = {
+            base: config.security.pow.baseDifficulty,
+            max: config.security.pow.maxDifficulty,
+        };
+        if (difficultyFree && process.env.NODE_ENV === "production") {
+            app.log.error(difficultyFields, "pow.difficulty_accepts_any_nonce");
+            throw new Error(
+                "Refusing to start: POW_BASE_DIFFICULTY/POW_MAX_DIFFICULTY " +
+                    "leave the proof-of-work handshake accepting any nonce.",
             );
         }
+        warnMisconfig(
+            app,
+            difficultyFree,
+            "pow.difficulty_accepts_any_nonce",
+            difficultyFields,
+        );
 
         const server = Bun.serve<SocketState, never>({
             port: config.socketPort,
@@ -177,14 +209,18 @@ export const websocket = fp(
                  *
                  * A lockout expiring between this test and admit()'s own leaves
                  * a signed-in player on an anonymous socket, since identity is
-                 * fixed at the upgrade and cannot be filled in afterwards. Both
-                 * calls are synchronous and nothing awaits between them, so the
-                 * window is microseconds against a lockout of at least five
-                 * seconds - and it lands on the path that already exists for
-                 * exactly this state: the first placement is refused as
-                 * unauthenticated, the client refreshes its token and comes
-                 * back on CLIENT_REAUTH. One wasted click, bounded, on an event
-                 * far rarer than the cookie expiry that path was written for. */
+                 * fixed at the upgrade and cannot be filled in afterwards. The
+                 * window is not "microseconds" - admit() only runs once the
+                 * WebSocket upgrade handshake completes, a real round trip on
+                 * the wire, not a synchronous continuation of this check - but
+                 * it lands on the path that already exists for exactly this
+                 * state: the first placement is refused as unauthenticated
+                 * (the cookie was valid all along, so the client's own refresh
+                 * succeeds at once), the client refreshes its token and comes
+                 * back on CLIENT_REAUTH. One wasted click, bounded, on a
+                 * lockout expiry raced against a handshake - rarer than the
+                 * cookie expiry that path was written for, and no slower to
+                 * recover from. */
                 const { user, auth } = ipLockout.isLockedOut(ip)
                     ? { user: null, auth: null }
                     : await resolveUser(app, request.headers.get("cookie"));
@@ -269,11 +305,12 @@ export const websocket = fp(
                      * went 0 -> 590 -> 66136 over two writes, the server closed
                      * the socket for crossing its 65536 limit, and the number
                      * this handler saw was 0. The condition could not be met,
-                     * so the log line and the counter were both dead. */
-                    const buffered = Math.max(
-                        state.peakBuffered,
-                        ws.getBufferedAmount(),
-                    );
+                     * so the log line and the counter were both dead. Calling
+                     * it here again would read the same zero for the same
+                     * reason, so `state.peakBuffered` - the sampler's last
+                     * reading for this socket, not an all-time high - is the
+                     * only figure worth asking. */
+                    const buffered = state.peakBuffered;
                     if (buffered >= backpressureWarnAt) {
                         metrics.ws.backpressureDrops.inc();
                         app.log.warn(
@@ -351,10 +388,23 @@ export const websocket = fp(
                 const buffered = socket.getBufferedAmount();
 
                 if (buffered > most) most = buffered;
-                if (buffered > socket.data.peakBuffered)
-                    socket.data.peakBuffered = buffered;
+
+                /* Overwritten, not ratcheted: `peakBuffered` is "as of the
+                 * last tick", not an all-time high. Ratcheting would leave one
+                 * transient spike inflating this socket's figure for every
+                 * tick afterwards, including the one a completely unrelated
+                 * close reads at the end of a long, otherwise healthy
+                 * connection - see the doc comment on `SocketState.peakBuffered`. */
+                socket.data.peakBuffered = buffered;
             }
 
+            // The process-wide gauge (`ws_buffered_bytes_max`, below) and the
+            // per-socket figure above are both "as of the last tick" and nothing
+            // more - neither is, or should become, an all-time maximum. Do not
+            // derive one from the other; they answer different questions ("how
+            // backed up is the worst client right now" vs. "how backed up was
+            // *this* client a moment ago") and conflating them reintroduces the
+            // same staleness bug on whichever one loses its own sampling.
             bufferedMax = most;
         }, BUFFER_SAMPLE_MS);
 

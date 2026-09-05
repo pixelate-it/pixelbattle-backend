@@ -30,7 +30,10 @@ export function getDifficulty(signals: DifficultySignals): number {
         difficulty += 1;
     if (signals.recentLockouts >= pow.lockoutTierThreshold) difficulty += 1;
 
-    return Math.min(difficulty, pow.maxDifficulty);
+    /* Floored at 0: a misconfigured negative `baseDifficulty` or
+     * `maxDifficulty` must read the same as a difficulty of zero (no work
+     * required), not as a value `check()` cannot even evaluate. */
+    return Math.max(0, Math.min(difficulty, pow.maxDifficulty));
 }
 
 /**
@@ -75,7 +78,12 @@ export function check(
     const hasher = new Bun.CryptoHasher("sha256");
     const hash = hasher.update(challenge).update(nonce).digest("hex");
 
-    return hash.startsWith("0".repeat(difficulty));
+    /* Clamped defensively, not just trusted to arrive non-negative:
+     * `String.repeat` throws on a negative count, and a negative difficulty
+     * (a misconfigured `POW_BASE_DIFFICULTY`/`POW_MAX_DIFFICULTY`, however
+     * `getDifficulty` is meant to prevent it) must fail open the same way a
+     * difficulty of 0 does, not throw and refuse every handshake outright. */
+    return hash.startsWith("0".repeat(Math.max(0, difficulty)));
 }
 
 export function generate() {
