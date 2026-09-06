@@ -1,16 +1,16 @@
 import type { FastifyInstance } from "fastify";
 import { config } from "@core/config";
 import { toJsonb } from "@core/database";
-import { LagMonitor, snowflake } from "@utils";
+import { LagMonitor, SerialQueue, snowflake } from "@utils";
 import { broadcast } from "@core/websocket";
 import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
 import {
+    resetReplaySessions,
     revertPixels,
     type CanvasAnchor,
     type CanvasService,
 } from "@modules/canvas";
 import { systemAuthorFor, type ModeStopBehaviour } from "@modules/modes";
-import { resetHistorySessions } from "@modules/canvas/routes/get-history.route";
 import { GameStatus, type GameModeConfig, type MongoGame } from "./entity";
 import type { ModeId } from "@shared";
 import { EventStatus, GameEvents } from "./discord";
@@ -116,13 +116,11 @@ export class GameService {
      * idiom exists for a JSONB array the way there is for `status`. Serial
      * ordering is what keeps two concurrent calls from one reading the other
      * clean out from under it; see exclusive() on CanvasService for the same
-     * pattern. */
-    private modesTail: Promise<unknown> = Promise.resolve();
+     * pattern - backed by the same shared SerialQueue for that reason. */
+    private readonly modesQueue = new SerialQueue();
 
     private serializeModeChange<T>(task: () => Promise<T>): Promise<T> {
-        const run = this.modesTail.then(task, task);
-        this.modesTail = run.catch(() => {});
-        return run;
+        return this.modesQueue.run(task);
     }
 
     /**
@@ -498,7 +496,7 @@ export class GameService {
 
         /* Time-travel cursors point at the previous season's recording, and
          * their cached frames are of a canvas that no longer exists. */
-        resetHistorySessions();
+        resetReplaySessions();
 
         /* Clients first: events.update() can sit on a 429 back-off for up to
          * ten seconds, and nobody should wait on Discord to learn the season

@@ -2,33 +2,7 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
 import { GameStatus } from "@modules/game";
-import { ReplaySession } from "../replay";
-
-/**
- * One cursor per recording, kept between requests.
- *
- * A scrubber issues a stream of nearby timestamps, and a cursor that survives
- * makes each of those an incremental step instead of a replay from byte 0.
- * Only a couple are held: each carries checkpoint snapshots of the canvas.
- */
-const MAX_SESSIONS = 2;
-const sessions = new Map<string, ReplaySession>();
-
-function sessionFor(filename: string) {
-    let session = sessions.get(filename);
-
-    if (!session) {
-        session = ReplaySession.open(filename);
-        sessions.set(filename, session);
-
-        // Insertion order, so the least recently opened goes first.
-        if (sessions.size > MAX_SESSIONS) {
-            sessions.delete(sessions.keys().next().value!);
-        }
-    }
-
-    return session;
-}
+import { getReplaySession } from "../replay";
 
 export const getHistory: RouteOptions<
     Server,
@@ -83,7 +57,7 @@ export const getHistory: RouteOptions<
 
         if (!filename) throw new EntityNotFoundError("recording");
 
-        const png = await sessionFor(filename).render(request.query.at);
+        const png = await getReplaySession(filename).render(request.query.at);
 
         return (
             response
@@ -101,8 +75,3 @@ export const getHistory: RouteOptions<
         );
     },
 };
-
-/** Drops every cursor. Called when a season starts on top of the old one. */
-export function resetHistorySessions() {
-    sessions.clear();
-}

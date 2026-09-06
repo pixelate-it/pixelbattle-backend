@@ -15,6 +15,7 @@ import { config } from "@core/config";
 import { CanvasService } from "./service";
 import { RecordingService, type RecordingMeta } from "./record";
 import { revertPixels } from "./revert";
+import { RollbackRecordingChangedError } from "./errors";
 
 /* Same trick as record.test.ts: CanvasService.create() arms two intervals and
  * renders a PNG, none of which any of this needs. */
@@ -383,5 +384,317 @@ describe("rollback compaction", () => {
             { x: 1, y: 1, author: BOT },
             { x: 1, y: 1, author: null },
         ]);
+    });
+
+    /**
+     * `roll()` reuses the same `RecordingService` instance for the next
+     * season rather than handing back a new one - it mutates `this.filename`
+     * in place. A compacting rollback's plan phase is unlocked and can take
+     * seconds, so nothing stops a season boundary from landing inside that
+     * window: a caller still holding the pre-rollover filename would
+     * otherwise have `compact()` rewrite the *new* season's recording using
+     * `since`/`until` that only ever meant something for the old one.
+     */
+    test("refuses to compact a file it is no longer holding", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+        canvas.recording = recording;
+
+        await paint(canvas, NOW - 30 * 60_000, [
+            { x: 1, y: 1, color: 0x000000, author: BOT },
+        ]);
+
+        const staleFilename = recording.filename!;
+        setSystemTime(new Date(NOW));
+
+        // A season rollover, exactly as `GameService.start()` performs one.
+        await canvas.exclusive(() =>
+            recording!.roll({ ...meta(), gameId: 2n, name: "Season 2" }),
+        );
+
+        expect(recording.filename).not.toBe(staleFilename);
+
+        await expect(
+            recording.compact(BOT, NOW - HOUR, 100, staleFilename),
+        ).rejects.toThrow(RollbackRecordingChangedError);
+
+        // The guard fires before any bytes move - the new season's own file
+        // is untouched by a plan that was never about it.
+        expect(await placements(recording.filename!)).toEqual([]);
+    });
+
+    /**
+     * The end-to-end shape two overlapping rollbacks take through
+     * `revertPixels()`. Not adversarial timing on its own - `Promise.all`
+     * against fast, in-memory I/O tends to serialise the two calls' plan
+     * phases without any help, which is exactly why the *forced* interleaving
+     * below exists too - but this is what production traffic actually looks
+     * like, and it must keep producing a clean result.
+     */
+    test("two concurrent compacting rollbacks don't corrupt each other's untouched data", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+        canvas.recording = recording;
+
+        const BOT_A = 66n;
+        const BOT_B = 77n;
+
+        await paint(canvas, NOW - 3 * HOUR, [
+            { x: 1, y: 1, color: 0x112233, author: HUMAN },
+        ]);
+        await paint(canvas, NOW - 30 * 60_000, [
+            { x: 2, y: 2, color: 0x000000, author: BOT_A },
+            { x: 3, y: 3, color: 0x000000, author: BOT_B },
+        ]);
+
+        const filename = recording.filename!;
+        setSystemTime(new Date(NOW));
+
+        const app = { canvas } as unknown as FastifyInstance;
+
+        const [outcomeA, outcomeB] = await Promise.all([
+            revertPixels(app, BOT_A, NOW - HOUR, filename, true, {
+                compact: true,
+            }),
+            revertPixels(app, BOT_B, NOW - HOUR, filename, true, {
+                compact: true,
+            }),
+        ]);
+
+        expect(outcomeA.removed).toBe(1);
+        expect(outcomeB.removed).toBe(1);
+
+        expect(await placements(filename)).toEqual([
+            { x: 1, y: 1, author: HUMAN },
+        ]);
+
+        expect(canvas.getColor(1, 1)).toBe(0x112233);
+        expect(canvas.getColor(2, 2)).toBe(0xffffff);
+        expect(canvas.getColor(3, 3)).toBe(0xffffff);
+    });
+
+    /**
+     * The raw hazard `exclusiveCompaction` exists to rule out, reproduced
+     * deterministically rather than left to `Promise.all` scheduling (the
+     * test above passes even without the fix, in-process, since nothing here
+     * makes the two plans' timing overlap by accident - production has real
+     * disk I/O between capturing `until` and using it, which is exactly the
+     * gap this closes).
+     *
+     * Both rollbacks' `until` is captured against the *same* file layout -
+     * both moderators' requests land before either has compacted, which is
+     * ordinary timing, not a corner case. Rollback A's compaction then runs
+     * and reshapes the file, and only *after that* does a brand-new,
+     * legitimate placement by rollback B's own offender land - one B's plan
+     * never saw, since it did not exist yet when the plan was computed.
+     * `compact(BOT_B, since, untilB)`, called with a `until` from before any
+     * of this happened, can no longer tell "past the plan" from "before it":
+     * the new placement gets swept into the filter and silently erased,
+     * while the canvas - never touched by any of this - goes on showing it.
+     * This is the call `revert.ts` never makes any more without going
+     * through `exclusiveCompaction` first.
+     */
+    test("a stale `until` from a since-reshaped file corrupts an unrelated compaction", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+        canvas.recording = recording;
+
+        const BOT_A = 66n;
+        const BOT_B = 77n;
+        const since = NOW - HOUR;
+
+        await paint(canvas, NOW - 30 * 60_000, [
+            { x: 2, y: 2, color: 0x000000, author: BOT_A },
+        ]);
+
+        setSystemTime(new Date(NOW));
+
+        // Both moderators' requests plan against the file as it stands right
+        // now - neither has compacted anything yet.
+        const untilA = recording.length;
+        const untilB = recording.length;
+        const filename = recording.filename!;
+
+        // Rollback A runs first and reshapes the file.
+        const resultA = await recording.compact(BOT_A, since, untilA, filename);
+        expect(resultA.removed).toBe(1);
+
+        // Only now, after A's rewrite, does BOT_B place something new - never
+        // seen by either plan, and entirely unrelated to what either
+        // rollback was asked to look at.
+        await paint(canvas, NOW - 1000, [
+            { x: 4, y: 4, color: 0x445566, author: BOT_B },
+        ]);
+
+        // Rollback B runs next, with its stale, pre-reshape `untilB`.
+        const resultB = await recording.compact(BOT_B, since, untilB, filename);
+
+        // The bug: BOT_B's brand-new placement, which neither plan ever
+        // evaluated, gets caught by the filter anyway and reported removed.
+        expect(resultB.removed).toBe(1);
+        expect(await placements(recording.filename!)).toEqual([]);
+    });
+
+    /**
+     * The same sequence as above, but run the way `revert.ts` actually does
+     * it: `until` captured *inside* `exclusiveCompaction`, fresh for each
+     * rollback, rather than snapshotted up front. `exclusiveCompaction`'s own
+     * ordering guarantee (see its own test below) is what makes B's `until`
+     * always reflect whatever the file actually holds by the time B's ticket
+     * runs - A's compaction included - so there is no stale boundary left to
+     * misread.
+     */
+    test("capturing `until` inside the ticket avoids the same corruption", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+        canvas.recording = recording;
+
+        const BOT_A = 66n;
+        const BOT_B = 77n;
+        const since = NOW - HOUR;
+
+        await paint(canvas, NOW - 30 * 60_000, [
+            { x: 2, y: 2, color: 0x000000, author: BOT_A },
+        ]);
+
+        setSystemTime(new Date(NOW));
+
+        const rollback = (offender: bigint) =>
+            recording!.exclusiveCompaction(async () => {
+                const until = recording!.length;
+                return recording!.compact(
+                    offender,
+                    since,
+                    until,
+                    recording!.filename!,
+                );
+            });
+
+        // Queued back to back, exactly as two overlapping requests would -
+        // the ticket, not caller ordering, is what has to keep B behind A.
+        const first = rollback(BOT_A);
+        const second = rollback(BOT_B);
+
+        // BOT_B's new placement lands while A's ticket is still (or already)
+        // held - it does not matter which, since B's own `until` is only
+        // ever read once B's turn actually comes.
+        await paint(canvas, NOW - 1000, [
+            { x: 4, y: 4, color: 0x445566, author: BOT_B },
+        ]);
+
+        const [resultA, resultB] = await Promise.all([first, second]);
+
+        expect(resultA.removed).toBe(1); // (2,2)
+        // (4,4) is BOT_B's own recent work, correctly seen and removed by
+        // B's *own* rollback - not a stray erasure of something neither plan
+        // ever looked at.
+        expect(resultB.removed).toBe(1);
+        expect(await placements(recording.filename!)).toEqual([]);
+    });
+
+    /**
+     * `compact()` archives the old file with a hard link, not a rename - a
+     * rename would have to move the original out of the way *before* the
+     * rewrite can take its place, and between those two renames the path
+     * briefly names nothing at all. A reader that has no reason to go
+     * through `exclusiveCompaction` at all - a mode being switched off, a
+     * history scrub reading an ended season - can open exactly then and get
+     * a bare ENOENT instead of the file it asked for. A hard link never
+     * touches the original path, so the only thing that has to be atomic is
+     * the final swap, and `rename` onto an existing destination already is
+     * one on POSIX: this is what makes that true rather than assumed.
+     */
+    test("a concurrent reader never sees the path go missing during the swap", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+        canvas.recording = recording;
+
+        await paint(canvas, NOW - 30 * 60_000, [
+            { x: 1, y: 1, color: 0x000000, author: BOT },
+        ]);
+
+        const filepath = join(dir, recording.filename!);
+        setSystemTime(new Date(NOW));
+
+        let sawMissing = false;
+        let stop = false;
+
+        // Hammers the path with opens for as long as the compaction below
+        // takes - a mode-stop revert's own unlocked read, standing in for
+        // whichever caller does not go through the ticket.
+        const hammer = (async () => {
+            while (!stop) {
+                try {
+                    await readFile(filepath);
+                } catch (err) {
+                    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+                        sawMissing = true;
+                        break;
+                    }
+                }
+            }
+        })();
+
+        await recording.compact(
+            BOT,
+            NOW - 3_600_000,
+            recording.length,
+            recording.filename!,
+        );
+        stop = true;
+        await hammer;
+
+        expect(sawMissing).toBe(false);
+    });
+});
+
+describe("RecordingService.exclusiveCompaction", () => {
+    test("runs tasks strictly one after another, never overlapping", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+
+        const order: string[] = [];
+
+        const first = recording.exclusiveCompaction(async () => {
+            order.push("first start");
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            order.push("first end");
+        });
+
+        // Queued immediately after, without waiting on `first` - the ticket
+        // itself is what has to hold this back, not the caller awaiting in
+        // order.
+        const second = recording.exclusiveCompaction(async () => {
+            order.push("second start");
+            order.push("second end");
+        });
+
+        await Promise.all([first, second]);
+
+        expect(order).toEqual([
+            "first start",
+            "first end",
+            "second start",
+            "second end",
+        ]);
+    });
+
+    test("a throwing task doesn't wedge the queue for the next one", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+
+        const failing = recording.exclusiveCompaction(async () => {
+            throw new Error("boom");
+        });
+
+        let ranAfterFailure = false;
+        const after = recording.exclusiveCompaction(async () => {
+            ranAfterFailure = true;
+        });
+
+        await expect(failing).rejects.toThrow("boom");
+        await after;
+
+        expect(ranAfterFailure).toBe(true);
     });
 });

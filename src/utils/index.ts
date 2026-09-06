@@ -5,6 +5,7 @@ export * as webhook from "./webhook";
 
 export * from "./lag";
 export * from "./metrics";
+export * from "./serial-queue";
 
 export * as pow from "./pow";
 export * as translate from "./translate";

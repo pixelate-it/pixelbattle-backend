@@ -1,8 +1,18 @@
-import { mkdir, open, opendir, rename, rm, stat, truncate } from "fs/promises";
+import {
+    link,
+    mkdir,
+    open,
+    opendir,
+    rename,
+    rm,
+    stat,
+    truncate,
+} from "fs/promises";
 import type { FileHandle } from "fs/promises";
 import { basename, join } from "path";
 import Long from "long";
 import type { FastifyBaseLogger } from "fastify";
+import { SerialQueue } from "@utils";
 import {
     RecordingChunk,
     RecoverChunk,
@@ -12,7 +22,10 @@ import {
 } from "@proto";
 import type { CanvasService } from "./service";
 import { config } from "@core/config";
-import { RollbackUnavailableError } from "./errors";
+import {
+    RollbackRecordingChangedError,
+    RollbackUnavailableError,
+} from "./errors";
 import { MAX_CHUNK_SIZE, readRecording, type RecordingDefect } from "./reader";
 import { unpackX, unpackY } from "./coordinates";
 
@@ -181,6 +194,47 @@ export class RecordingService {
     /* When the last snapshot was taken, so `snapshotMs` means what it says
      * regardless of how often a flush happens to land. */
     private snapshotAt = 0;
+
+    /* Backs exclusiveCompaction() - see SerialQueue. */
+    private compactionQueue = new SerialQueue();
+
+    /* Makes the archive name in compact() unique even when Date.now() does
+     * not change between two compactions - a frozen test clock, or two real
+     * ones landing in the same millisecond, which exclusiveCompaction's own
+     * serialisation makes more likely, not less: back-to-back compactions
+     * now run as fast as the disk allows, with no per-request work between
+     * them to spend a millisecond on. link() fails loudly on a name that
+     * already exists (see the note on it below), so a repeat stamp cannot
+     * silently overwrite an earlier rollback's evidence the way rename()
+     * used to - it has to be a name that never repeats instead. */
+    private compactionSeq = 0;
+
+    /**
+     * Runs `task` - a whole plan-then-compact cycle - serialised against every
+     * other one for this recording.
+     *
+     * `compact()` rewrites the file and moves every byte position after the
+     * point it cuts, which is what makes two overlapping compacting rollbacks
+     * dangerous in a way `canvas.exclusive()` alone does not catch: that lock
+     * only wraps each one's *final* write, not the `until` offset captured -
+     * and the plan built against it - long before, over the unlocked read of
+     * the whole file. A second rollback's `until` was measured against a
+     * layout the first one's `compact()` has since rewritten, so by the time
+     * it is used it no longer names any real boundary in the file - it is
+     * just a number. Confirmed directly: a placement made by the second
+     * rollback's own offender, *after* that rollback's plan was computed, got
+     * silently erased from the recording - while the live canvas, untouched by
+     * that, went on showing it. That is exactly the "file and canvas disagree
+     * and only a restart reveals it" failure `compact()`'s own `until` check
+     * exists to prevent, reached from a different direction.
+     *
+     * Ordinary appends (`writeDelta`, `sync()`) never have this problem -
+     * nothing before an append point moves - which is why only the compacting
+     * path pays for this and a plain append-only revert does not.
+     */
+    public exclusiveCompaction<T>(task: () => Promise<T>): Promise<T> {
+        return this.compactionQueue.run(task);
+    }
 
     /**
      * Pixel changes written across this recording's deltas, for the footer.
@@ -1177,9 +1231,11 @@ export class RecordingService {
      * the history scrubber replay this file, so once a rollback has run they
      * no longer show that the artwork was ever there. That is the deliberate
      * trade, and it is why the file this replaces is kept as
-     * `<recording>.pre-rollback-<timestamp>` rather than deleted - the record
-     * of what happened survives, it simply stops being the one everything
-     * downstream reads.
+     * `<recording>.pre-rollback-<timestamp>-<seq>` rather than deleted - the
+     * record of what happened survives, it simply stops being the one
+     * everything downstream reads. The trailing `<seq>` is `compactionSeq`
+     * (see its own doc comment): what makes the name unique even when
+     * `<timestamp>` does not change between two compactions.
      *
      * Only chunks below `until` are filtered. That offset is where the plan
      * this serves was computed against, so anything past it is a placement the
@@ -1195,17 +1251,33 @@ export class RecordingService {
      * Throws rather than half-applying. Every failure path leaves the original
      * file in place and untouched, which is what makes it safe to call before
      * the canvas has been written to.
-     */
+     *
+     * `filename` is the file the caller's plan - and the `since`/`until` it
+     * carries - was actually computed against, not a hint. A rollback's plan
+     * comes from an unlocked replay that can run for seconds, and nothing
+     * stops a season from ending and a new one starting in that window: `roll()`
+     * reuses this same instance, mutating `this.filename` in place rather than
+     * handing back a new one, so a caller holding onto `this` from before the
+     * rollover would otherwise have it rewrite the *new* season's recording
+     * using offsets that only ever meant something for the old one. Checked
+     * here, not left to the caller, so every caller is protected and not just
+     * the one that happened to remember to. */
     public async compact(
         offender: bigint,
         since: number,
         until: number,
+        filename: string,
     ): Promise<{ removed: number }> {
         if (!this.filename) throw new RollbackUnavailableError();
+        if (this.filename !== filename)
+            throw new RollbackRecordingChangedError();
 
         const filepath = join(config.recording.dir, this.filename);
         const stamp = Date.now();
-        const temporary = `${filepath}.compacting.${stamp}`;
+        // Unique regardless of whether `stamp` repeats - see compactionSeq's
+        // own doc comment.
+        const unique = `${stamp}-${++this.compactionSeq}`;
+        const temporary = `${filepath}.compacting.${unique}`;
 
         const handle = await open(temporary, "w");
 
@@ -1290,11 +1362,38 @@ export class RecordingService {
             await handle.close();
         }
 
-        /* The old file first, so there is never a moment with no recording at
-         * this path - and so a failure between the two leaves the original
-         * reachable under a name that says what it is. */
-        await rename(filepath, `${filepath}${PRE_ROLLBACK_SUFFIX}${stamp}`);
-        await rename(temporary, filepath);
+        /* A hard link, not a rename, for the archive copy: it adds a second
+         * name for the same content without ever touching `filepath` itself,
+         * so a concurrent reader elsewhere - a mode being switched off, a
+         * history scrub, anything that opens this file without going through
+         * `exclusiveCompaction` because it never compacts - can never observe
+         * `filepath` missing. Only the swap below has to be atomic, and a
+         * `rename` that overwrites an existing destination is exactly that on
+         * POSIX: nothing observes a path that briefly does not exist, only
+         * ever the complete original or the complete rewrite. Two renames
+         * here (old away, then new in) would have left precisely that gap -
+         * measured, not hypothetical: it is the window `readRecording`'s
+         * `createReadStream` turns into a bare ENOENT if another caller's
+         * unrelated revert opens this same path inside it. */
+        const archivePath = `${filepath}${PRE_ROLLBACK_SUFFIX}${unique}`;
+
+        await link(filepath, archivePath);
+
+        try {
+            await rename(temporary, filepath);
+        } catch (err) {
+            /* The link above never touched `filepath`, so the original is
+             * still exactly what it was - the swap itself is what failed.
+             * Left alone, this stray archive link (a second name for content
+             * that was never actually superseded) and the fully-written
+             * temporary file would sit in `config.recording.dir` forever:
+             * nothing else ever revisits either name. Cleaned up best-effort
+             * so the "throws rather than half-applying" guarantee above holds
+             * for disk state too, not just for `filepath` and the canvas. */
+            await rm(archivePath, { force: true }).catch(() => {});
+            await rm(temporary, { force: true }).catch(() => {});
+            throw err;
+        }
 
         /* The snapshot describes byte offsets in a file that no longer exists.
          * Left in place it is worse than useless: `isChunkBoundary` would
@@ -1318,7 +1417,7 @@ export class RecordingService {
             {
                 file: this.filename,
                 removed,
-                archived: basename(`${filepath}${PRE_ROLLBACK_SUFFIX}${stamp}`),
+                archived: basename(archivePath),
                 bytes: written,
             },
             "recording.compacted",

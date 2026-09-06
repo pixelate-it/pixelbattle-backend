@@ -8,7 +8,7 @@ import {
     type Point,
 } from "./types";
 import { pack, unpackX, unpackY } from "./coordinates";
-import { translate } from "@utils";
+import { SerialQueue, translate } from "@utils";
 import { config } from "@core/config";
 import type { RecordingService } from "./record";
 
@@ -70,8 +70,8 @@ export class CanvasService {
      * did or did not already contain. */
     private dirty = true;
 
-    /* Tail of the serial task queue - see exclusive(). */
-    private tail: Promise<unknown> = Promise.resolve();
+    /* Backs exclusive() - see SerialQueue. */
+    private queue = new SerialQueue();
 
     /**
      * The canvas' top-left corner, in the coordinates every pixel is named by.
@@ -143,12 +143,7 @@ export class CanvasService {
      * through here so that cannot interleave.
      */
     public exclusive<T>(task: () => Promise<T>): Promise<T> {
-        const run = this.tail.then(task, task);
-
-        // Keep the chain alive regardless of how this task settled.
-        this.tail = run.catch(() => {});
-
-        return run;
+        return this.queue.run(task);
     }
 
     /* Allocates a fresh all-white canvas of the given size. Synchronous on
