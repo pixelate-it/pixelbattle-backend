@@ -1375,8 +1375,25 @@ export class RecordingService {
          * measured, not hypothetical: it is the window `readRecording`'s
          * `createReadStream` turns into a bare ENOENT if another caller's
          * unrelated revert opens this same path inside it. */
-        await link(filepath, `${filepath}${PRE_ROLLBACK_SUFFIX}${unique}`);
-        await rename(temporary, filepath);
+        const archivePath = `${filepath}${PRE_ROLLBACK_SUFFIX}${unique}`;
+
+        await link(filepath, archivePath);
+
+        try {
+            await rename(temporary, filepath);
+        } catch (err) {
+            /* The link above never touched `filepath`, so the original is
+             * still exactly what it was - the swap itself is what failed.
+             * Left alone, this stray archive link (a second name for content
+             * that was never actually superseded) and the fully-written
+             * temporary file would sit in `config.recording.dir` forever:
+             * nothing else ever revisits either name. Cleaned up best-effort
+             * so the "throws rather than half-applying" guarantee above holds
+             * for disk state too, not just for `filepath` and the canvas. */
+            await rm(archivePath, { force: true }).catch(() => {});
+            await rm(temporary, { force: true }).catch(() => {});
+            throw err;
+        }
 
         /* The snapshot describes byte offsets in a file that no longer exists.
          * Left in place it is worse than useless: `isChunkBoundary` would
@@ -1400,9 +1417,7 @@ export class RecordingService {
             {
                 file: this.filename,
                 removed,
-                archived: basename(
-                    `${filepath}${PRE_ROLLBACK_SUFFIX}${unique}`,
-                ),
+                archived: basename(archivePath),
                 bytes: written,
             },
             "recording.compacted",
