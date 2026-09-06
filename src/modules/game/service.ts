@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { config } from "@core/config";
 import { toJsonb } from "@core/database";
-import { LagMonitor, snowflake } from "@utils";
+import { LagMonitor, SerialQueue, snowflake } from "@utils";
 import { broadcast } from "@core/websocket";
 import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
 import {
@@ -116,13 +116,11 @@ export class GameService {
      * idiom exists for a JSONB array the way there is for `status`. Serial
      * ordering is what keeps two concurrent calls from one reading the other
      * clean out from under it; see exclusive() on CanvasService for the same
-     * pattern. */
-    private modesTail: Promise<unknown> = Promise.resolve();
+     * pattern - backed by the same shared SerialQueue for that reason. */
+    private readonly modesQueue = new SerialQueue();
 
     private serializeModeChange<T>(task: () => Promise<T>): Promise<T> {
-        const run = this.modesTail.then(task, task);
-        this.modesTail = run.catch(() => {});
-        return run;
+        return this.modesQueue.run(task);
     }
 
     /**

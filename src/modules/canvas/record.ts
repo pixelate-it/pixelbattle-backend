@@ -1228,9 +1228,11 @@ export class RecordingService {
      * the history scrubber replay this file, so once a rollback has run they
      * no longer show that the artwork was ever there. That is the deliberate
      * trade, and it is why the file this replaces is kept as
-     * `<recording>.pre-rollback-<timestamp>` rather than deleted - the record
-     * of what happened survives, it simply stops being the one everything
-     * downstream reads.
+     * `<recording>.pre-rollback-<timestamp>-<seq>` rather than deleted - the
+     * record of what happened survives, it simply stops being the one
+     * everything downstream reads. The trailing `<seq>` is `compactionSeq`
+     * (see its own doc comment): what makes the name unique even when
+     * `<timestamp>` does not change between two compactions.
      *
      * Only chunks below `until` are filtered. That offset is where the plan
      * this serves was computed against, so anything past it is a placement the
