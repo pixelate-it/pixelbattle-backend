@@ -182,6 +182,41 @@ export class RecordingService {
      * regardless of how often a flush happens to land. */
     private snapshotAt = 0;
 
+    /* Tail of the compacting-rollback queue - see exclusiveCompaction(). */
+    private compactionTail: Promise<unknown> = Promise.resolve();
+
+    /**
+     * Runs `task` - a whole plan-then-compact cycle - serialised against every
+     * other one for this recording.
+     *
+     * `compact()` rewrites the file and moves every byte position after the
+     * point it cuts, which is what makes two overlapping compacting rollbacks
+     * dangerous in a way `canvas.exclusive()` alone does not catch: that lock
+     * only wraps each one's *final* write, not the `until` offset captured -
+     * and the plan built against it - long before, over the unlocked read of
+     * the whole file. A second rollback's `until` was measured against a
+     * layout the first one's `compact()` has since rewritten, so by the time
+     * it is used it no longer names any real boundary in the file - it is
+     * just a number. Confirmed directly: a placement made by the second
+     * rollback's own offender, *after* that rollback's plan was computed, got
+     * silently erased from the recording - while the live canvas, untouched by
+     * that, went on showing it. That is exactly the "file and canvas disagree
+     * and only a restart reveals it" failure `compact()`'s own `until` check
+     * exists to prevent, reached from a different direction.
+     *
+     * Ordinary appends (`writeDelta`, `sync()`) never have this problem -
+     * nothing before an append point moves - which is why only the compacting
+     * path pays for this and a plain append-only revert does not.
+     */
+    public exclusiveCompaction<T>(task: () => Promise<T>): Promise<T> {
+        const run = this.compactionTail.then(task, task);
+
+        // Keep the chain alive regardless of how this task settled.
+        this.compactionTail = run.catch(() => {});
+
+        return run;
+    }
+
     /**
      * Pixel changes written across this recording's deltas, for the footer.
      *
