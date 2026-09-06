@@ -6,7 +6,7 @@ import {
     recordingPath,
     toRecordingEvents,
 } from "./reader";
-import { translate } from "@utils";
+import { SerialQueue, translate } from "@utils";
 import { EntityNotFoundError } from "@core/errors/api";
 
 /**
@@ -74,7 +74,7 @@ export class ReplaySession {
     private frames = new Map<number, Buffer>();
 
     /** Serialises seeks - two concurrent requests would corrupt the cursor. */
-    private tail: Promise<unknown> = Promise.resolve();
+    private queue = new SerialQueue();
 
     private constructor(private readonly filepath: string) {}
 
@@ -97,14 +97,7 @@ export class ReplaySession {
         const cached = this.frames.get(target);
         if (cached) return Promise.resolve(cached);
 
-        const run = this.tail.then(
-            () => this.renderExclusive(target),
-            () => this.renderExclusive(target),
-        );
-
-        this.tail = run.catch(() => {});
-
-        return run;
+        return this.queue.run(() => this.renderExclusive(target));
     }
 
     private async renderExclusive(target: number): Promise<Buffer> {

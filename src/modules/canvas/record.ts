@@ -1,8 +1,18 @@
-import { mkdir, open, opendir, rename, rm, stat, truncate } from "fs/promises";
+import {
+    link,
+    mkdir,
+    open,
+    opendir,
+    rename,
+    rm,
+    stat,
+    truncate,
+} from "fs/promises";
 import type { FileHandle } from "fs/promises";
 import { basename, join } from "path";
 import Long from "long";
 import type { FastifyBaseLogger } from "fastify";
+import { SerialQueue } from "@utils";
 import {
     RecordingChunk,
     RecoverChunk,
@@ -182,8 +192,19 @@ export class RecordingService {
      * regardless of how often a flush happens to land. */
     private snapshotAt = 0;
 
-    /* Tail of the compacting-rollback queue - see exclusiveCompaction(). */
-    private compactionTail: Promise<unknown> = Promise.resolve();
+    /* Backs exclusiveCompaction() - see SerialQueue. */
+    private compactionQueue = new SerialQueue();
+
+    /* Makes the archive name in compact() unique even when Date.now() does
+     * not change between two compactions - a frozen test clock, or two real
+     * ones landing in the same millisecond, which exclusiveCompaction's own
+     * serialisation makes more likely, not less: back-to-back compactions
+     * now run as fast as the disk allows, with no per-request work between
+     * them to spend a millisecond on. link() fails loudly on a name that
+     * already exists (see the note on it below), so a repeat stamp cannot
+     * silently overwrite an earlier rollback's evidence the way rename()
+     * used to - it has to be a name that never repeats instead. */
+    private compactionSeq = 0;
 
     /**
      * Runs `task` - a whole plan-then-compact cycle - serialised against every
@@ -209,12 +230,7 @@ export class RecordingService {
      * path pays for this and a plain append-only revert does not.
      */
     public exclusiveCompaction<T>(task: () => Promise<T>): Promise<T> {
-        const run = this.compactionTail.then(task, task);
-
-        // Keep the chain alive regardless of how this task settled.
-        this.compactionTail = run.catch(() => {});
-
-        return run;
+        return this.compactionQueue.run(task);
     }
 
     /**
@@ -1240,7 +1256,10 @@ export class RecordingService {
 
         const filepath = join(config.recording.dir, this.filename);
         const stamp = Date.now();
-        const temporary = `${filepath}.compacting.${stamp}`;
+        // Unique regardless of whether `stamp` repeats - see compactionSeq's
+        // own doc comment.
+        const unique = `${stamp}-${++this.compactionSeq}`;
+        const temporary = `${filepath}.compacting.${unique}`;
 
         const handle = await open(temporary, "w");
 
@@ -1325,10 +1344,20 @@ export class RecordingService {
             await handle.close();
         }
 
-        /* The old file first, so there is never a moment with no recording at
-         * this path - and so a failure between the two leaves the original
-         * reachable under a name that says what it is. */
-        await rename(filepath, `${filepath}${PRE_ROLLBACK_SUFFIX}${stamp}`);
+        /* A hard link, not a rename, for the archive copy: it adds a second
+         * name for the same content without ever touching `filepath` itself,
+         * so a concurrent reader elsewhere - a mode being switched off, a
+         * history scrub, anything that opens this file without going through
+         * `exclusiveCompaction` because it never compacts - can never observe
+         * `filepath` missing. Only the swap below has to be atomic, and a
+         * `rename` that overwrites an existing destination is exactly that on
+         * POSIX: nothing observes a path that briefly does not exist, only
+         * ever the complete original or the complete rewrite. Two renames
+         * here (old away, then new in) would have left precisely that gap -
+         * measured, not hypothetical: it is the window `readRecording`'s
+         * `createReadStream` turns into a bare ENOENT if another caller's
+         * unrelated revert opens this same path inside it. */
+        await link(filepath, `${filepath}${PRE_ROLLBACK_SUFFIX}${unique}`);
         await rename(temporary, filepath);
 
         /* The snapshot describes byte offsets in a file that no longer exists.
@@ -1353,7 +1382,9 @@ export class RecordingService {
             {
                 file: this.filename,
                 removed,
-                archived: basename(`${filepath}${PRE_ROLLBACK_SUFFIX}${stamp}`),
+                archived: basename(
+                    `${filepath}${PRE_ROLLBACK_SUFFIX}${unique}`,
+                ),
                 bytes: written,
             },
             "recording.compacted",

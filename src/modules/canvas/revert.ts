@@ -237,15 +237,26 @@ export async function revertPixels(
         return { pixels: applied.length, applied: true, removed };
     };
 
-    /* Only a compacting rollback needs this: `compact()` rewrites the file
-     * and moves every byte position after the point it cuts, so a second
-     * rollback's `until` - and the plan built against it, all computed
-     * unlocked, long before this point - would name a boundary that no
-     * longer exists in the file by the time it is used, if another
+    /* Only a rollback that will actually compact needs this: `compact()`
+     * rewrites the file and moves every byte position after the point it
+     * cuts, so a second rollback's `until` - and the plan built against it,
+     * all computed unlocked, long before this point - would name a boundary
+     * that no longer exists in the file by the time it is used, if another
      * compaction ran in between. Serialised end to end rather than only at
      * the final write, because the staleness is in the *plan*, not just the
      * write - see `RecordingService.exclusiveCompaction`. An append-only
-     * revert never rewrites anything, so nothing before it can move and nothing
-     * here needs the ticket. */
-    return compact && recording ? recording.exclusiveCompaction(run) : run();
+     * revert never rewrites anything, so nothing before it can move and
+     * nothing here needs the ticket.
+     *
+     * Gated on `apply` too, not just `compact`: `rollback.route.ts` always
+     * passes `{ compact: true }`, preview included, but `run()` returns
+     * before ever calling `compact()` when `apply` is false. The route's own
+     * rate limit exists because most calls *are* previews - a moderator's
+     * hours slider firing one per drag - and every one of those queuing
+     * behind an unrelated, multi-second real compaction (or behind each
+     * other, when they could safely run in parallel) would turn an
+     * interactive count into a stall for no correctness this buys. */
+    return compact && apply && recording
+        ? recording.exclusiveCompaction(run)
+        : run();
 }

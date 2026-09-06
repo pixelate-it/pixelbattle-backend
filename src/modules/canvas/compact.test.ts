@@ -547,6 +547,56 @@ describe("rollback compaction", () => {
         expect(resultB.removed).toBe(1);
         expect(await placements(recording.filename!)).toEqual([]);
     });
+
+    /**
+     * `compact()` archives the old file with a hard link, not a rename - a
+     * rename would have to move the original out of the way *before* the
+     * rewrite can take its place, and between those two renames the path
+     * briefly names nothing at all. A reader that has no reason to go
+     * through `exclusiveCompaction` at all - a mode being switched off, a
+     * history scrub reading an ended season - can open exactly then and get
+     * a bare ENOENT instead of the file it asked for. A hard link never
+     * touches the original path, so the only thing that has to be atomic is
+     * the final swap, and `rename` onto an existing destination already is
+     * one on POSIX: this is what makes that true rather than assumed.
+     */
+    test("a concurrent reader never sees the path go missing during the swap", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+        canvas.recording = recording;
+
+        await paint(canvas, NOW - 30 * 60_000, [
+            { x: 1, y: 1, color: 0x000000, author: BOT },
+        ]);
+
+        const filepath = join(dir, recording.filename!);
+        setSystemTime(new Date(NOW));
+
+        let sawMissing = false;
+        let stop = false;
+
+        // Hammers the path with opens for as long as the compaction below
+        // takes - a mode-stop revert's own unlocked read, standing in for
+        // whichever caller does not go through the ticket.
+        const hammer = (async () => {
+            while (!stop) {
+                try {
+                    await readFile(filepath);
+                } catch (err) {
+                    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+                        sawMissing = true;
+                        break;
+                    }
+                }
+            }
+        })();
+
+        await recording.compact(BOT, NOW - 3_600_000, recording.length);
+        stop = true;
+        await hammer;
+
+        expect(sawMissing).toBe(false);
+    });
 });
 
 describe("RecordingService.exclusiveCompaction", () => {
