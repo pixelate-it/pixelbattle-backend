@@ -8,6 +8,7 @@ import { planRollback } from "./rollback";
 import { readRecordingEvents, recordingPath } from "./reader";
 import { BROADCAST_CHUNK } from "./types";
 import { pack } from "./coordinates";
+import { invalidateReplaySession } from "./replay";
 
 export interface RevertOptions {
     /**
@@ -132,8 +133,18 @@ export async function revertPixels(
              * Nothing can append while this runs: `sync()` takes this same lock.
              * Placements carry on into `canvas.changes` untouched, so what a long
              * rewrite costs is a later flush, not a frozen game. */
-            if (compact && recording)
+            if (compact && recording) {
                 ({ removed } = await recording.compact(offender, since, until));
+
+                /* The file this recording's own filename now names has just
+                 * been swapped out from under any GET /pixels/history.png
+                 * session - see invalidateReplaySession for why a stale
+                 * cursor can't be salvaged. Still inside the lock, so nothing
+                 * can open a session against the old file between the swap
+                 * above and the drop here. */
+                if (recording.filename)
+                    invalidateReplaySession(recording.filename);
+            }
 
             for (const pixel of plan.restore) {
                 /* The plan is a replay of the whole recording and can be seconds

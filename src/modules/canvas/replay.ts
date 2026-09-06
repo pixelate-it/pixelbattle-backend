@@ -354,3 +354,52 @@ export class ReplaySession {
         }
     }
 }
+
+/**
+ * One cursor per recording, kept between requests.
+ *
+ * A scrubber issues a stream of nearby timestamps, and a cursor that survives
+ * makes each of those an incremental step instead of a replay from byte 0.
+ * Only a couple are held: each carries checkpoint snapshots of the canvas.
+ */
+const MAX_SESSIONS = 2;
+const sessions = new Map<string, ReplaySession>();
+
+/** The cursor for one recording, opening it if nothing is holding it yet. */
+export function getReplaySession(filename: string) {
+    let session = sessions.get(filename);
+
+    if (!session) {
+        session = ReplaySession.open(filename);
+        sessions.set(filename, session);
+
+        // Insertion order, so the least recently opened goes first.
+        if (sessions.size > MAX_SESSIONS) {
+            sessions.delete(sessions.keys().next().value!);
+        }
+    }
+
+    return session;
+}
+
+/** Drops every cursor. Called when a season starts on top of the old one. */
+export function resetReplaySessions() {
+    sessions.clear();
+}
+
+/**
+ * Drops the cursor for one recording, rather than every open one.
+ *
+ * Called after `RecordingService.compact` rewrites a file out from under a
+ * live session: its `offset`/`checkpoints` name byte positions in the file
+ * as it was before the rewrite, and its `frames` cache can hold a PNG of the
+ * artwork the compaction just erased. There is no way to salvage a cursor
+ * across that - the framing is self-delimiting forward-only, so resuming at
+ * a stale offset either ends the read early or decodes garbage - so, same as
+ * a missed snapshot cache, the fix is to drop it and let the next request
+ * pay for a fresh open() instead of trusting a byte position that no longer
+ * means what it did.
+ */
+export function invalidateReplaySession(filename: string) {
+    sessions.delete(filename);
+}

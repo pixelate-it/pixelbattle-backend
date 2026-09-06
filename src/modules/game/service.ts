@@ -5,12 +5,12 @@ import { LagMonitor, SerialQueue, snowflake } from "@utils";
 import { broadcast } from "@core/websocket";
 import { Envelope, GameStatus as ProtoGameStatus } from "@proto";
 import {
+    resetReplaySessions,
     revertPixels,
     type CanvasAnchor,
     type CanvasService,
 } from "@modules/canvas";
 import { systemAuthorFor, type ModeStopBehaviour } from "@modules/modes";
-import { resetHistorySessions } from "@modules/canvas/routes/get-history.route";
 import { GameStatus, type GameModeConfig, type MongoGame } from "./entity";
 import type { ModeId } from "@shared";
 import { EventStatus, GameEvents } from "./discord";
@@ -496,7 +496,7 @@ export class GameService {
 
         /* Time-travel cursors point at the previous season's recording, and
          * their cached frames are of a canvas that no longer exists. */
-        resetHistorySessions();
+        resetReplaySessions();
 
         /* Clients first: events.update() can sit on a 429 back-off for up to
          * ten seconds, and nobody should wait on Discord to learn the season
