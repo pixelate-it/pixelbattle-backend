@@ -134,7 +134,12 @@ export async function revertPixels(
              * Placements carry on into `canvas.changes` untouched, so what a long
              * rewrite costs is a later flush, not a frozen game. */
             if (compact && recording) {
-                ({ removed } = await recording.compact(offender, since, until));
+                ({ removed } = await recording.compact(
+                    offender,
+                    since,
+                    until,
+                    filename,
+                ));
 
                 /* The file this recording's own filename now names has just
                  * been swapped out from under any GET /pixels/history.png

@@ -22,7 +22,10 @@ import {
 } from "@proto";
 import type { CanvasService } from "./service";
 import { config } from "@core/config";
-import { RollbackUnavailableError } from "./errors";
+import {
+    RollbackRecordingChangedError,
+    RollbackUnavailableError,
+} from "./errors";
 import { MAX_CHUNK_SIZE, readRecording, type RecordingDefect } from "./reader";
 import { unpackX, unpackY } from "./coordinates";
 
@@ -1248,13 +1251,26 @@ export class RecordingService {
      * Throws rather than half-applying. Every failure path leaves the original
      * file in place and untouched, which is what makes it safe to call before
      * the canvas has been written to.
-     */
+     *
+     * `filename` is the file the caller's plan - and the `since`/`until` it
+     * carries - was actually computed against, not a hint. A rollback's plan
+     * comes from an unlocked replay that can run for seconds, and nothing
+     * stops a season from ending and a new one starting in that window: `roll()`
+     * reuses this same instance, mutating `this.filename` in place rather than
+     * handing back a new one, so a caller holding onto `this` from before the
+     * rollover would otherwise have it rewrite the *new* season's recording
+     * using offsets that only ever meant something for the old one. Checked
+     * here, not left to the caller, so every caller is protected and not just
+     * the one that happened to remember to. */
     public async compact(
         offender: bigint,
         since: number,
         until: number,
+        filename: string,
     ): Promise<{ removed: number }> {
         if (!this.filename) throw new RollbackUnavailableError();
+        if (this.filename !== filename)
+            throw new RollbackRecordingChangedError();
 
         const filepath = join(config.recording.dir, this.filename);
         const stamp = Date.now();

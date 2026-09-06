@@ -15,6 +15,7 @@ import { config } from "@core/config";
 import { CanvasService } from "./service";
 import { RecordingService, type RecordingMeta } from "./record";
 import { revertPixels } from "./revert";
+import { RollbackRecordingChangedError } from "./errors";
 
 /* Same trick as record.test.ts: CanvasService.create() arms two intervals and
  * renders a PNG, none of which any of this needs. */
@@ -386,6 +387,43 @@ describe("rollback compaction", () => {
     });
 
     /**
+     * `roll()` reuses the same `RecordingService` instance for the next
+     * season rather than handing back a new one - it mutates `this.filename`
+     * in place. A compacting rollback's plan phase is unlocked and can take
+     * seconds, so nothing stops a season boundary from landing inside that
+     * window: a caller still holding the pre-rollover filename would
+     * otherwise have `compact()` rewrite the *new* season's recording using
+     * `since`/`until` that only ever meant something for the old one.
+     */
+    test("refuses to compact a file it is no longer holding", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+        canvas.recording = recording;
+
+        await paint(canvas, NOW - 30 * 60_000, [
+            { x: 1, y: 1, color: 0x000000, author: BOT },
+        ]);
+
+        const staleFilename = recording.filename!;
+        setSystemTime(new Date(NOW));
+
+        // A season rollover, exactly as `GameService.start()` performs one.
+        await canvas.exclusive(() =>
+            recording!.roll({ ...meta(), gameId: 2n, name: "Season 2" }),
+        );
+
+        expect(recording.filename).not.toBe(staleFilename);
+
+        await expect(
+            recording.compact(BOT, NOW - HOUR, 100, staleFilename),
+        ).rejects.toThrow(RollbackRecordingChangedError);
+
+        // The guard fires before any bytes move - the new season's own file
+        // is untouched by a plan that was never about it.
+        expect(await placements(recording.filename!)).toEqual([]);
+    });
+
+    /**
      * The end-to-end shape two overlapping rollbacks take through
      * `revertPixels()`. Not adversarial timing on its own - `Promise.all`
      * against fast, in-memory I/O tends to serialise the two calls' plan
@@ -475,9 +513,10 @@ describe("rollback compaction", () => {
         // now - neither has compacted anything yet.
         const untilA = recording.length;
         const untilB = recording.length;
+        const filename = recording.filename!;
 
         // Rollback A runs first and reshapes the file.
-        const resultA = await recording.compact(BOT_A, since, untilA);
+        const resultA = await recording.compact(BOT_A, since, untilA, filename);
         expect(resultA.removed).toBe(1);
 
         // Only now, after A's rewrite, does BOT_B place something new - never
@@ -488,7 +527,7 @@ describe("rollback compaction", () => {
         ]);
 
         // Rollback B runs next, with its stale, pre-reshape `untilB`.
-        const resultB = await recording.compact(BOT_B, since, untilB);
+        const resultB = await recording.compact(BOT_B, since, untilB, filename);
 
         // The bug: BOT_B's brand-new placement, which neither plan ever
         // evaluated, gets caught by the filter anyway and reported removed.
@@ -523,7 +562,12 @@ describe("rollback compaction", () => {
         const rollback = (offender: bigint) =>
             recording!.exclusiveCompaction(async () => {
                 const until = recording!.length;
-                return recording!.compact(offender, since, until);
+                return recording!.compact(
+                    offender,
+                    since,
+                    until,
+                    recording!.filename!,
+                );
             });
 
         // Queued back to back, exactly as two overlapping requests would -
@@ -591,7 +635,12 @@ describe("rollback compaction", () => {
             }
         })();
 
-        await recording.compact(BOT, NOW - 3_600_000, recording.length);
+        await recording.compact(
+            BOT,
+            NOW - 3_600_000,
+            recording.length,
+            recording.filename!,
+        );
         stop = true;
         await hammer;
 
