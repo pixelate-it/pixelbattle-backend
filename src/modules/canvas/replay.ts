@@ -8,6 +8,7 @@ import {
 } from "./reader";
 import { SerialQueue, translate } from "@utils";
 import { EntityNotFoundError } from "@core/errors/api";
+import { ReplaySessionInvalidatedError } from "./errors";
 
 /**
  * How many color snapshots to keep while scrubbing one recording.
@@ -76,7 +77,21 @@ export class ReplaySession {
     /** Serialises seeks - two concurrent requests would corrupt the cursor. */
     private queue = new SerialQueue();
 
+    /* Set by invalidate() once a compaction has rewritten this file out from
+     * under this cursor. this.offset/checkpoints name byte positions in the
+     * file as it was before the rewrite, so a caller that already held this
+     * session from before the swap - queued behind renderExclusive, or
+     * mid-seek - must not be allowed to read the new file at them: either the
+     * framing decodes garbage, or it coincidentally lands on a real chunk
+     * boundary and silently renders the wrong moment. */
+    private invalidated = false;
+
     private constructor(private readonly filepath: string) {}
+
+    /** Called by invalidateReplaySession - see its own doc comment. */
+    public invalidate() {
+        this.invalidated = true;
+    }
 
     static open(filename: string) {
         return new ReplaySession(recordingPath(filename));
@@ -94,6 +109,9 @@ export class ReplaySession {
      * it has already shown costs nothing.
      */
     public render(target: number): Promise<Buffer> {
+        if (this.invalidated)
+            return Promise.reject(new ReplaySessionInvalidatedError());
+
         const cached = this.frames.get(target);
         if (cached) return Promise.resolve(cached);
 
@@ -101,6 +119,11 @@ export class ReplaySession {
     }
 
     private async renderExclusive(target: number): Promise<Buffer> {
+        /* Checked again here, not just in render(): this call may have sat
+         * behind another one in the queue, and a compaction can have swapped
+         * the file out from under it while it waited. */
+        if (this.invalidated) throw new ReplaySessionInvalidatedError();
+
         // Another caller may have rendered it while this one queued.
         const cached = this.frames.get(target);
         if (cached) return cached;
@@ -148,6 +171,15 @@ export class ReplaySession {
         let sinceCheckpoint = this.checkpoints.at(-1)?.at ?? -Infinity;
 
         for await (const { event, offset, size } of this.events(start)) {
+            /* A compaction can land mid-stream: the read already in flight was
+             * opened against whichever file existed at that moment, and if
+             * that was the rewrite, everything decoded from it is keyed by
+             * offsets that meant something in the file this cursor last saw.
+             * Caught per chunk rather than only at seek()'s entrance, since a
+             * seek spanning many chunks would otherwise keep going for as
+             * long as the read stays open. */
+            if (this.invalidated) throw new ReplaySessionInvalidatedError();
+
             /* A resize stamped after the target belongs to the future of the
              * moment being rendered - applying it would move the canvas to a
              * state that did not exist yet. Stop, exactly as for a late delta.
@@ -399,7 +431,14 @@ export function resetReplaySessions() {
  * a missed snapshot cache, the fix is to drop it and let the next request
  * pay for a fresh open() instead of trusting a byte position that no longer
  * means what it did.
+ *
+ * Dropping it from the map only stops a *new* caller from reaching it - a
+ * request that already holds this exact session object (queued behind a
+ * render, or mid-seek) still has it and would otherwise keep using it. Marked
+ * invalidated too, so such a caller fails with a retryable error instead of
+ * silently reading the new file at offsets that named a place in the old one.
  */
 export function invalidateReplaySession(filename: string) {
+    sessions.get(filename)?.invalidate();
     sessions.delete(filename);
 }

@@ -16,6 +16,12 @@ export class RollbackRecordingChangedError extends ApiError {
         "The season ended and a new one started while this rollback was running - retry it";
 }
 
+export class ReplaySessionInvalidatedError extends ApiError {
+    public statusCode = 409;
+    public message =
+        "This recording was rewritten by a rollback while rendering - retry it";
+}
+
 export class RollbackTooLargeError extends ApiError {
     public statusCode = 400;
     public message = "Rollback would touch more pixels than allowed at once";
