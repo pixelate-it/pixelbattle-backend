@@ -289,7 +289,11 @@ export function createSocketState(connection: SocketConnection): SocketState {
         peakBuffered: 0,
         tid: new TemporaryId(),
         challenge: pow.generate(),
-        difficulty: computeDifficulty(connection),
+        /* Placeholder - `open()` is the only real computation now (see
+         * computeDifficulty's own doc comment), and it always runs before
+         * anything reads this field. Computing it here too would be a wasted
+         * call on every upgrade for a value nothing ever sees. */
+        difficulty: 0,
         solved: false,
         powTimer: null,
         rotationTimer: null,
