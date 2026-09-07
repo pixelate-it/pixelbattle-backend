@@ -45,6 +45,35 @@ type Socket = ServerWebSocket<SocketState>;
 export const CANVAS_TOPIC = "canvas";
 
 /**
+ * What one `server.publish()` attempt counts toward the fanout metrics.
+ *
+ * Pulled out of the fanout closure so the guard - both counters agree on what
+ * counts as "sent", not just `bytesSent` on its own - can be pinned by a test
+ * without a live `Bun.serve` socket.
+ *
+ * `sent` is `server.publish()`'s own answer: the byte length actually written
+ * on success, 0 if the frame was dropped, and negative if the write went to
+ * backpressure. None of those reached a single subscriber, so neither counter
+ * moves for them - counting `receivers` anyway used to make `framesSent` an
+ * attempt counter while `bytesSent` stayed a delivery counter, and the two
+ * silently disagreed exactly when an operator would reach for them to
+ * diagnose a delivery problem.
+ */
+export function recordPublishMetrics(receivers: number, sent: number) {
+    if (sent <= 0) return;
+
+    metrics.ws.framesSent.inc(receivers);
+    /* Multiplied out, because `publish()` answers with the message's own
+     * length whatever the number of subscribers - measured: 100 bytes
+     * reported for a 100-byte payload at one, two and three of them. Added as
+     * it came back, this counter meant one copy per broadcast while
+     * `framesSent` meant one per client, so the ratio between the two said
+     * nothing, and the same metric changed units depending on which fanout
+     * was installed (`socketFanout` counts a copy per client). */
+    metrics.ws.bytesSent.inc(sent * receivers);
+}
+
+/**
  * How often every socket's outbound queue is measured.
  *
  * One walk over the connections, which is precisely the shape the fanout gave
@@ -356,19 +385,7 @@ export const websocket = fp(
                 const receivers = clients.all.size;
                 const sent = server.publish(CANVAS_TOPIC, frame);
 
-                metrics.ws.framesSent.inc(receivers);
-                /* Multiplied out, because `publish()` answers with the
-                 * message's own length whatever the number of subscribers -
-                 * measured: 100 bytes reported for a 100-byte payload at one,
-                 * two and three of them. Added as it came back, this counter
-                 * meant one copy per broadcast while `framesSent` right above
-                 * it meant one per client, so the ratio between the two said
-                 * nothing, and the same metric changed units depending on
-                 * which fanout was installed (`socketFanout` counts a copy per
-                 * client). A negative answer is the write going to
-                 * backpressure and a zero is it being dropped - neither is
-                 * bytes on the wire, which is what the guard is for. */
-                if (sent > 0) metrics.ws.bytesSent.inc(sent * receivers);
+                recordPublishMetrics(receivers, sent);
                 metrics.ws.fanoutSeconds.observe(
                     (performance.now() - startedAt) / 1000,
                 );
