@@ -1,8 +1,13 @@
-import { describe, it, expect, beforeEach } from "bun:test";
+import { describe, it, expect, beforeEach, setSystemTime } from "bun:test";
+import { config } from "@core/config";
 import { Envelope } from "@proto";
 import {
+    acquireIpSlot,
+    computeDifficulty,
     handleEnvelope,
     createSocketState,
+    ipConnectionCount,
+    releaseIpSlot,
     type SocketState,
 } from "./lifecycle";
 import type { AppSocket, WebSocketOperationsMap } from "./types";
@@ -40,12 +45,12 @@ const operations: WebSocketOperationsMap = new Map([
     ],
 ]);
 
-function state(): SocketState {
+function state(ip = "203.0.113.1"): SocketState {
     const one = createSocketState({
         app: {} as never,
         user: null,
         auth: null,
-        ip: "203.0.113.1",
+        ip,
         log,
     });
     // Past the handshake: these tests are about what a solved socket may send.
@@ -65,7 +70,7 @@ describe("handleEnvelope", () => {
         const ws = socket();
         const one = state();
 
-        handleEnvelope(
+        const settled = handleEnvelope(
             ws,
             one,
             operations,
@@ -77,11 +82,11 @@ describe("handleEnvelope", () => {
             true,
         );
 
-        /* Operations are chained onto the connection's own queue rather than
+        /* Operations are queued behind the connection's own queue rather than
          * fired standalone (see SocketState.pending), so a well-formed
          * envelope no longer dispatches synchronously - awaiting it here
          * also keeps this test's dispatch from leaking into the next one. */
-        await one.pending;
+        await settled;
 
         expect(dispatched).toEqual(["ping"]);
         expect(ws.closed).toEqual([]);
@@ -199,5 +204,150 @@ describe("handleEnvelope", () => {
             );
 
         expect(ws.closed.at(-1)).toEqual({ code: 1008, reason: "rate limit" });
+    });
+
+    /* Regression: a fixed 1000ms reset let a client send the full allowance
+     * right before the boundary and again right after, doubling the intended
+     * rate in a couple of milliseconds. The sliding estimate weighs the
+     * previous window's count against how much of it still overlaps the
+     * trailing second, so the second burst is refused instead. */
+    it("does not let a burst double across the per-second window boundary", () => {
+        const ip = "198.51.100.10";
+        // Bucket-aligned, so `BASE - 1` and `BASE + 1` land in adjacent buckets.
+        const BASE = 1_700_000_000_000;
+
+        try {
+            setSystemTime(BASE - 1);
+
+            const ws = socket();
+            const one = state(ip);
+            const ping = () =>
+                handleEnvelope(
+                    ws,
+                    one,
+                    operations,
+                    frame({
+                        id: 1,
+                        timestamp: Date.now(),
+                        client: { ping: { senderSendTime: Date.now() } },
+                    }),
+                    true,
+                );
+
+            for (
+                let i = 0;
+                i < config.security.websocket.maxMessagesPerSecond;
+                i++
+            )
+                ping();
+            expect(ws.closed).toEqual([]);
+
+            setSystemTime(BASE + 1);
+            ping();
+
+            expect(ws.closed.at(-1)).toEqual({
+                code: 1008,
+                reason: "rate limit",
+            });
+        } finally {
+            setSystemTime();
+        }
+    });
+
+    /* Regression: `maxMessagesPerSecond` bounds one connection, but
+     * `maxConnectionsPerIp` defaults to 200 - without an aggregate check, one
+     * address holding many sockets multiplies its effective throughput by
+     * however many it opens. Every connection here stays under its own
+     * per-connection cap; only the address-wide total is exhausted. */
+    it("bounds aggregate throughput across many connections from one IP", () => {
+        const ip = "198.51.100.11";
+        const perConnectionCap = config.security.websocket.maxMessagesPerSecond;
+        const perIpCap = config.security.websocket.maxMessagesPerSecondPerIp;
+
+        const connections = Array.from({ length: 6 }, () => ({
+            ws: socket(),
+            state: state(ip),
+            sent: 0,
+        }));
+
+        const ping = (c: (typeof connections)[number]) => {
+            handleEnvelope(
+                c.ws,
+                c.state,
+                operations,
+                frame({
+                    id: 1,
+                    timestamp: Date.now(),
+                    client: { ping: { senderSendTime: Date.now() } },
+                }),
+                true,
+            );
+            c.sent++;
+        };
+
+        let limited: (typeof connections)[number] | undefined;
+        outer: for (let round = 0; round < perConnectionCap; round++) {
+            for (const c of connections) {
+                ping(c);
+                if (c.ws.closed.some((x) => x.reason === "rate limit")) {
+                    limited = c;
+                    break outer;
+                }
+            }
+        }
+
+        expect(limited).toBeDefined();
+        expect(connections.reduce((sum, c) => sum + c.sent, 0)).toBeGreaterThan(
+            perIpCap,
+        );
+        // Proof this was the aggregate limit, not the per-connection one: the
+        // connection that got closed never sent more than its own cap allows.
+        expect(limited!.sent).toBeLessThanOrEqual(perConnectionCap);
+    });
+});
+
+describe("computeDifficulty", () => {
+    /* Regression: `createSocketState` used to be the only place this ran,
+     * inside `fetch()` - before `admit()`'s `acquireIpSlot` (which only runs
+     * later, in `open()`) had reserved this connection's own slot. A burst
+     * from one IP mostly read the pre-burst count and priced itself at the
+     * base difficulty instead of the escalated one this many concurrent
+     * connections is meant to trigger. `computeDifficulty` is now called
+     * again in `open()`, after the slot exists - this pins the signal it
+     * relies on. */
+    it("prices a connection by the slot count that has actually been reserved", () => {
+        const ip = "198.51.100.12";
+        expect(ipConnectionCount(ip)).toBe(0);
+
+        const connection = {
+            app: {} as never,
+            user: null,
+            auth: null,
+            ip,
+            log,
+        };
+        expect(computeDifficulty(connection)).toBe(
+            config.security.pow.baseDifficulty,
+        );
+
+        for (
+            let i = 0;
+            i < config.security.pow.highLoadIpConnectionThreshold;
+            i++
+        )
+            acquireIpSlot(ip);
+
+        try {
+            expect(computeDifficulty(connection)).toBe(
+                config.security.pow.baseDifficulty + 1,
+            );
+        } finally {
+            for (
+                let i = 0;
+                i < config.security.pow.highLoadIpConnectionThreshold;
+                i++
+            )
+                releaseIpSlot(ip);
+        }
     });
 });

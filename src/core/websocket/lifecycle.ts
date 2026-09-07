@@ -2,7 +2,7 @@ import { WebSocketError } from "@core/errors";
 import { config } from "@core/config";
 import { Envelope, ErrorCode } from "@proto";
 import { SocketCloseCode } from "@protocol";
-import { metrics, pow, TemporaryId } from "@utils";
+import { metrics, pow, SerialQueue, TemporaryId } from "@utils";
 import { EscalatingLockout } from "@utils/cooldown";
 import type { FastifyBaseLogger } from "fastify";
 import { webhook } from "@utils";
@@ -28,6 +28,56 @@ import { clients } from "./clients";
 const isValidPacket = (length: number) => length >= 8 && length <= 256;
 
 const connectionsByIp = new Map<string, number>();
+
+/**
+ * An O(1)-per-hit estimate of the rate over the trailing `windowMs`, without
+ * a fixed reset boundary a client can straddle.
+ *
+ * A naive "reset the count every 1000ms" counter lets a client send the full
+ * allowance at t=999ms and again at t=1001ms - two windows' worth of traffic
+ * in 2ms. This is the standard fixed-bucket sliding-window approximation
+ * instead: the current bucket's count plus the previous bucket's, weighted by
+ * how much of it still overlaps the trailing window. No array of timestamps -
+ * this runs on every WebSocket message, so the per-hit cost has to stay O(1).
+ */
+class SlidingRate {
+    private bucket = -1;
+    private count = 0;
+    private previousCount = 0;
+
+    constructor(private readonly windowMs: number) {}
+
+    /** Records one hit and returns the estimated rate over the trailing window. */
+    hit(now = Date.now()): number {
+        const bucket = Math.floor(now / this.windowMs);
+
+        if (bucket !== this.bucket) {
+            // Only a bucket that is exactly one behind is still adjacent to
+            // the trailing window - anything older has nothing left to weigh.
+            this.previousCount = bucket === this.bucket + 1 ? this.count : 0;
+            this.bucket = bucket;
+            this.count = 0;
+        }
+
+        this.count++;
+
+        const elapsedInBucket = now - bucket * this.windowMs;
+        const weight = (this.windowMs - elapsedInBucket) / this.windowMs;
+
+        return this.count + this.previousCount * weight;
+    }
+}
+
+/**
+ * Aggregate message rate per IP, independent of how many sockets it holds.
+ *
+ * The per-connection limit below bounds one socket; `maxConnectionsPerIp`
+ * defaults to 200, so without this an address opening many sockets multiplies
+ * its effective throughput by however many it holds. Cleaned up in
+ * `releaseIpSlot` alongside the connection count it rides on - an IP with no
+ * open sockets has nothing left to rate-limit.
+ */
+const messageRateByIp = new Map<string, SlidingRate>();
 
 export const ipLockout = new EscalatingLockout<string>(
     config.security.websocket.lockout,
@@ -152,8 +202,10 @@ export function releaseIpSlot(ip: string) {
     const current = connectionsByIp.get(ip);
     if (!current) return;
 
-    if (current <= 1) connectionsByIp.delete(ip);
-    else connectionsByIp.set(ip, current - 1);
+    if (current <= 1) {
+        connectionsByIp.delete(ip);
+        messageRateByIp.delete(ip);
+    } else connectionsByIp.set(ip, current - 1);
 }
 
 export function ipConnectionCount(ip: string) {
@@ -193,22 +245,41 @@ export interface SocketState {
     powTimer: ReturnType<typeof setTimeout> | null;
     rotationTimer: ReturnType<typeof setTimeout> | null;
     messagesSinceConnect: number;
-    messageWindowStart: number;
-    messageCount: number;
+    messageRate: SlidingRate;
     /** This connection's clock as observed, not as assumed - `observeClock`. */
     clockOffset: number | null;
     /**
-     * The tail of this connection's own operation queue.
+     * This connection's own operation queue.
      *
      * Envelopes are decoded and validated as they arrive, but the handler
-     * they dispatch to is chained onto this rather than fired standalone -
+     * they dispatch to is queued behind this rather than fired standalone -
      * two `pixel` envelopes decoded back-to-back must not run concurrently,
      * or the second one's cooldown check can run (and pass) before the first
-     * one has charged it. Always settled - the handler's own `.catch` turns
-     * a rejection into an error envelope before it reaches here - so it is
-     * safe to keep chaining onto indefinitely.
+     * one has charged it. The handler's own `.catch` turns a rejection into
+     * an error envelope before it reaches the queue, so one bad handler can
+     * never wedge the ones queued after it - the same `SerialQueue` this
+     * pattern was extracted from for `CanvasService.exclusive` and friends.
      */
-    pending: Promise<void>;
+    pending: SerialQueue;
+}
+
+/**
+ * Priced against this address' connection count as it stands right now.
+ *
+ * Exported so `open()` can call it again once `admit()` has actually reserved
+ * this connection's slot - `createSocketState` runs in `fetch()`, before that
+ * slot exists, so a difficulty computed only there is priced against a count
+ * that has not yet counted this connection or any sibling racing it in over
+ * the same burst.
+ */
+export function computeDifficulty(connection: SocketConnection) {
+    return pow.getDifficulty({
+        /* Sockets, not signed-in players: difficulty is priced against
+         * load, and load is made of connections. */
+        onlineCount: clients.all.size,
+        ipConnectionCount: ipConnectionCount(connection.ip),
+        recentLockouts: ipLockout.lockoutTier(connection.ip),
+    });
 }
 
 export function createSocketState(connection: SocketConnection): SocketState {
@@ -218,21 +289,14 @@ export function createSocketState(connection: SocketConnection): SocketState {
         peakBuffered: 0,
         tid: new TemporaryId(),
         challenge: pow.generate(),
-        difficulty: pow.getDifficulty({
-            /* Sockets, not signed-in players: difficulty is priced against
-             * load, and load is made of connections. */
-            onlineCount: clients.all.size,
-            ipConnectionCount: ipConnectionCount(connection.ip),
-            recentLockouts: ipLockout.lockoutTier(connection.ip),
-        }),
+        difficulty: computeDifficulty(connection),
         solved: false,
         powTimer: null,
         rotationTimer: null,
         messagesSinceConnect: 0,
-        messageWindowStart: Date.now(),
-        messageCount: 0,
+        messageRate: new SlidingRate(1000),
         clockOffset: null,
-        pending: Promise.resolve(),
+        pending: new SerialQueue(),
     };
 }
 
@@ -342,14 +406,25 @@ export function handleEnvelope(
         }
 
         const now = Date.now();
-        if (now - state.messageWindowStart >= 1000) {
-            state.messageWindowStart = now;
-            state.messageCount = 0;
-        }
 
         if (
-            ++state.messageCount >
+            state.messageRate.hit(now) >
             config.security.websocket.maxMessagesPerSecond
+        ) {
+            violation(ip, "rate_limit", log);
+            return socket.close(1008, "rate limit");
+        }
+
+        // Aggregate across every socket this address holds, not just this
+        // one - see messageRateByIp's own doc comment.
+        let ipRate = messageRateByIp.get(ip);
+        if (!ipRate) {
+            ipRate = new SlidingRate(1000);
+            messageRateByIp.set(ip, ipRate);
+        }
+        if (
+            ipRate.hit(now) >
+            config.security.websocket.maxMessagesPerSecondPerIp
         ) {
             violation(ip, "rate_limit", log);
             return socket.close(1008, "rate limit");
@@ -430,10 +505,9 @@ export function handleEnvelope(
                 );
             });
 
-        // Chained onto this connection's own queue rather than fired
+        // Queued behind this connection's own operations rather than fired
         // standalone - see SocketState.pending's doc comment for why.
-        const dispatched = state.pending.then(runOperation);
-        state.pending = dispatched;
+        const dispatched = state.pending.run(runOperation);
 
         if (shouldRotate)
             dispatched.finally(() =>
@@ -442,6 +516,8 @@ export function handleEnvelope(
                     "session rotation",
                 ),
             );
+
+        return dispatched;
     } catch {
         violation(ip, "decode_failed", log);
         socket.close(1007);
