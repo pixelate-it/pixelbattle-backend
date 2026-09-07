@@ -1358,9 +1358,20 @@ export class RecordingService {
              * that is nothing observing a file whose contents are not on the
              * disk yet. */
             await handle.datasync();
-        } finally {
-            await handle.close();
+        } catch (err) {
+            /* Nothing past this point has run: `filepath` is untouched and
+             * `temporary` is the only trace of the attempt. Left behind, it
+             * would never be revisited by anything - each retry mints its own
+             * unique name (see `compactionSeq`) rather than reusing a stale
+             * one, so a disk error here would otherwise leak one orphaned
+             * `.compacting.*` file into `config.recording.dir` per failed
+             * attempt. */
+            await handle.close().catch(() => {});
+            await rm(temporary, { force: true }).catch(() => {});
+            throw err;
         }
+
+        await handle.close();
 
         /* A hard link, not a rename, for the archive copy: it adds a second
          * name for the same content without ever touching `filepath` itself,
@@ -1390,8 +1401,10 @@ export class RecordingService {
              * nothing else ever revisits either name. Cleaned up best-effort
              * so the "throws rather than half-applying" guarantee above holds
              * for disk state too, not just for `filepath` and the canvas. */
-            await rm(archivePath, { force: true }).catch(() => {});
-            await rm(temporary, { force: true }).catch(() => {});
+            await Promise.all([
+                rm(archivePath, { force: true }).catch(() => {}),
+                rm(temporary, { force: true }).catch(() => {}),
+            ]);
             throw err;
         }
 
