@@ -4,6 +4,7 @@ import type { AppSocket, SocketConnection } from "@core/websocket";
 import { GameStatus } from "@modules/game/entity";
 import type { BoundMode, GameMode } from "@modules/modes";
 import { UserRole, type MongoUser } from "@modules/users";
+import { UserNotFoundError } from "@modules/users/errors.ws";
 import { TemporaryId } from "@utils";
 import { pack } from "../coordinates";
 import { CanvasService } from "../service";
@@ -254,5 +255,66 @@ describe("pixel handler", () => {
         await handled;
 
         expect(canvas.getColor(1, 1)).toBe(0xff0000);
+    });
+
+    /* Regression: firing both lookups together must not couple their
+     * *failures* together. Before `authorize()` used `Promise.all`, a
+     * `users`-table hiccup happening to land alongside an unrelated revoked
+     * session would reject with the users-table error instead of the clean
+     * `UserNotFoundError` a revoked session always produced when the lookups
+     * ran sequentially - the sequential code never even called
+     * `users.findById` once the session came back revoked. */
+    test("a users-table failure does not leak through a revoked session", async () => {
+        const canvas = makeCanvas(4, 4);
+        const user = makeUser();
+        const otherUser = makeUser();
+
+        const app = {
+            game: {
+                status: GameStatus.Running,
+                cooldown: 15000,
+                tagsEnabled: false,
+            },
+            canvas,
+            modes: undefined,
+            repository: {
+                sessions: {
+                    // Resolves, but names a different account - the
+                    // "revoked" shape `authorize()` checks for.
+                    findById: async () => ({ userId: otherUser.id }),
+                },
+                users: {
+                    findById: async () => {
+                        throw new Error("users-table hiccup");
+                    },
+                },
+            },
+            publisher: { add: () => {} },
+        } as unknown as FastifyInstance;
+
+        const connection: SocketConnection = {
+            app,
+            user,
+            auth: { sub: user.id.toString(), sid: "1" },
+            ip: "127.0.0.1",
+            log: {
+                info: () => {},
+                warn: () => {},
+            } as unknown as SocketConnection["log"],
+        };
+
+        const message = {
+            id: 1,
+            client: { pixel: { x: 1, y: 1, color: 0xff0000 } },
+        } as unknown as Parameters<typeof pixel.handler>[0]["message"];
+
+        await expect(
+            pixel.handler({
+                message,
+                socket,
+                connection,
+                tid: new TemporaryId(),
+            }),
+        ).rejects.toBeInstanceOf(UserNotFoundError);
     });
 });
