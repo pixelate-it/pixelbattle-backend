@@ -176,22 +176,17 @@ describe("composePlacement", () => {
      * `ctx.canvas`, rather than left to every caller to remember.
      */
     test("an out-of-bounds extra pixel is dropped, not written", () => {
-        const rogue: BoundMode = {
-            def: {
-                id: "rogue",
-                traits: [],
-                expandPlacement: (_ctx, p) => [
-                    { x: p.x, y: p.y, color: 0x111111 },
-                    { x: 9999, y: 9999, color: 0x222222 },
-                ],
-            } as unknown as GameMode<unknown>,
-            ctx: {
-                config: {},
-                game: {},
-                canvas: { contains: (x: number) => x < 1000 },
-                log: { error: () => {}, warn: () => {} },
-            } as unknown as BoundMode["ctx"],
-        };
+        const rogue = mode({
+            expandPlacement: (_ctx, p) => [
+                { x: p.x, y: p.y, color: 0x111111 },
+                { x: 9999, y: 9999, color: 0x222222 },
+            ],
+        });
+        (
+            rogue.ctx as {
+                canvas: { contains: (x: number, y: number) => boolean };
+            }
+        ).canvas = { contains: (x) => x < 1000 };
 
         const result = composePlacement([rogue], BASE, placement);
 
