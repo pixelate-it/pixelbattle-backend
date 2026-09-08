@@ -8,7 +8,13 @@ const colors = [0x000000, 0xff0000, 0xffffff];
 
 const bind = (config: PaletteConfig): BoundMode => ({
     def: palette as BoundMode["def"],
-    ctx: { config, game: {}, canvas: {} } as BoundMode["ctx"],
+    ctx: {
+        config,
+        game: {},
+        // `composePlacement` bounds-checks every mode's `expandPlacement`
+        // output against this, even for a mode like `palette` that has none.
+        canvas: { contains: () => true },
+    } as unknown as BoundMode["ctx"],
 });
 
 const place = (color: number) =>
