@@ -318,6 +318,14 @@ export const config = {
             maxMessagesPerSecond: import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE
                 ? parseInt(import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE)
                 : 20,
+            /* Bounds the *address*, not the socket: `maxMessagesPerSecond`
+             * above is per connection, and `maxConnectionsPerIp` defaults to
+             * 200 - without this, one IP holding many sockets multiplies its
+             * effective throughput by however many it opens. */
+            maxMessagesPerSecondPerIp: import.meta.env
+                .WEBSOCKET_MAX_MESSAGE_RATE_PER_IP
+                ? parseInt(import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE_PER_IP)
+                : 100,
             maxConnectionsPerIp: import.meta.env
                 .WEBSOCKET_MAX_CONNECTIONS_PER_IP
                 ? parseInt(import.meta.env.WEBSOCKET_MAX_CONNECTIONS_PER_IP)

@@ -14,7 +14,7 @@ import { PixelOutOfBoundsError } from "../errors.ws";
 import { GameNotRunningError } from "@modules/game/errors.ws";
 // Leaf import, not the barrel: the game module's routes import the canvas
 // module, so going through @modules/game would close an import cycle.
-import { GameStatus } from "@modules/game";
+import { GameStatus } from "@modules/game/entity";
 import { UserRole, type MongoUser } from "@modules/users";
 import { Envelope } from "@proto";
 import { metrics, translate } from "@utils";
@@ -52,9 +52,28 @@ async function authorize(connection: SocketConnection): Promise<MongoUser> {
     if (connection.app.game.status !== GameStatus.Running)
         throw new GameNotRunningError();
 
-    const session = await connection.app.repository.sessions.findById(
-        BigInt(auth.sid),
-    );
+    /* Independent reads - neither's result decides whether the other runs -
+     * so they go out together rather than one after the other. The session
+     * lookup can turn out to have been wasted (a revoked session skips the
+     * user lookup's result but not, now, its cost), which only happens on a
+     * real revocation; a *forged* session id would need the signing key, and
+     * per the note below was never reachable from outside anyway.
+     *
+     * `allSettled`, not `all`: firing both together must not couple their
+     * *failures* together. A rejection from one is a repository outage or
+     * similar, unrelated to what the other found - `all` would reject with
+     * whichever side lost the race regardless of which query the caller
+     * actually needs an answer from, so a users-table hiccup could turn a
+     * clean "session revoked" into a raw, unrelated exception. Each side is
+     * still checked in the same order as before, one query's failure only
+     * surfacing once its result is the one actually needed. */
+    const [sessionResult, userResult] = await Promise.allSettled([
+        connection.app.repository.sessions.findById(BigInt(auth.sid)),
+        connection.app.repository.users.findById(connection.user.id),
+    ]);
+
+    if (sessionResult.status === "rejected") throw sessionResult.reason;
+    const session = sessionResult.value;
 
     /* Both halves, not just existence. A token names a user *and* a session,
      * and until this checked the pair, "your session was revoked" only meant
@@ -66,9 +85,8 @@ async function authorize(connection: SocketConnection): Promise<MongoUser> {
     if (!session || session.userId !== connection.user.id)
         throw new UserNotFoundError(); /* !!! SESSION REVOKED !!! */
 
-    const user = await connection.app.repository.users.findById(
-        connection.user.id,
-    );
+    if (userResult.status === "rejected") throw userResult.reason;
+    const user = userResult.value;
     if (!user) throw new UserNotFoundError();
 
     return user;
@@ -248,8 +266,29 @@ export const pixel: WebSocketOperation = {
         });
 
         /* Attributed to the player exactly as the pixel they aimed at is: an
-         * extra is their placement too, just somewhere a mode decided. */
-        for (const extra of composed.extra) {
+         * extra is their placement too, just somewhere a mode decided.
+         *
+         * `setPixel` does not bounds-check - callers must, per its own
+         * contract - and a mode's `expandPlacement` names a coordinate with
+         * nothing else validating it, unlike the primary pixel checked
+         * against `contains` above. Filtered rather than rejecting the whole
+         * placement: the primary pixel is already valid and already
+         * written, so a mode bug should cost only the extra it produced, not
+         * the player's placement. */
+        const validExtra: typeof composed.extra = [];
+        const invalidExtra: typeof composed.extra = [];
+        for (const extra of composed.extra)
+            (connection.app.canvas.contains(extra.x, extra.y)
+                ? validExtra
+                : invalidExtra
+            ).push(extra);
+        if (invalidExtra.length)
+            connection.log.warn(
+                { x, y, extra: invalidExtra },
+                "pixel.extra_out_of_bounds",
+            );
+
+        for (const extra of validExtra) {
             connection.app.canvas.setPixel({
                 x: extra.x,
                 y: extra.y,
@@ -265,7 +304,7 @@ export const pixel: WebSocketOperation = {
         connection.app.modes?.notify(
             new Set([
                 pack(x, y),
-                ...composed.extra.map((extra) => pack(extra.x, extra.y)),
+                ...validExtra.map((extra) => pack(extra.x, extra.y)),
             ]),
         );
 
@@ -293,7 +332,7 @@ export const pixel: WebSocketOperation = {
 
         announce({
             pixel: { x, y, color: composed.color },
-            extra: composed.extra,
+            extra: validExtra,
             cooldownUntil,
             correlationId: message.id,
             socket,
