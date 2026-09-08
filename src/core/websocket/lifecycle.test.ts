@@ -46,7 +46,7 @@ const operations: WebSocketOperationsMap = new Map([
 ]);
 
 /* A fresh IP per call by default, not a shared literal: `handleEnvelope` now
- * feeds a module-level `messageRateByIp` counter keyed by address, which
+ * feeds a module-level `ipState` map's per-address `SlidingRate`, which
  * nothing here ever clears (its only reset is `releaseIpSlot`, which these
  * tests bypass entirely) - a shared default would accumulate hits across
  * every test in this file that reaches the rate check, silently inching

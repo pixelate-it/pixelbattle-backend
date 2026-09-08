@@ -27,6 +27,9 @@ import { clients } from "./clients";
 
 const isValidPacket = (length: number) => length >= 8 && length <= 256;
 
+/** The window every per-second `SlidingRate` in this file is measured over. */
+const RATE_WINDOW_MS = 1000;
+
 /**
  * An O(1)-per-hit estimate of the rate over the trailing `windowMs`, without
  * a fixed reset boundary a client can straddle.
@@ -42,11 +45,23 @@ class SlidingRate {
     private bucket = -1;
     private count = 0;
     private previousCount = 0;
+    /** The latest `now` this instance has ever seen - see `hit`'s clamp. */
+    private lastNow = -Infinity;
 
     constructor(private readonly windowMs: number) {}
 
     /** Records one hit and returns the estimated rate over the trailing window. */
-    hit(now = Date.now()): number {
+    hit(rawNow = Date.now()): number {
+        /* Clamped non-decreasing: a backward system-clock step (NTP
+         * correction, container resync) must not just leave `this.bucket`
+         * alone (line below) but also never let `now` itself go backward,
+         * or `elapsedInBucket` goes negative and `weight` blows past 1 -
+         * `Date.now()` is shared by every `SlidingRate` instance, so one
+         * clock correction would otherwise inflate every connection's and
+         * every IP's rate at once and mass-trip the limit. */
+        const now = Math.max(rawNow, this.lastNow);
+        this.lastNow = now;
+
         const bucket = Math.floor(now / this.windowMs);
 
         /* Only forward: a backward clock jump (NTP correction, a resync)
@@ -212,7 +227,10 @@ export function acquireIpSlot(ip: string): boolean {
 
     if (current) current.connections++;
     else
-        ipState.set(ip, { connections: 1, messageRate: new SlidingRate(1000) });
+        ipState.set(ip, {
+            connections: 1,
+            messageRate: new SlidingRate(RATE_WINDOW_MS),
+        });
     return true;
 }
 
@@ -230,12 +248,24 @@ export function ipConnectionCount(ip: string) {
 
 /** This address' aggregate message-rate tracker, created on first use. */
 function ipMessageRate(ip: string): SlidingRate {
-    // A socket cannot send before `acquireIpSlot` has run for its IP, so this
-    // entry always exists in practice - the fallback just keeps this
-    // correct rather than throwing if that ever stops being true.
+    /* A socket cannot send before `acquireIpSlot` has run for its IP, so this
+     * entry always exists in practice - the fallback just keeps this correct
+     * rather than throwing if that ever stops being true, and lifecycle.test.ts
+     * relies on exactly this path to drive the aggregate-rate tests without
+     * wiring a full `admit()`.
+     *
+     * `connections: 0` here is not the orphan it looks like: `acquireIpSlot`
+     * reuses an existing entry by incrementing `connections` rather than ever
+     * replacing it (`if (current) current.connections++`), so a slot taken
+     * for this address afterwards folds into this same entry instead of
+     * leaving it behind - `releaseIpSlot` only ever sees a `connections` that
+     * a real `acquireIpSlot` produced. */
     let state = ipState.get(ip);
     if (!state) {
-        state = { connections: 0, messageRate: new SlidingRate(1000) };
+        state = {
+            connections: 0,
+            messageRate: new SlidingRate(RATE_WINDOW_MS),
+        };
         ipState.set(ip, state);
     }
     return state.messageRate;
@@ -295,11 +325,12 @@ export interface SocketState {
 /**
  * Priced against this address' connection count as it stands right now.
  *
- * Exported so `open()` can call it again once `admit()` has actually reserved
- * this connection's slot - `createSocketState` runs in `fetch()`, before that
- * slot exists, so a difficulty computed only there is priced against a count
- * that has not yet counted this connection or any sibling racing it in over
- * the same burst.
+ * Exported so `openSocket` can call it again once `admit()` has actually
+ * reserved this connection's slot - `createSocketState` runs in `fetch()`,
+ * before that slot exists, so a difficulty computed only there is priced
+ * against a count that has not yet counted this connection or any sibling
+ * racing it in over the same burst. See `openSocket`'s own doc comment for
+ * why it is the one call site.
  */
 export function computeDifficulty(connection: SocketConnection) {
     return pow.getDifficulty({
@@ -327,7 +358,7 @@ export function createSocketState(connection: SocketConnection): SocketState {
         powTimer: null,
         rotationTimer: null,
         messagesSinceConnect: 0,
-        messageRate: new SlidingRate(1000),
+        messageRate: new SlidingRate(RATE_WINDOW_MS),
         clockOffset: null,
         pending: new SerialQueue(),
     };
@@ -431,27 +462,31 @@ export function handleHandshake(
 }
 
 /**
- * Checks one `SlidingRate` against its limit, striking and closing the socket
- * on a violation. Returns whether it fired, so the caller stops there.
+ * Checks every `SlidingRate` in `checks` against its limit, striking and
+ * closing the socket on the first violation. Returns whether one fired, so
+ * the caller stops there.
  *
- * Pulled out because the per-connection and per-IP checks in `handleEnvelope`
- * are otherwise identical down to the close code and violation reason - two
- * copies of the same rule are how they'd drift apart on the next edit to
- * either.
+ * Takes a list rather than one `(rate, limit)` pair so the per-connection and
+ * per-IP checks in `handleEnvelope` - and any future per-something check -
+ * are one call site instead of one copy-pasted `if` block each, which is how
+ * they'd drift apart on the next edit to any of them.
  */
 function enforceRate(
     socket: AppSocket,
     ip: string,
     log: FastifyBaseLogger,
-    rate: SlidingRate,
-    limit: number,
+    checks: { rate: SlidingRate; limit: number }[],
     now: number,
 ): boolean {
-    if (rate.hit(now) <= limit) return false;
+    for (const { rate, limit } of checks) {
+        if (rate.hit(now) <= limit) continue;
 
-    violation(ip, "rate_limit", log);
-    socket.close(1008, "rate limit");
-    return true;
+        violation(ip, "rate_limit", log);
+        socket.close(1008, "rate limit");
+        return true;
+    }
+
+    return false;
 }
 
 /** Every message after the handshake. */
@@ -481,22 +516,19 @@ export function handleEnvelope(
                 socket,
                 ip,
                 log,
-                state.messageRate,
-                config.security.websocket.maxMessagesPerSecond,
-                now,
-            )
-        )
-            return;
-
-        // Aggregate across every socket this address holds, not just this
-        // one - see IpState's own doc comment.
-        if (
-            enforceRate(
-                socket,
-                ip,
-                log,
-                ipMessageRate(ip),
-                config.security.websocket.maxMessagesPerSecondPerIp,
+                [
+                    {
+                        rate: state.messageRate,
+                        limit: config.security.websocket.maxMessagesPerSecond,
+                    },
+                    // Aggregate across every socket this address holds, not
+                    // just this one - see IpState's own doc comment.
+                    {
+                        rate: ipMessageRate(ip),
+                        limit: config.security.websocket
+                            .maxMessagesPerSecondPerIp,
+                    },
+                ],
                 now,
             )
         )

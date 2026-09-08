@@ -101,6 +101,11 @@ export function composePlacement(
             safeCall(mode, "expandPlacement", () =>
                 mode.def.expandPlacement?.(mode.ctx as ModeContext, placement),
             ) ?? [];
+        // Most modes have no `expandPlacement` at all, so skip `partition`'s
+        // pair of allocations for the common empty case - this runs once per
+        // active mode on every placement.
+        if (!produced.length) return [];
+
         const [valid, invalid] = partition(produced, (pixel) =>
             mode.ctx.canvas.contains(pixel.x, pixel.y),
         );
