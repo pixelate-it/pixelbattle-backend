@@ -7,6 +7,7 @@ import type { FastifyInstance } from "fastify";
 import { RecordingChunk } from "@proto";
 import { config } from "@core/config";
 import { revertPixels } from "./revert";
+import { RollbackTooLargeError } from "./errors";
 import { pack } from "./coordinates";
 import type { PixelMeta } from "./types";
 
@@ -141,6 +142,42 @@ describe("revertPixels", () => {
         expect(outcome).toEqual({ pixels: 1, applied: true, removed: null });
         expect(canvas._colors.get(pack(1, 1))).toBe(0x112233);
         expect(canvas._metas.get(pack(1, 1))?.author).toBe(HUMAN);
+    });
+
+    /**
+     * A partial revert is a worse outcome than none: it must refuse outright
+     * rather than silently applying the first `maxPixels` and dropping the
+     * rest, so the caller learns its window is too wide before anything is
+     * touched.
+     */
+    test("refuses a plan wider than maxPixels, and writes nothing", async () => {
+        const filename = await writeRecording("1.mltn", [
+            {
+                at: NOW - 120_000,
+                changes: [px(1, 1, 0x112233, HUMAN), px(2, 2, 0x445566, HUMAN)],
+            },
+            {
+                at: NOW,
+                changes: [px(1, 1, 0x000000, BOT), px(2, 2, 0x000000, BOT)],
+            },
+        ]);
+        const canvas = makeCanvas();
+        const app = { canvas } as unknown as FastifyInstance;
+
+        const previousMax = config.moderation.rollback.maxPixels;
+        config.moderation.rollback.maxPixels = 1;
+
+        try {
+            await expect(
+                revertPixels(app, BOT, CUTOFF, filename, true),
+            ).rejects.toThrow(RollbackTooLargeError);
+        } finally {
+            config.moderation.rollback.maxPixels = previousMax;
+        }
+
+        // Refused before the write ran - neither pixel was touched.
+        expect(canvas._colors.has(pack(1, 1))).toBe(false);
+        expect(canvas._colors.has(pack(2, 2))).toBe(false);
     });
 
     test("only counts, and writes nothing, when apply is false", async () => {
