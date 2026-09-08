@@ -1,3 +1,4 @@
+import { partition } from "es-toolkit";
 // Leaf import - see the note in @modules/canvas/operations/pixel.op.ts.
 import { MAX_COOLDOWN, MIN_COOLDOWN } from "@modules/game/entity";
 import type { BoundMode, ExtraPixel, ModeContext, Placement } from "./types";
@@ -90,12 +91,27 @@ export function composePlacement(
         if (resolved !== undefined) cooldown = clamp(resolved);
     }
 
-    const extra = modes.flatMap(
-        (mode) =>
+    /* Bounds-checked per mode, here rather than left to a caller: a mode may
+     * name any coordinate, and `ctx.canvas` is the one thing every mode's
+     * context is guaranteed to carry. A pixel a mode invents out of bounds is
+     * that mode's bug, not the placement's, so it is dropped and logged
+     * against the mode that produced it rather than failing the placement. */
+    const extra = modes.flatMap((mode) => {
+        const produced =
             safeCall(mode, "expandPlacement", () =>
                 mode.def.expandPlacement?.(mode.ctx as ModeContext, placement),
-            ) ?? [],
-    );
+            ) ?? [];
+        const [valid, invalid] = partition(produced, (pixel) =>
+            mode.ctx.canvas.contains(pixel.x, pixel.y),
+        );
+        if (invalid.length) {
+            mode.ctx.log.warn(
+                { mode: mode.def.id, invalid },
+                "mode.extra_out_of_bounds",
+            );
+        }
+        return valid;
+    });
 
     return {
         color: filter(placement.color),

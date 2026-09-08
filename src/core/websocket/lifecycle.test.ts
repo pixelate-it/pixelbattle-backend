@@ -45,7 +45,15 @@ const operations: WebSocketOperationsMap = new Map([
     ],
 ]);
 
-function state(ip = "203.0.113.1"): SocketState {
+/* A fresh IP per call by default, not a shared literal: `handleEnvelope` now
+ * feeds a module-level `messageRateByIp` counter keyed by address, which
+ * nothing here ever clears (its only reset is `releaseIpSlot`, which these
+ * tests bypass entirely) - a shared default would accumulate hits across
+ * every test in this file that reaches the rate check, silently inching
+ * toward `maxMessagesPerSecondPerIp` on nothing but test-suite growth. Still
+ * inside RFC 5737's TEST-NET-3, same as the literal this replaces. */
+let nextDefaultIp = 1;
+function state(ip = `203.0.113.${nextDefaultIp++}`): SocketState {
     const one = createSocketState({
         app: {} as never,
         user: null,

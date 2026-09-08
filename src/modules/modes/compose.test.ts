@@ -26,8 +26,8 @@ function mode(def: Partial<GameMode<unknown>>): BoundMode {
         ctx: {
             config: {},
             game: {},
-            canvas: {},
-            log: { error: () => {} },
+            canvas: { contains: () => true },
+            log: { error: () => {}, warn: () => {} },
         } as unknown as BoundMode["ctx"],
     };
 }
@@ -167,6 +167,30 @@ describe("composePlacement", () => {
         );
 
         expect(result.extra).toEqual([{ x: 107, y: 0, color: 0x000000 }]);
+    });
+
+    /**
+     * `expandPlacement` names a coordinate with nothing else validating it -
+     * unlike the primary pixel, which the caller checks against `contains`
+     * before composing at all. Bounds-checking belongs here, against
+     * `ctx.canvas`, rather than left to every caller to remember.
+     */
+    test("an out-of-bounds extra pixel is dropped, not written", () => {
+        const rogue = mode({
+            expandPlacement: (_ctx, p) => [
+                { x: p.x, y: p.y, color: 0x111111 },
+                { x: 9999, y: 9999, color: 0x222222 },
+            ],
+        });
+        (
+            rogue.ctx as {
+                canvas: { contains: (x: number, y: number) => boolean };
+            }
+        ).canvas = { contains: (x) => x < 1000 };
+
+        const result = composePlacement([rogue], BASE, placement);
+
+        expect(result.extra).toEqual([{ x: 7, y: 0, color: 0x111111 }]);
     });
 
     /* The replacing slot exists for modes that swap the mechanic rather than

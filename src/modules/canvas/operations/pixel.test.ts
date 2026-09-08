@@ -22,15 +22,28 @@ const makeCanvas = (width: number, height: number) =>
         ) => CanvasService
     )(width, height);
 
-/** A mode with only the slots the test cares about - see compose.test.ts. */
-function mode(def: Partial<GameMode<unknown>>): BoundMode {
+/**
+ * A mode with only the slots the test cares about - see compose.test.ts.
+ *
+ * `canvas` defaults to a stub that accepts anything: only the two
+ * out-of-bounds-extra regression tests below need `ctx.canvas` to be the
+ * real one under test, since `composePlacement` now bounds-checks an extra
+ * against it directly.
+ */
+function mode(
+    def: Partial<GameMode<unknown>>,
+    canvas: { contains: (x: number, y: number) => boolean } = {
+        contains: () => true,
+    },
+    onWarn?: (...args: unknown[]) => void,
+): BoundMode {
     return {
         def: { id: "test", traits: [], ...def } as GameMode<unknown>,
         ctx: {
             config: {},
             game: {},
-            canvas: {},
-            log: { error: () => {} },
+            canvas,
+            log: { error: () => {}, warn: onWarn ?? (() => {}) },
         } as unknown as BoundMode["ctx"],
     };
 }
@@ -103,21 +116,26 @@ describe("pixel handler", () => {
     test("drops an out-of-bounds extra pixel instead of writing it through", async () => {
         const canvas = makeCanvas(4, 4);
         let notified: ReadonlySet<number> | undefined;
+        const modeWarnings: unknown[][] = [];
 
         const modes = {
             active: () => [
-                mode({
-                    expandPlacement: () => [
-                        { x: 999, y: 999, color: 0x00ff00 },
-                    ],
-                }),
+                mode(
+                    {
+                        expandPlacement: () => [
+                            { x: 999, y: 999, color: 0x00ff00 },
+                        ],
+                    },
+                    canvas,
+                    (...args) => modeWarnings.push(args),
+                ),
             ],
             notify: (ids: ReadonlySet<number>) => {
                 notified = ids;
             },
         };
 
-        const { connection, warnings } = makeConnection(canvas, modes);
+        const { connection } = makeConnection(canvas, modes);
 
         const message = {
             id: 1,
@@ -141,8 +159,9 @@ describe("pixel handler", () => {
         // Modes were only told about the coordinate that was actually written.
         expect(notified).toEqual(new Set([pack(1, 1)]));
 
-        // The drop is observable, not silent.
-        expect(warnings).toHaveLength(1);
+        // The drop is observable, not silent - composePlacement logs it
+        // against the mode that produced it.
+        expect(modeWarnings).toHaveLength(1);
     });
 
     test("keeps an in-bounds extra pixel", async () => {
@@ -150,9 +169,14 @@ describe("pixel handler", () => {
 
         const modes = {
             active: () => [
-                mode({
-                    expandPlacement: () => [{ x: 2, y: 2, color: 0x00ff00 }],
-                }),
+                mode(
+                    {
+                        expandPlacement: () => [
+                            { x: 2, y: 2, color: 0x00ff00 },
+                        ],
+                    },
+                    canvas,
+                ),
             ],
             notify: () => {},
         };
