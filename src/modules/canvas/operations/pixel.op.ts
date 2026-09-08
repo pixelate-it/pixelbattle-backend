@@ -16,6 +16,7 @@ import { GameNotRunningError } from "@modules/game/errors.ws";
 // module, so going through @modules/game would close an import cycle.
 import { GameStatus } from "@modules/game/entity";
 import { UserRole, type MongoUser } from "@modules/users";
+import { partition } from "es-toolkit";
 import { Envelope } from "@proto";
 import { metrics, translate } from "@utils";
 import type { PlacementPublisher } from "../publisher";
@@ -275,13 +276,9 @@ export const pixel: WebSocketOperation = {
          * placement: the primary pixel is already valid and already
          * written, so a mode bug should cost only the extra it produced, not
          * the player's placement. */
-        const validExtra: typeof composed.extra = [];
-        const invalidExtra: typeof composed.extra = [];
-        for (const extra of composed.extra)
-            (connection.app.canvas.contains(extra.x, extra.y)
-                ? validExtra
-                : invalidExtra
-            ).push(extra);
+        const [validExtra, invalidExtra] = partition(composed.extra, (extra) =>
+            connection.app.canvas.contains(extra.x, extra.y),
+        );
         if (invalidExtra.length)
             connection.log.warn(
                 { x, y, extra: invalidExtra },

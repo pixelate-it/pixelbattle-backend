@@ -389,6 +389,30 @@ export function handleHandshake(
     return true;
 }
 
+/**
+ * Checks one `SlidingRate` against its limit, striking and closing the socket
+ * on a violation. Returns whether it fired, so the caller stops there.
+ *
+ * Pulled out because the per-connection and per-IP checks in `handleEnvelope`
+ * are otherwise identical down to the close code and violation reason - two
+ * copies of the same rule are how they'd drift apart on the next edit to
+ * either.
+ */
+function enforceRate(
+    socket: AppSocket,
+    ip: string,
+    log: FastifyBaseLogger,
+    rate: SlidingRate,
+    limit: number,
+    now: number,
+): boolean {
+    if (rate.hit(now) <= limit) return false;
+
+    violation(ip, "rate_limit", log);
+    socket.close(1008, "rate limit");
+    return true;
+}
+
 /** Every message after the handshake. */
 export function handleEnvelope(
     socket: AppSocket,
@@ -412,12 +436,16 @@ export function handleEnvelope(
         const now = Date.now();
 
         if (
-            state.messageRate.hit(now) >
-            config.security.websocket.maxMessagesPerSecond
-        ) {
-            violation(ip, "rate_limit", log);
-            return socket.close(1008, "rate limit");
-        }
+            enforceRate(
+                socket,
+                ip,
+                log,
+                state.messageRate,
+                config.security.websocket.maxMessagesPerSecond,
+                now,
+            )
+        )
+            return;
 
         // Aggregate across every socket this address holds, not just this
         // one - see messageRateByIp's own doc comment.
@@ -427,12 +455,16 @@ export function handleEnvelope(
             messageRateByIp.set(ip, ipRate);
         }
         if (
-            ipRate.hit(now) >
-            config.security.websocket.maxMessagesPerSecondPerIp
-        ) {
-            violation(ip, "rate_limit", log);
-            return socket.close(1008, "rate limit");
-        }
+            enforceRate(
+                socket,
+                ip,
+                log,
+                ipRate,
+                config.security.websocket.maxMessagesPerSecondPerIp,
+                now,
+            )
+        )
+            return;
 
         const message = Envelope.decode(data);
 
