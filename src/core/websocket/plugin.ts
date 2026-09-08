@@ -16,7 +16,6 @@ import { pixel } from "@modules/canvas/operations";
 import { clients, onlineCount } from "./clients";
 import {
     admit,
-    computeDifficulty,
     createSocketState,
     disposeSocketState,
     handleEnvelope,
@@ -298,13 +297,9 @@ export const websocket = fp(
 
                     state.slotHeld = true;
 
-                    /* Recomputed here rather than trusting `createSocketState`'s:
-                     * that ran in `fetch()`, before `admit()` above reserved this
-                     * connection's own slot - so a burst from one IP mostly read
-                     * the pre-burst count and priced itself at the base
-                     * difficulty instead of the escalated one this many
-                     * concurrent connections is meant to trigger. */
-                    state.difficulty = computeDifficulty(state.connection);
+                    // openSocket computes state.difficulty itself, priced
+                    // against the slot admit() just reserved - see its doc
+                    // comment.
                     openSocket(ws, state);
                 },
 

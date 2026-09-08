@@ -27,8 +27,6 @@ import { clients } from "./clients";
 
 const isValidPacket = (length: number) => length >= 8 && length <= 256;
 
-const connectionsByIp = new Map<string, number>();
-
 /**
  * An O(1)-per-hit estimate of the rate over the trailing `windowMs`, without
  * a fixed reset boundary a client can straddle.
@@ -51,7 +49,13 @@ class SlidingRate {
     hit(now = Date.now()): number {
         const bucket = Math.floor(now / this.windowMs);
 
-        if (bucket !== this.bucket) {
+        /* Only forward: a backward clock jump (NTP correction, a resync)
+         * must not advance the bucket, and must especially not zero `count` -
+         * that would give one window with no rate limiting at all, which is
+         * the wrong direction to fail an anti-abuse counter in. Advancing
+         * only forward means a backward jump instead keeps counting into the
+         * bucket already in progress. */
+        if (bucket > this.bucket) {
             // Only a bucket that is exactly one behind is still adjacent to
             // the trailing window - anything older has nothing left to weigh.
             this.previousCount = bucket === this.bucket + 1 ? this.count : 0;
@@ -61,7 +65,7 @@ class SlidingRate {
 
         this.count++;
 
-        const elapsedInBucket = now - bucket * this.windowMs;
+        const elapsedInBucket = now - this.bucket * this.windowMs;
         const weight = (this.windowMs - elapsedInBucket) / this.windowMs;
 
         return this.count + this.previousCount * weight;
@@ -69,15 +73,23 @@ class SlidingRate {
 }
 
 /**
- * Aggregate message rate per IP, independent of how many sockets it holds.
+ * One address' open-connection count and aggregate message rate, kept
+ * together because they share a lifetime: both exist only while the address
+ * holds at least one socket, and both used to be separate `Map`s manually
+ * kept in sync by `acquireIpSlot`/`releaseIpSlot` - a shape that makes a
+ * future third per-IP signal another map to remember to wire into both.
  *
- * The per-connection limit below bounds one socket; `maxConnectionsPerIp`
- * defaults to 200, so without this an address opening many sockets multiplies
- * its effective throughput by however many it holds. Cleaned up in
- * `releaseIpSlot` alongside the connection count it rides on - an IP with no
- * open sockets has nothing left to rate-limit.
+ * The rate is aggregated across every socket the address holds, not tracked
+ * per connection: the per-connection limit elsewhere bounds one socket, but
+ * `maxConnectionsPerIp` defaults to 200, so without this an address opening
+ * many sockets multiplies its effective throughput by however many it holds.
  */
-const messageRateByIp = new Map<string, SlidingRate>();
+interface IpState {
+    connections: number;
+    messageRate: SlidingRate;
+}
+
+const ipState = new Map<string, IpState>();
 
 export const ipLockout = new EscalatingLockout<string>(
     config.security.websocket.lockout,
@@ -191,25 +203,42 @@ function observeClock({
 }
 
 export function acquireIpSlot(ip: string): boolean {
-    const current = connectionsByIp.get(ip) ?? 0;
-    if (current >= config.security.websocket.maxConnectionsPerIp) return false;
+    const current = ipState.get(ip);
+    if (
+        (current?.connections ?? 0) >=
+        config.security.websocket.maxConnectionsPerIp
+    )
+        return false;
 
-    connectionsByIp.set(ip, current + 1);
+    if (current) current.connections++;
+    else
+        ipState.set(ip, { connections: 1, messageRate: new SlidingRate(1000) });
     return true;
 }
 
 export function releaseIpSlot(ip: string) {
-    const current = connectionsByIp.get(ip);
+    const current = ipState.get(ip);
     if (!current) return;
 
-    if (current <= 1) {
-        connectionsByIp.delete(ip);
-        messageRateByIp.delete(ip);
-    } else connectionsByIp.set(ip, current - 1);
+    if (current.connections <= 1) ipState.delete(ip);
+    else current.connections--;
 }
 
 export function ipConnectionCount(ip: string) {
-    return connectionsByIp.get(ip) ?? 0;
+    return ipState.get(ip)?.connections ?? 0;
+}
+
+/** This address' aggregate message-rate tracker, created on first use. */
+function ipMessageRate(ip: string): SlidingRate {
+    // A socket cannot send before `acquireIpSlot` has run for its IP, so this
+    // entry always exists in practice - the fallback just keeps this
+    // correct rather than throwing if that ever stops being true.
+    let state = ipState.get(ip);
+    if (!state) {
+        state = { connections: 0, messageRate: new SlidingRate(1000) };
+        ipState.set(ip, state);
+    }
+    return state.messageRate;
 }
 
 /**
@@ -289,10 +318,10 @@ export function createSocketState(connection: SocketConnection): SocketState {
         peakBuffered: 0,
         tid: new TemporaryId(),
         challenge: pow.generate(),
-        /* Placeholder - `open()` is the only real computation now (see
-         * computeDifficulty's own doc comment), and it always runs before
-         * anything reads this field. Computing it here too would be a wasted
-         * call on every upgrade for a value nothing ever sees. */
+        /* Placeholder - `openSocket` is the only function that ever sends a
+         * challenge, and it computes and overwrites this itself (see its own
+         * doc comment) before anything reads the field. Computing it here too
+         * would be a wasted call on every upgrade for a value nothing sees. */
         difficulty: 0,
         solved: false,
         powTimer: null,
@@ -331,8 +360,20 @@ export function admit(
     return { ok: true };
 }
 
-/** Sends the proof-of-work challenge and starts the clock on solving it. */
+/**
+ * Sends the proof-of-work challenge and starts the clock on solving it.
+ *
+ * Computes `state.difficulty` itself, here, rather than trusting a caller to
+ * have set it first - `createSocketState`'s own `difficulty: 0` runs in
+ * `fetch()`, before `admit()` has reserved this connection's slot, so a
+ * difficulty computed there prices against a pre-burst count. Folding the
+ * computation into the one function that ever sends a challenge means there
+ * is no second step to skip: nothing can send an unpriced challenge without
+ * also being the call that priced it.
+ */
 export function openSocket(socket: AppSocket, state: SocketState) {
+    state.difficulty = computeDifficulty(state.connection);
+
     socket.send(
         JSON.stringify({
             challenge: state.challenge,
@@ -448,18 +489,13 @@ export function handleEnvelope(
             return;
 
         // Aggregate across every socket this address holds, not just this
-        // one - see messageRateByIp's own doc comment.
-        let ipRate = messageRateByIp.get(ip);
-        if (!ipRate) {
-            ipRate = new SlidingRate(1000);
-            messageRateByIp.set(ip, ipRate);
-        }
+        // one - see IpState's own doc comment.
         if (
             enforceRate(
                 socket,
                 ip,
                 log,
-                ipRate,
+                ipMessageRate(ip),
                 config.security.websocket.maxMessagesPerSecondPerIp,
                 now,
             )

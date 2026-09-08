@@ -16,7 +16,6 @@ import { GameNotRunningError } from "@modules/game/errors.ws";
 // module, so going through @modules/game would close an import cycle.
 import { GameStatus } from "@modules/game/entity";
 import { UserRole, type MongoUser } from "@modules/users";
-import { partition } from "es-toolkit";
 import { Envelope } from "@proto";
 import { metrics, translate } from "@utils";
 import type { PlacementPublisher } from "../publisher";
@@ -268,24 +267,11 @@ export const pixel: WebSocketOperation = {
 
         /* Attributed to the player exactly as the pixel they aimed at is: an
          * extra is their placement too, just somewhere a mode decided.
-         *
-         * `setPixel` does not bounds-check - callers must, per its own
-         * contract - and a mode's `expandPlacement` names a coordinate with
-         * nothing else validating it, unlike the primary pixel checked
-         * against `contains` above. Filtered rather than rejecting the whole
-         * placement: the primary pixel is already valid and already
-         * written, so a mode bug should cost only the extra it produced, not
-         * the player's placement. */
-        const [validExtra, invalidExtra] = partition(composed.extra, (extra) =>
-            connection.app.canvas.contains(extra.x, extra.y),
-        );
-        if (invalidExtra.length)
-            connection.log.warn(
-                { x, y, extra: invalidExtra },
-                "pixel.extra_out_of_bounds",
-            );
-
-        for (const extra of validExtra) {
+         * `composePlacement` bounds-checks every extra itself against
+         * `ctx.canvas`, the same canvas as `connection.app.canvas`, so
+         * `composed.extra` is already safe for `setPixel`'s no-bounds-check
+         * contract by the time it reaches here. */
+        for (const extra of composed.extra) {
             connection.app.canvas.setPixel({
                 x: extra.x,
                 y: extra.y,
@@ -301,7 +287,7 @@ export const pixel: WebSocketOperation = {
         connection.app.modes?.notify(
             new Set([
                 pack(x, y),
-                ...validExtra.map((extra) => pack(extra.x, extra.y)),
+                ...composed.extra.map((extra) => pack(extra.x, extra.y)),
             ]),
         );
 
@@ -329,7 +315,7 @@ export const pixel: WebSocketOperation = {
 
         announce({
             pixel: { x, y, color: composed.color },
-            extra: validExtra,
+            extra: composed.extra,
             cooldownUntil,
             correlationId: message.id,
             socket,
