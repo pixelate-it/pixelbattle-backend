@@ -47,11 +47,11 @@ const operations: WebSocketOperationsMap = new Map([
 
 /* A fresh IP per call by default, not a shared literal: `handleEnvelope` now
  * feeds a module-level `ipState` map's per-address `SlidingRate`, which
- * nothing here ever clears (its only reset is `releaseIpSlot`, which these
- * tests bypass entirely) - a shared default would accumulate hits across
- * every test in this file that reaches the rate check, silently inching
- * toward `maxMessagesPerSecondPerIp` on nothing but test-suite growth. Still
- * inside RFC 5737's TEST-NET-3, same as the literal this replaces. */
+ * survives past a `releaseIpSlot` (see IP_STATE_IDLE_MS) rather than
+ * resetting - a shared default would accumulate hits across every test in
+ * this file that reaches the rate check, silently inching toward
+ * `maxMessagesPerSecondPerIp` on nothing but test-suite growth. Still inside
+ * RFC 5737's TEST-NET-3, same as the literal this replaces. */
 let nextDefaultIp = 1;
 function state(ip = `203.0.113.${nextDefaultIp++}`): SocketState {
     const one = createSocketState({
@@ -311,6 +311,75 @@ describe("handleEnvelope", () => {
         // Proof this was the aggregate limit, not the per-connection one: the
         // connection that got closed never sent more than its own cap allows.
         expect(limited!.sent).toBeLessThanOrEqual(perConnectionCap);
+    });
+
+    /* Regression: `releaseIpSlot` used to delete the whole per-IP entry -
+     * `messageRate` included - the instant an address' connection count hit
+     * zero, so a full disconnect+reconnect handed the address a brand new
+     * `SlidingRate` and its aggregate budget back at full. An address could
+     * spend most of `maxMessagesPerSecondPerIp`, close every socket, reopen
+     * one, and keep going - never once tripping the limit, so never once
+     * recording a strike either. The fix keeps the entry (and its rate
+     * history) alive past zero connections; this proves a reconnecting
+     * address still carries its own recent history instead of starting over. */
+    it("does not reset an address' aggregate rate when it disconnects and reconnects", () => {
+        const ip = "198.51.100.13";
+        const perConnectionCap = config.security.websocket.maxMessagesPerSecond;
+        const perIpCap = config.security.websocket.maxMessagesPerSecondPerIp;
+
+        // Spend most of the IP's budget across enough connections that no
+        // single one gets near its own per-connection cap.
+        const spenders = Array.from({ length: 5 }, () => ({
+            ws: socket(),
+            state: state(ip),
+        }));
+        const spend = Math.floor(perIpCap * 0.9);
+        for (let i = 0; i < spend; i++) {
+            const c = spenders[i % spenders.length]!;
+            handleEnvelope(
+                c.ws,
+                c.state,
+                operations,
+                frame({
+                    id: 1,
+                    timestamp: Date.now(),
+                    client: { ping: { senderSendTime: Date.now() } },
+                }),
+                true,
+            );
+        }
+        expect(spenders.every((c) => c.ws.closed.length === 0)).toBe(true);
+
+        // Every connection from this address closes - a full disconnect.
+        for (let i = 0; i < spenders.length; i++) releaseIpSlot(ip);
+
+        // It reconnects with one brand new socket and keeps sending.
+        acquireIpSlot(ip);
+        const reconnected = { ws: socket(), state: state(ip) };
+        let closedForRate = false;
+        for (let i = 0; i < perConnectionCap; i++) {
+            handleEnvelope(
+                reconnected.ws,
+                reconnected.state,
+                operations,
+                frame({
+                    id: 1,
+                    timestamp: Date.now(),
+                    client: { ping: { senderSendTime: Date.now() } },
+                }),
+                true,
+            );
+            if (reconnected.ws.closed.some((x) => x.reason === "rate limit")) {
+                closedForRate = true;
+                break;
+            }
+        }
+        releaseIpSlot(ip);
+
+        // Had the reconnect reset the aggregate counter, this connection
+        // would have had the whole per-IP budget to itself and never hit
+        // the limit within its own (smaller) per-connection cap.
+        expect(closedForRate).toBe(true);
     });
 });
 

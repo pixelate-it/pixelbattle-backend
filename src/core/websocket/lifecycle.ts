@@ -102,9 +102,33 @@ class SlidingRate {
 interface IpState {
     connections: number;
     messageRate: SlidingRate;
+    /** Last time this address touched its slot - see `IP_STATE_IDLE_MS`. */
+    lastSeen: number;
 }
 
 const ipState = new Map<string, IpState>();
+
+/**
+ * How long an address' state survives after its last connection closes.
+ *
+ * `SlidingRate` already decays on its own - a bucket nobody hits ages out the
+ * instant the trailing window passes it. The only reason to ever delete an
+ * entry is memory, not correctness, so this only has to be long enough that
+ * closing and immediately reopening a socket cannot hand an address a fresh
+ * counter: a client that disconnects and reconnects faster than this still
+ * finds its own rate history waiting for it. Ten seconds is comfortably
+ * longer than any reconnect loop worth running and comfortably shorter than
+ * worth worrying about for a genuinely departed address.
+ */
+const IP_STATE_IDLE_MS = 10_000;
+
+setInterval(() => {
+    const now = Date.now();
+    for (const [ip, state] of ipState) {
+        if (state.connections === 0 && now - state.lastSeen > IP_STATE_IDLE_MS)
+            ipState.delete(ip);
+    }
+}, IP_STATE_IDLE_MS);
 
 export const ipLockout = new EscalatingLockout<string>(
     config.security.websocket.lockout,
@@ -225,21 +249,35 @@ export function acquireIpSlot(ip: string): boolean {
     )
         return false;
 
-    if (current) current.connections++;
-    else
+    if (current) {
+        current.connections++;
+        current.lastSeen = Date.now();
+    } else
         ipState.set(ip, {
             connections: 1,
             messageRate: new SlidingRate(RATE_WINDOW_MS),
+            lastSeen: Date.now(),
         });
     return true;
 }
 
+/**
+ * Gives back one connection slot.
+ *
+ * Deliberately does not delete the entry at `connections === 0`: that used
+ * to hand the address a fresh `messageRate` on its very next connection,
+ * which turned a close-and-immediately-reopen cycle into a way to dodge
+ * `maxMessagesPerSecondPerIp` indefinitely without ever recording a strike
+ * (the limit is never technically exceeded within a window that keeps
+ * getting wiped). The entry - and the rate history with it - now survives
+ * until the idle sweep (`IP_STATE_IDLE_MS`) reclaims it.
+ */
 export function releaseIpSlot(ip: string) {
     const current = ipState.get(ip);
     if (!current) return;
 
-    if (current.connections <= 1) ipState.delete(ip);
-    else current.connections--;
+    current.connections = Math.max(0, current.connections - 1);
+    current.lastSeen = Date.now();
 }
 
 export function ipConnectionCount(ip: string) {
@@ -258,13 +296,15 @@ function ipMessageRate(ip: string): SlidingRate {
      * reuses an existing entry by incrementing `connections` rather than ever
      * replacing it (`if (current) current.connections++`), so a slot taken
      * for this address afterwards folds into this same entry instead of
-     * leaving it behind - `releaseIpSlot` only ever sees a `connections` that
-     * a real `acquireIpSlot` produced. */
+     * leaving it behind - and `releaseIpSlot` no longer deletes the entry at
+     * zero either, so this path only fires for an address this file has
+     * genuinely never seen. */
     let state = ipState.get(ip);
     if (!state) {
         state = {
             connections: 0,
             messageRate: new SlidingRate(RATE_WINDOW_MS),
+            lastSeen: Date.now(),
         };
         ipState.set(ip, state);
     }
