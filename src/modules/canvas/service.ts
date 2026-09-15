@@ -2,6 +2,7 @@ import sharp, { type Channels } from "sharp";
 import type { FastifyBaseLogger } from "fastify";
 import {
     anchorOffset,
+    MAX_CANVAS_AREA,
     type CanvasAnchor,
     type Pixel,
     type PixelMeta,
@@ -362,6 +363,27 @@ export class CanvasService {
         minX: number,
         minY: number,
     ): number {
+        /* Every live caller (resize/contract) already validates its size
+         * against this same cap before it ever reaches here - see
+         * POST /game and POST /game/expand. What this guard is actually for
+         * is the other caller: a `Resize` chunk replayed from a `.mltn` or
+         * `.mltn.recover` file on boot or on a history-replay request. That
+         * chunk's width/height are plain uint32s with no ceiling of their
+         * own, so a corrupted file or a mismatched backup/snapshot restore
+         * would otherwise reach `new Uint8ClampedArray(width * height * ...)`
+         * unchecked - an unbounded allocation attempt (or a crash from one)
+         * instead of a clear, immediate, cheap refusal. */
+        if (
+            !Number.isInteger(width) ||
+            !Number.isInteger(height) ||
+            width <= 0 ||
+            height <= 0 ||
+            width * height > MAX_CANVAS_AREA
+        )
+            throw new RangeError(
+                `reframe: canvas size out of bounds: ${width}x${height}`,
+            );
+
         if (
             width === this.width &&
             height === this.height &&

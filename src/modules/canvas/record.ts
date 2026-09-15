@@ -988,9 +988,17 @@ export class RecordingService {
         let bytes: Buffer;
 
         try {
-            bytes = await Bun.file(this.recoverPath(filepath))
-                .bytes()
-                .then(Buffer.from);
+            const file = Bun.file(this.recoverPath(filepath));
+
+            /* This is a cache - "any doubt costs a full replay" is the whole
+             * design - so a `.mltn.recover` far past anything a real snapshot
+             * ever produces (corruption, a stale/mismatched file left by a
+             * bad restore) is exactly the kind of doubt that means "skip it",
+             * not "read it all into memory first and find out." Same ceiling
+             * the recording itself refuses a single chunk past. */
+            if (file.size > MAX_CHUNK_SIZE) return null;
+
+            bytes = await file.bytes().then(Buffer.from);
         } catch {
             // No snapshot, which is the ordinary state of a fresh recording.
             return null;
@@ -1011,7 +1019,8 @@ export class RecordingService {
             const length = bytes.readUInt32BE(at);
             at += 4;
 
-            if (!length || at + length > bytes.length) break;
+            if (!length || length > MAX_CHUNK_SIZE || at + length > bytes.length)
+                break;
 
             let chunk;
             try {
