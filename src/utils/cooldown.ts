@@ -112,6 +112,45 @@ export class EscalatingLockout<K> {
         return until ? Math.max(0, until - Date.now()) : 0;
     }
 
+    /**
+     * The absolute instant `key`'s current lockout expires, or `undefined`
+     * if it is not locked out. What a caller persisting a lockout elsewhere
+     * (Redis, a file, anything outside this process) needs to write down -
+     * `remainingLockoutMs` answers "how much longer", which is already stale
+     * by the time it reaches storage and stale again by the time it is read
+     * back.
+     */
+    lockoutUntil(key: K): number | undefined {
+        return this.lockouts.get(key);
+    }
+
+    /**
+     * Re-establishes a lockout this key was already serving, from state read
+     * back from outside this process rather than from a violation recorded
+     * here. `until` in the past is silently a no-op - nothing to restore.
+     *
+     * Deliberately does not touch `strikes`: a restart losing the strikes
+     * that were building toward a *future* lockout is the same trade this
+     * class already makes for a process that never restarts, once a window
+     * passes with no new one (`sweep`). Only a lockout actually being served
+     * is worth carrying across a restart - see `EscalatingLockoutOptions`'s
+     * caller for why.
+     */
+    restoreLockout(key: K, until: number, tier: number): void {
+        const remaining = until - Date.now();
+        if (remaining <= 0) return;
+
+        this.lockouts.set(key, remaining);
+
+        const record = this.records.get(key);
+        if (record) {
+            record.tier = Math.max(record.tier, tier);
+            record.lastSeen = Date.now();
+        } else {
+            this.records.set(key, { strikes: [], tier, lastSeen: Date.now() });
+        }
+    }
+
     // Strikes this one key has inside the window. Per-key on purpose: one
     // abusive address must not be able to speak for anybody else.
     activeViolationCount(key: K): number {

@@ -305,4 +305,63 @@ describe("EscalatingLockout", () => {
         sweep(lockout);
         expect(lockout.lockoutTier("ip1")).toBe(0);
     });
+
+    describe("lockoutUntil / restoreLockout", () => {
+        it("lockoutUntil is undefined for a key that isn't locked out", () => {
+            const lockout = new EscalatingLockout<string>(opts);
+            expect(lockout.lockoutUntil("ip1")).toBeUndefined();
+        });
+
+        it("lockoutUntil returns the absolute expiry of an active lockout", () => {
+            const lockout = new EscalatingLockout<string>(opts);
+            setSystemTime(new Date(BASE));
+
+            lockout.recordViolation("ip1");
+            lockout.recordViolation("ip1");
+            lockout.recordViolation("ip1");
+
+            expect(lockout.lockoutUntil("ip1")).toBe(BASE + 1000);
+        });
+
+        it("restoreLockout re-establishes a lockout from a persisted expiry and tier", () => {
+            const lockout = new EscalatingLockout<string>(opts);
+            setSystemTime(new Date(BASE));
+
+            // As if this process just booted and read this back from storage:
+            // ip1 was mid-lockout, tier 2, for another 5s.
+            lockout.restoreLockout("ip1", BASE + 5000, 2);
+
+            expect(lockout.isLockedOut("ip1")).toBe(true);
+            expect(lockout.remainingLockoutMs("ip1")).toBe(5000);
+            expect(lockout.lockoutTier("ip1")).toBe(2);
+
+            setSystemTime(new Date(BASE + 5001));
+            expect(lockout.isLockedOut("ip1")).toBe(false);
+        });
+
+        it("restoreLockout is a no-op for an expiry already in the past", () => {
+            const lockout = new EscalatingLockout<string>(opts);
+            setSystemTime(new Date(BASE));
+
+            lockout.restoreLockout("ip1", BASE - 1, 3);
+
+            expect(lockout.isLockedOut("ip1")).toBe(false);
+            expect(lockout.lockoutTier("ip1")).toBe(0);
+        });
+
+        it("restoreLockout does not let a lower persisted tier regress a fresher local one", () => {
+            const lockout = new EscalatingLockout<string>(opts);
+            setSystemTime(new Date(BASE));
+
+            lockout.recordViolation("ip1");
+            lockout.recordViolation("ip1");
+            lockout.recordViolation("ip1");
+            expect(lockout.lockoutTier("ip1")).toBe(1);
+
+            // A stale or duplicate restore naming an older, lower tier must
+            // not walk the escalation curve backwards.
+            lockout.restoreLockout("ip1", BASE + 5000, 0);
+            expect(lockout.lockoutTier("ip1")).toBe(1);
+        });
+    });
 });

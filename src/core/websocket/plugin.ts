@@ -16,6 +16,7 @@ import { pixel } from "@modules/canvas/operations";
 import { clients, onlineCount } from "./clients";
 import {
     admit,
+    attachLockoutStore,
     createSocketState,
     disposeSocketState,
     handleEnvelope,
@@ -26,6 +27,7 @@ import {
     violation,
     type SocketState,
 } from "./lifecycle";
+import { connectLockoutStore } from "./ip-lockout-store";
 import { SOCKET_OPEN } from "./types";
 import type {
     AuthPayload,
@@ -190,6 +192,25 @@ export const websocket = fp(
             "pow.difficulty_accepts_any_nonce",
             difficultyFields,
         );
+
+        /* Optional and best-effort, unlike the two boot checks above: those
+         * guard a handshake that would otherwise accept anyone for free,
+         * where a missing or unreachable Redis just means lockouts behave
+         * exactly as they always have (in-memory only) - not a reason to
+         * refuse to serve traffic. Awaited before `Bun.serve` below so a
+         * restart during an active incident restores every address still
+         * serving a sentence before the listener starts admitting anyone,
+         * rather than racing the first few connections against the load. */
+        const lockoutUrl = config.security.websocket.lockout.redisUrl;
+        if (lockoutUrl) {
+            const store = await connectLockoutStore(
+                lockoutUrl,
+                ipLockout,
+                app.log,
+            );
+            attachLockoutStore(store);
+            if (store) app.addHook("onClose", () => store.close());
+        }
 
         const server = Bun.serve<SocketState, never>({
             port: config.socketPort,

@@ -13,6 +13,7 @@ import {
     type WebSocketOperationsMap,
 } from "./types";
 import { clients } from "./clients";
+import type { LockoutStore } from "./ip-lockout-store";
 
 /**
  * A connection's whole life, with no socket library anywhere in it.
@@ -134,6 +135,19 @@ export const ipLockout = new EscalatingLockout<string>(
     config.security.websocket.lockout,
 );
 
+/**
+ * The optional persistence layer for `ipLockout`, wired up by
+ * `attachLockoutStore` from the `websocket` plugin's boot (only when
+ * `REDIS_URL` is set) and left `null` otherwise, which is exactly what
+ * `violation()`'s `lockoutStore?.save(...)` below already treats as
+ * "persistence is off" - the in-memory-only behaviour this file always had.
+ */
+let lockoutStore: LockoutStore | null = null;
+
+export function attachLockoutStore(store: LockoutStore | null) {
+    lockoutStore = store;
+}
+
 /* Why a strike was recorded. Carried into the log line and the webhook because
  * a lockout is reported by the player it hit ("I just opened the site and got
  * blocked"), and without this the server cannot say which rule fired - the
@@ -174,7 +188,7 @@ export function violation(
         "ws.violation",
     );
 
-    if (transition)
+    if (transition) {
         webhook.security
             .lockout({
                 ip,
@@ -183,6 +197,20 @@ export function violation(
                 durationMs: transition.durationMs,
             })
             .catch(() => {});
+
+        // Fire-and-forget for the same reason the webhook above is: Redis
+        // being slow or down must not hold up the socket that just earned
+        // this lockout, and losing one persistence write costs at most that
+        // one address' remaining sentence on the next restart - not the
+        // lockout itself, which is already armed in memory regardless.
+        lockoutStore
+            ?.save({
+                ip,
+                until: Date.now() + transition.durationMs,
+                tier: transition.tier,
+            })
+            .catch((err) => log.error({ err, ip }, "lockout.persist_failed"));
+    }
 }
 
 /**

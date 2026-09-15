@@ -353,6 +353,20 @@ export const config = {
                 violationWindowMs: import.meta.env.WEBSOCKET_LOCKOUT_WINDOW_MS
                     ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_WINDOW_MS)
                     : 300_000,
+                /* An active lockout only lives in `ipLockout`'s in-memory map,
+                 * so a redeploy - or a crash mid-incident - hands every
+                 * currently-locked-out address a clean slate the moment the
+                 * process comes back, for however much of its sentence was
+                 * left. Unset (the default) keeps that behaviour exactly as
+                 * it always was; set, an active lockout is mirrored to Redis
+                 * (Bun's built-in client - no new dependency) with a TTL
+                 * matching its own remaining time, and restored on boot
+                 * before the socket listener starts accepting connections.
+                 * Strike counts short of a lockout are not persisted - only
+                 * a lockout actually being served survives a restart, the
+                 * same way `lockoutTier` already survives one being served
+                 * out in-process. */
+                redisUrl: import.meta.env.REDIS_URL || null,
             },
             rotation: {
                 intervalMs: import.meta.env.WEBSOCKET_ROTATION_INTERVAL_MS
