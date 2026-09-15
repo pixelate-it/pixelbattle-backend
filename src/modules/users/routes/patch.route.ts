@@ -5,6 +5,7 @@ import {
     AvatarRegionError,
     AvatarShapeError,
     AvatarSizeError,
+    AvatarTooLargeError,
     EntityNotFoundError,
 } from "@core/errors/api";
 import { isDuplicateKeyError } from "@core/database";
@@ -15,6 +16,9 @@ import {
     USERNAME_PATTERN,
 } from "../username";
 import { serializeProfile } from "./serialize";
+
+/** Generous for a profile picture, far below a full-canvas (4096) encode. */
+const MAX_AVATAR_SIZE = 512;
 
 export const patch: RouteOptions<
     Server,
@@ -153,6 +157,12 @@ export const patch: RouteOptions<
                     throw new AvatarRegionError();
                 if (width !== height) throw new AvatarShapeError();
                 if (width < 8 || height < 8) throw new AvatarSizeError();
+                /* An avatar is a small profile image, not a full-canvas
+                 * export - without this, a crop up to the canvas' own max
+                 * (4096x4096) is reachable as a "profile avatar," turning a
+                 * self-service PATCH into a full-canvas PNG encode. */
+                if (width > MAX_AVATAR_SIZE)
+                    throw new AvatarTooLargeError(MAX_AVATAR_SIZE);
 
                 const buffer = await canvas.buildRegion(
                     startX,

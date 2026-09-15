@@ -16,6 +16,16 @@ export class AvatarSizeError extends ApiError {
     public message = "Avatar region too small";
 }
 
+export class AvatarTooLargeError extends ApiError {
+    public statusCode = 400;
+    public message = "Avatar region too large";
+
+    constructor(max: number) {
+        super();
+        this.data = { max };
+    }
+}
+
 export class ValidationError extends ApiError {
     public statusCode = 400;
     public message = "Validation error";
