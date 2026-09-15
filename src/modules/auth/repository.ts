@@ -27,20 +27,7 @@ export class SessionRepository extends BaseRepository<
     ) {
         const { id, token, userId, ip, ua } = data;
 
-        const sessionCount = await this.countDocuments({ userId });
-
-        if (sessionCount >= limit) {
-            const [oldest] = await this.findMany(
-                { userId },
-                { orderBy: ["lastUsed", "asc"], limit: 1 },
-            );
-
-            if (oldest) {
-                await this.deleteOne({ id: oldest.id });
-            }
-        }
-
-        return this.insertOne({
+        const inserted = await this.insertOne({
             id,
             token,
             userId,
@@ -48,6 +35,24 @@ export class SessionRepository extends BaseRepository<
             ua: ua ?? null,
             lastUsed: new Date(),
         });
+
+        /* Pruned after the insert rather than counted-and-evicted before it:
+         * a count read before this row exists can't see a concurrent login
+         * for the same account that is doing the same thing at the same
+         * moment, so two logins racing the old check-then-act could both
+         * read "under the limit" and both insert, leaving the account with
+         * more live sessions than `limit`. Reading the overflow fresh, right
+         * now, is self-correcting instead - it prunes whatever is actually
+         * there, including any overshoot a previous race left behind, rather
+         * than trusting a count taken before this session (or a concurrent
+         * one) existed. */
+        const overflow = await this.findMany(
+            { userId },
+            { orderBy: ["lastUsed", "desc"], offset: limit },
+        );
+        for (const session of overflow) await this.deleteOne({ id: session.id });
+
+        return inserted;
     }
 
     async updateActivity(id: bigint) {
