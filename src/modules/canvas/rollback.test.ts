@@ -487,4 +487,39 @@ describe("planRollback", () => {
 
         expect(restore).toEqual([]);
     });
+
+    /* Regression: `maxPixels` used to be checked only after the whole
+     * recording had been replayed, so an offender whose own in-window work
+     * already blew past the cap still cost a full pass over the rest of the
+     * season before being refused. Passing it into planRollback lets it bail
+     * the instant the offender's own touched count crosses the line, instead
+     * of finishing a replay whose answer is already known to be "too large". */
+    test("bails out of the replay once the offender's own window exceeds maxPixels", async () => {
+        const offenderPlacements: RecordingEvent[] = Array.from(
+            { length: 5 },
+            (_, i) => ({
+                type: "delta" as const,
+                at: CUTOFF + i * 1000,
+                changes: [px(i, 0, 0x000000, BOT)],
+            }),
+        );
+
+        const full = [OPENING, ...offenderPlacements];
+
+        let yielded = 0;
+        async function* tracked() {
+            for (const event of full) {
+                yielded++;
+                yield event;
+            }
+        }
+
+        await expect(
+            planRollback(tracked(), BOT, CUTOFF, liveFrom(full), 2),
+        ).rejects.toThrow("Rollback would touch more pixels");
+
+        // Stopped partway through the offender's own placements rather than
+        // consuming every event in the stream first.
+        expect(yielded).toBeLessThan(full.length);
+    });
 });

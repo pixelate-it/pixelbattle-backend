@@ -3,6 +3,7 @@ import type { PixelData } from "@proto";
 import { pixelPlacedAt, type RecordingEvent } from "./reader";
 import type { PixelMeta } from "./types";
 import { pack, unpackX, unpackY } from "./coordinates";
+import { RollbackTooLargeError } from "./errors";
 
 /** Color a pixel reverts to when nothing was ever painted there. */
 export const BLANK_COLOR = 0xffffff;
@@ -169,6 +170,7 @@ export async function planRollback(
     offender: bigint,
     since: number,
     live: LiveCanvas,
+    maxPixels?: number,
 ): Promise<RollbackPlan> {
     let frame: Frame | null = null;
 
@@ -201,6 +203,20 @@ export async function planRollback(
          * removal. */
         if (mine && at !== null && at >= since) {
             touched.add(key);
+
+            /* Bails out of the replay itself rather than waiting for the
+             * final walk to reject an oversized plan: every touched
+             * coordinate is a pixel the offender placed inside the window,
+             * which is as close to a floor on the eventual restore count as
+             * this loop can cheaply know without finishing it. Without this,
+             * an offender whose own work alone already exceeds the cap still
+             * paid for a full replay of the rest of the season only to be
+             * refused at the end - the exact cost a moderator's own preview
+             * slider (up to 6 calls/10s, most of them previews) would keep
+             * paying on every drag. */
+            if (maxPixels !== undefined && touched.size > maxPixels)
+                throw new RollbackTooLargeError(touched.size, maxPixels);
+
             return;
         }
 

@@ -93,6 +93,7 @@ export async function revertPixels(
             offender,
             since,
             canvas,
+            config.moderation.rollback.maxPixels,
         );
 
         if (plan.restore.length > config.moderation.rollback.maxPixels) {
