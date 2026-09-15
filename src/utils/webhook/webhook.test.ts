@@ -29,3 +29,57 @@ describe("webhooks under the test runner", () => {
         ).resolves.toBeUndefined();
     });
 });
+
+describe("sanitize", () => {
+    test("neutralizes a backtick so it cannot close an embed field's code span", async () => {
+        const { sanitize } = await import("./discord");
+
+        // A username like this used to break out of `Ник: \`${username}\``
+        // and render the rest as live Markdown - a link, bold text, a fake
+        // field - inside the moderation channel.
+        const hostile = "evil` [click here](https://phish.example)";
+
+        expect(sanitize(hostile)).not.toContain("`");
+        expect(sanitize(hostile)).toBe(
+            "evil' [click here](https://phish.example)",
+        );
+    });
+
+    test("strips control characters, including a raw newline", async () => {
+        const { sanitize } = await import("./discord");
+
+        expect(sanitize("a\nb\tc")).toBe("a b c");
+    });
+
+    test("leaves ordinary text untouched", async () => {
+        const { sanitize } = await import("./discord");
+
+        expect(sanitize("Bob_the-Builder.42")).toBe("Bob_the-Builder.42");
+    });
+});
+
+describe("DiscordWebhook.send", () => {
+    test("scrubs every embed field before it reaches fetch", async () => {
+        const { DiscordWebhook } = await import("./discord");
+
+        const originalFetch = globalThis.fetch;
+        let sentBody: string | undefined;
+        globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+            sentBody = init?.body as string;
+            return new Response(null, { status: 204 });
+        }) as typeof fetch;
+
+        try {
+            await new DiscordWebhook("https://discord.test/webhook").send({
+                title: "t`itle",
+                description: "d`esc",
+                fields: [{ name: "n`ame", value: "v`alue" }],
+            });
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+
+        expect(sentBody).toBeDefined();
+        expect(sentBody).not.toContain("`");
+    });
+});
