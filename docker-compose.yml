@@ -17,6 +17,11 @@ services:
       - NODE_ENV=production
       - WORKER_ID=1234
       - DATABASE=postgres://user:pass@host.docker.internal:5432/pixelbattle
+      # Optional - unset means lockouts stay in-memory only, exactly as
+      # before. Same story as DATABASE above: production Redis is an
+      # external connection, not something this file provisions - see the
+      # dev-only `redis` service below.
+      - REDIS_URL=redis://host.docker.internal:6379
 
       - JWT_PRIVATE_KEY=./ec-private.pem
       - JWT_PUBLIC_KEY=./ec-public.pem
@@ -46,5 +51,20 @@ services:
       # image refuse to start.
       - pixelbattle-postgres-data:/var/lib/postgresql
 
+  # Local dev only - `docker compose --profile dev up redis`. Backs
+  # REDIS_URL above; the feature it's for (IP lockouts surviving a
+  # restart) degrades to in-memory-only if this isn't running, so it's
+  # opt-in the same way postgres is.
+  redis:
+    image: redis:8-alpine
+    container_name: pixelbattle-redis
+    profiles: ["dev"]
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - pixelbattle-redis-data:/data
+
 volumes:
   pixelbattle-postgres-data:
+  pixelbattle-redis-data:
