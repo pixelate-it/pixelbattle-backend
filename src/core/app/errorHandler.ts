@@ -33,6 +33,11 @@ export const errorHandler = fp(
             if (statusCode === 500 && !isDev) {
                 payload.code = "InternalServer";
                 payload.message = "Internal Server Error";
+                // `details` is masked along with `code`/`message`: no
+                // ApiError today sets both statusCode 500 and `.data`, but
+                // leaving it through would silently un-mask the next one
+                // that does.
+                payload.details = undefined;
             }
 
             response.status(statusCode).send(payload);
