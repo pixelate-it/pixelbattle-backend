@@ -53,14 +53,21 @@ export class TagRequestRepository extends BaseRepository<
      * Conditional on purpose: two owners (or an owner and a tab left open)
      * resolving the same request must not both succeed. A null return means
      * someone got there first, which the route turns into a 409.
+     *
+     * `tag` is required in the filter, not just implied by the caller having
+     * loaded the right row first: `id` alone names a request, not a request
+     * *of this tag* - without it, an owner who knows (or guesses) another
+     * tag's pending request id could resolve it and have the accept path
+     * join that applicant into their own tag instead.
      */
     async resolve(
+        tag: bigint,
         id: bigint,
         status: TagRequestStatus,
         resolvedBy: bigint | null,
     ) {
         return this.updateOne(
-            { id, status: TagRequestStatus.Pending },
+            { id, tag, status: TagRequestStatus.Pending },
             { status, resolvedAt: new Date(), resolvedBy },
         );
     }

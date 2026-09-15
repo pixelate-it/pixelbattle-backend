@@ -186,13 +186,14 @@ function makeApp(
                     return item;
                 },
                 resolve: async (
+                    tag: bigint,
                     id: bigint,
                     status: TagRequestStatus,
                     resolvedBy: bigint | null,
                 ) =>
                     update(
                         reqStore,
-                        { id, status: TagRequestStatus.Pending },
+                        { id, tag, status: TagRequestStatus.Pending },
                         { status, resolvedAt: new Date(), resolvedBy },
                     ),
                 cancelAllFor: async (tag: bigint) => {
@@ -457,6 +458,37 @@ describe("tag requests", () => {
         expect(reqStore.get(100n)!.status).toBe(TagRequestStatus.Accepted);
     });
 
+    test("cannot accept another tag's pending request by guessing its id", async () => {
+        // The request belongs to tag 10n; a second tag's owner must not be
+        // able to resolve it just by knowing its id - see resolve()'s `tag`
+        // filter.
+        const home = makeTag({ id: 10n, owner: OWNER, memberCount: 1 });
+        const other = makeTag({
+            id: 20n,
+            owner: MEMBER,
+            memberCount: 1,
+            name: "other",
+        });
+        const { app, tagStore, userStore, reqStore } = makeApp(
+            [home, other],
+            [
+                makeUser(OWNER, 10n),
+                makeUser(MEMBER, 20n),
+                makeUser(OUTSIDER, null),
+            ],
+            [pending({ tag: 10n })],
+        );
+
+        await expect(acceptRequest(app, other, 100n, MEMBER)).rejects.toThrow(
+            "already been handled",
+        );
+
+        // Neither the request nor the outsider's membership moved.
+        expect(reqStore.get(100n)!.status).toBe(TagRequestStatus.Pending);
+        expect(userStore.get(OUTSIDER)!.tag).toBeNull();
+        expect(tagStore.get(20n)!.memberCount).toBe(1);
+    });
+
     test("only one of two racing accepts can win", async () => {
         const tag = makeTag({ joinMode: TagJoinMode.Request, memberCount: 1 });
         const { app, tagStore } = makeApp(
@@ -530,7 +562,7 @@ describe("tag requests", () => {
             [pending()],
         );
 
-        await rejectRequest(app, 100n, OWNER);
+        await rejectRequest(app, tag, 100n, OWNER);
 
         expect(reqStore.get(100n)!.status).toBe(TagRequestStatus.Rejected);
         expect(userStore.get(OUTSIDER)!.tag).toBeNull();

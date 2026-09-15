@@ -224,6 +224,7 @@ export async function acceptRequest(
     owner: bigint,
 ): Promise<boolean> {
     const claimed = await app.repository.tagRequests.resolve(
+        tag.id,
         requestId,
         TagRequestStatus.Accepted,
         owner,
@@ -267,6 +268,7 @@ export async function cancelRequest(
     if (!pending) throw new TagRequestMissingError();
 
     const claimed = await app.repository.tagRequests.resolve(
+        tag.id,
         pending.id,
         TagRequestStatus.Cancelled,
         user,
@@ -281,10 +283,12 @@ export async function cancelRequest(
 /** Rejects a pending request. Re-applying later is allowed. */
 export async function rejectRequest(
     app: FastifyInstance,
+    tag: MongoTag,
     requestId: bigint,
     owner: bigint,
 ) {
     const claimed = await app.repository.tagRequests.resolve(
+        tag.id,
         requestId,
         TagRequestStatus.Rejected,
         owner,

@@ -58,10 +58,11 @@ export const rejectTagRequest: Options = {
     schema,
     config,
     async handler(request, response) {
-        await requireOwnedTag(request, request.params.id);
+        const tag = await requireOwnedTag(request, request.params.id);
 
         await rejectRequest(
             request.server,
+            tag,
             BigInt(request.params.requestId),
             request.user!.id,
         );
