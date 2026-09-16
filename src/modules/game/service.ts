@@ -345,14 +345,18 @@ export class GameService {
             if (game.startsAt <= now) continue;
 
             const attempts = this.eventAttempts.get(game.id) ?? 0;
-            if (attempts >= GameService.maxEventAttempts) {
-                /* Given up for good - nothing will retry this game again, so
-                 * holding its entry here forever would grow this map by one
-                 * for every game whose Discord push permanently failed over
-                 * the process's whole lifetime, for no further use. */
-                this.eventAttempts.delete(game.id);
-                continue;
-            }
+            /* Left in the map rather than deleted once exhausted: a game
+             * that permanently failed stays in `findMissingDiscordEvent()`'s
+             * result for as long as it's pending (which can be weeks, for a
+             * pre-scheduled season), and deleting the entry here would read
+             * as 0 again on the very next tick - retrying a doomed request
+             * forever instead of actually giving up, which is exactly what
+             * this cap exists to prevent (see this function's own doc
+             * comment). The map grows by one entry per game that ever
+             * permanently fails over the process's whole lifetime - bounded
+             * by how many games this process ever schedules, not worth
+             * trading a real retry storm to avoid. */
+            if (attempts >= GameService.maxEventAttempts) continue;
 
             const discordEventId = await this.events.create(game);
 
