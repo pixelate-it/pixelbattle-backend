@@ -319,7 +319,7 @@ function ipMessageRate(ip: string): SlidingRate {
      * entry always exists in practice - the fallback just keeps this correct
      * rather than throwing if that ever stops being true, and lifecycle.test.ts
      * relies on exactly this path to drive the aggregate-rate tests without
-     * wiring a full `admit()`.
+     * driving the whole fetch()/open() admission handshake first.
      *
      * `connections: 0` here is not the orphan it looks like: `acquireIpSlot`
      * reuses an existing entry by incrementing `connections` rather than ever
@@ -394,7 +394,7 @@ export interface SocketState {
 /**
  * Priced against this address' connection count as it stands right now.
  *
- * Exported so `openSocket` can call it again once `admit()` has actually
+ * Exported so `openSocket` can call it again once `open()` has actually
  * reserved this connection's slot - `createSocketState` runs in `fetch()`,
  * before that slot exists, so a difficulty computed only there is priced
  * against a count that has not yet counted this connection or any sibling
@@ -434,39 +434,13 @@ export function createSocketState(connection: SocketConnection): SocketState {
 }
 
 /**
- * Whether this address may open a socket at all, decided before any is spent
- * on it.
- *
- * Returns the close to answer with rather than closing itself, because on one
- * transport the refusal is a close on an open socket and on the other it can
- * be an HTTP response before the upgrade.
- */
-export function admit(
-    ip: string,
-): { ok: true } | { ok: false; code: number; reason: string } {
-    if (ipLockout.isLockedOut(ip))
-        /* The remaining time rides along in the close reason so the client can
-         * say how long it is out for and come back on its own when it expires,
-         * instead of leaving the tab dead until someone thinks to reload. */
-        return {
-            ok: false,
-            code: SocketCloseCode.LOCKED_OUT,
-            reason: String(ipLockout.remainingLockoutMs(ip)),
-        };
-
-    if (!acquireIpSlot(ip))
-        return { ok: false, code: 1008, reason: "too many connections" };
-
-    return { ok: true };
-}
-
-/**
  * Sends the proof-of-work challenge and starts the clock on solving it.
  *
  * Computes `state.difficulty` itself, here, rather than trusting a caller to
  * have set it first - `createSocketState`'s own `difficulty: 0` runs in
- * `fetch()`, before `admit()` has reserved this connection's slot, so a
- * difficulty computed there prices against a pre-burst count. Folding the
+ * `fetch()`, before the slot for this connection is actually reserved (see
+ * `open()`'s own admission check in `plugin.ts`), so a difficulty computed
+ * there prices against a pre-burst count. Folding the
  * computation into the one function that ever sends a challenge means there
  * is no second step to skip: nothing can send an unpriced challenge without
  * also being the call that priced it.
