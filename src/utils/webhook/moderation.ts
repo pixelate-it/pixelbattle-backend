@@ -90,12 +90,14 @@ class ModerationWebhook extends DiscordWebhook {
         hours,
         pixels,
         ban,
+        archived,
     }: {
         moderator: MongoUser;
         player: MongoUser;
         hours: number;
         pixels: number;
         ban: MongoBan | null;
+        archived: boolean;
     }) {
         return this.send({
             title: "Пиксели игрока откачены",
@@ -119,6 +121,22 @@ class ModerationWebhook extends DiscordWebhook {
                         `Пикселей: \`${pixels}\`\n` +
                         `Блокировка: ${ban ? `\`${ban.id}\`` : "нет"}`,
                 },
+                /* Only when the archive rewrite was actually skipped - the
+                 * common case (archived: true) says nothing new, but a
+                 * moderator needs to see this the moment it happens, not
+                 * dig it out of a server log after the fact. */
+                ...(archived
+                    ? []
+                    : [
+                          {
+                              name: "⚠️ Архив не переписан",
+                              value:
+                                  "Канвас восстановлен, но запись сезона всё ещё " +
+                                  "содержит откаченные пиксели - статистика и " +
+                                  "тепловая карта будут учитывать их до " +
+                                  "следующего успешного отката.",
+                          },
+                      ]),
             ],
             color: 0xf39051,
         });

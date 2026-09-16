@@ -184,6 +184,7 @@ export const rollback: RouteOptions<
                 hours,
                 pixels: outcome.pixels,
                 ban: issued,
+                archived: outcome.removed !== null,
             })
             .catch(() => {});
 
@@ -193,6 +194,15 @@ export const rollback: RouteOptions<
             pixels: outcome.pixels,
             user: player.id,
             ban: issued,
+            /* Whether the archive itself was actually rewritten, not just the
+             * live canvas - `outcome.removed === null` is the same degraded,
+             * append-only-log outcome the warn above already names. Surfaced
+             * here (and on the webhook) rather than only in the server log,
+             * since without it a caller has no way to tell this rollback
+             * apart from one that fully purged the offender's work, and
+             * season-end aggregation will go on reading whatever the archive
+             * still holds either way. */
+            archived: outcome.removed !== null,
         });
     },
 };
