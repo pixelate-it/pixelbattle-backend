@@ -161,6 +161,18 @@ describe("CanvasService.resize", () => {
         );
     });
 
+    /* reframe() is also what a replayed Resize chunk calls directly, with a
+     * corner read straight off disk - so this is the same guard that keeps a
+     * corrupted file from crashing recovery instead of being rejected. */
+    test("refuses a corner that would put a pixel outside what pack can round-trip", () => {
+        expect(() => makeCanvas(4, 4).reframe(4, 4, 1_000_000, 0)).toThrow(
+            RangeError,
+        );
+        expect(() => makeCanvas(4, 4).reframe(4, 4, 0, -1_000_000)).toThrow(
+            RangeError,
+        );
+    });
+
     test("is a no-op at the same size", () => {
         const canvas = seeded();
 
@@ -402,6 +414,15 @@ describe("CanvasService.reset", () => {
 
         await canvas.sync();
         expect(wrote).toBe(false);
+    });
+
+    /* A snapshot's window goes here through applySnapshot(); readSnapshot()
+     * already refuses one this bad before it ever calls reset(), but reset()
+     * guards it too rather than relying on being the only caller that checks. */
+    test("refuses a corner that would put a pixel outside what pack can round-trip", () => {
+        expect(() =>
+            makeCanvas(4, 4).reset(4, 4, { x: 1_000_000, y: 0 }),
+        ).toThrow(RangeError);
     });
 });
 

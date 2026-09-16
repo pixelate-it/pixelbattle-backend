@@ -27,7 +27,7 @@ import {
     RollbackUnavailableError,
 } from "./errors";
 import { MAX_CHUNK_SIZE, readRecording, type RecordingDefect } from "./reader";
-import { unpackX, unpackY } from "./coordinates";
+import { COORDINATE_LIMIT, unpackX, unpackY } from "./coordinates";
 import { MAX_CANVAS_AREA } from "./types";
 
 /* molten.ore. 2 -> 3 when the header gained the game parameters, 3 -> 4 when
@@ -544,12 +544,30 @@ export class RecordingService {
                  * nothing to restate - which is why this chunk carries no
                  * pixels and why the opening one, on a blank canvas, is
                  * twenty bytes. `reframe` drops whatever a cut put outside. */
-                this.canvas.reframe(
-                    width ?? 0,
-                    height ?? 0,
-                    chunk.resize.minX ?? 0,
-                    chunk.resize.minY ?? 0,
-                );
+                try {
+                    this.canvas.reframe(
+                        width ?? 0,
+                        height ?? 0,
+                        chunk.resize.minX ?? 0,
+                        chunk.resize.minY ?? 0,
+                    );
+                } catch (err) {
+                    /* A size with no ceiling of its own, or a corner that
+                     * would put some pixel `contains()` still accepts outside
+                     * what `pack` can round-trip - `reframe()`'s own guard,
+                     * thrown rather than silently laying out a season wrong.
+                     * A bit flip or a mismatched restore, never anything the
+                     * live game can produce (see `reframe`'s own doc comment)
+                     * - so this is refused exactly like an unknown version or
+                     * a foreign game id, rather than crashing the boot on
+                     * every restart until someone deletes the file by hand. */
+                    this.logger.error(
+                        { file: basename(filepath), err },
+                        "recording.recover_corrupt_window",
+                    );
+
+                    return "rejected";
+                }
 
                 if (sized) resizes++;
                 sized = true;
@@ -1066,9 +1084,20 @@ export class RecordingService {
             !window ||
             !Number.isInteger(window.width) ||
             !Number.isInteger(window.height) ||
+            !Number.isInteger(window.minX) ||
+            !Number.isInteger(window.minY) ||
             window.width <= 0 ||
             window.height <= 0 ||
-            window.width * window.height > MAX_CANVAS_AREA
+            window.width * window.height > MAX_CANVAS_AREA ||
+            /* A corner this far out would put some pixel `contains()` still
+             * accepts outside what `pack` can round-trip - the same failure
+             * `reframe()` now refuses immediately rather than have `restore()`
+             * throw on it later, applied here before the window ever reaches
+             * `canvas.reset()`. */
+            window.minX < -COORDINATE_LIMIT ||
+            window.minY < -COORDINATE_LIMIT ||
+            window.minX + window.width > COORDINATE_LIMIT ||
+            window.minY + window.height > COORDINATE_LIMIT
         )
             return null;
 

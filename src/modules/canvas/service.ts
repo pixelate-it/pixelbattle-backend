@@ -8,7 +8,7 @@ import {
     type PixelMeta,
     type Point,
 } from "./types";
-import { pack, unpackX, unpackY } from "./coordinates";
+import { COORDINATE_LIMIT, pack, unpackX, unpackY } from "./coordinates";
 import { SerialQueue, translate } from "@utils";
 import { config } from "@core/config";
 import type { RecordingService } from "./record";
@@ -147,10 +147,52 @@ export class CanvasService {
         return this.queue.run(task);
     }
 
+    /**
+     * Guards a size and a corner together against everything the coordinate
+     * scheme can fail at: an allocation with no ceiling of its own
+     * (`MAX_CANVAS_AREA`), and a corner that would put some pixel in this
+     * window outside what `pack` can round-trip (`COORDINATE_LIMIT`).
+     *
+     * Both numbers can arrive from disk unchecked - a resize chunk replayed
+     * from a `.mltn`, a snapshot's own window - so this is what turns a
+     * corrupted one into an immediate, cheap refusal instead of an unbounded
+     * allocation right here, or a `pack` throw on whichever placement or
+     * replayed pixel reaches the corner later, far from where the bad window
+     * was actually accepted.
+     */
+    private assertWindow(
+        width: number,
+        height: number,
+        minX: number,
+        minY: number,
+    ) {
+        if (
+            !Number.isInteger(width) ||
+            !Number.isInteger(height) ||
+            !Number.isInteger(minX) ||
+            !Number.isInteger(minY) ||
+            width <= 0 ||
+            height <= 0 ||
+            width * height > MAX_CANVAS_AREA ||
+            minX < -COORDINATE_LIMIT ||
+            minY < -COORDINATE_LIMIT ||
+            minX + width > COORDINATE_LIMIT ||
+            minY + height > COORDINATE_LIMIT
+        )
+            throw new RangeError(
+                `canvas window out of bounds: ${width}x${height} @ ${minX},${minY}`,
+            );
+    }
+
     /* Allocates a fresh all-white canvas of the given size. Synchronous on
      * purpose: callers rely on there being no await between the old buffers
      * going away and the new ones being in place. */
     private blank(width: number, height: number) {
+        // Anchored at the origin - blank() never sets a corner itself, but a
+        // width/height that already cannot sit anywhere validly is refused
+        // here rather than left for reset()'s own check to catch.
+        this.assertWindow(width, height, 0, 0);
+
         const size = width * height;
 
         this.width = width;
@@ -174,6 +216,10 @@ export class CanvasService {
      * nothing else on disk could imply it.
      */
     public reset(width: number, height: number, min: Point = { x: 0, y: 0 }) {
+        // blank()'s own check only ever sees a corner of (0, 0); this is the
+        // one that actually validates where reset() is about to put it.
+        this.assertWindow(width, height, min.x, min.y);
+
         this.blank(width, height);
         this.changes.clear();
 
@@ -363,26 +409,20 @@ export class CanvasService {
         minX: number,
         minY: number,
     ): number {
-        /* Every live caller (resize/contract) already validates its size
-         * against this same cap before it ever reaches here - see
+        /* Every live caller (resize/contract) already validates its size and
+         * corner against this same cap before it ever reaches here - see
          * POST /game and POST /game/expand. What this guard is actually for
          * is the other caller: a `Resize` chunk replayed from a `.mltn` or
          * `.mltn.recover` file on boot or on a history-replay request. That
-         * chunk's width/height are plain uint32s with no ceiling of their
+         * chunk's width/height/corner are plain ints with no ceiling of their
          * own, so a corrupted file or a mismatched backup/snapshot restore
          * would otherwise reach `new Uint8ClampedArray(width * height * ...)`
-         * unchecked - an unbounded allocation attempt (or a crash from one)
-         * instead of a clear, immediate, cheap refusal. */
-        if (
-            !Number.isInteger(width) ||
-            !Number.isInteger(height) ||
-            width <= 0 ||
-            height <= 0 ||
-            width * height > MAX_CANVAS_AREA
-        )
-            throw new RangeError(
-                `reframe: canvas size out of bounds: ${width}x${height}`,
-            );
+         * unchecked, or move the corner out far enough that a coordinate
+         * still `contains()`-ed by the window is one `pack` cannot round-trip
+         * - an unbounded allocation or an uncaught throw on whichever pixel
+         * reaches that corner, instead of a clear, immediate, cheap refusal
+         * right here. */
+        this.assertWindow(width, height, minX, minY);
 
         if (
             width === this.width &&

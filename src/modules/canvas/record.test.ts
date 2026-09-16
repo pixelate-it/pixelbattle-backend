@@ -135,7 +135,55 @@ async function patchSnapshotChunk<K extends "point" | "resize">(
             frames.push(frame);
             patched = true;
         } else {
-            frames.push(Buffer.from(buffer.subarray(offset, offset + 4 + length)));
+            frames.push(
+                Buffer.from(buffer.subarray(offset, offset + 4 + length)),
+            );
+        }
+
+        offset += 4 + length;
+    }
+
+    await writeFile(path, Buffer.concat(frames));
+}
+
+/**
+ * Rewrites the first `resize` chunk of a `.mltn` recording, leaving every
+ * other chunk's bytes untouched - the main-file counterpart of
+ * `patchSnapshotChunk` above, for corrupting the window a replay actually
+ * applies rather than a cache beside it.
+ */
+async function patchRecordingResize(
+    path: string,
+    patch: (
+        resize: NonNullable<RecordingChunk["resize"]>,
+    ) => Record<string, unknown>,
+) {
+    const buffer = await readFile(path);
+    const frames: Buffer[] = [];
+
+    let offset = 0;
+    let patched = false;
+
+    while (offset + 4 <= buffer.length) {
+        const length = buffer.readUInt32BE(offset);
+        const body = buffer.subarray(offset + 4, offset + 4 + length);
+        const chunk = RecordingChunk.decode(body);
+
+        if (chunk.resize && !patched) {
+            const encoded = RecordingChunk.encode({
+                timestamp: chunk.timestamp,
+                resize: { ...chunk.resize, ...patch(chunk.resize) },
+            }).finish();
+
+            const frame = Buffer.allocUnsafe(4 + encoded.byteLength);
+            frame.writeUInt32BE(encoded.byteLength);
+            frame.set(encoded, 4);
+            frames.push(frame);
+            patched = true;
+        } else {
+            frames.push(
+                Buffer.from(buffer.subarray(offset, offset + 4 + length)),
+            );
         }
 
         offset += 4 + length;
@@ -307,6 +355,38 @@ describe("RecordingService.recover", () => {
         expect(second.getColor(1, 1)).toBe(0xffffff);
     });
 
+    /*
+     * `reframe()` refuses a corner that would put some pixel outside what
+     * `pack` can round-trip - see canvas.test.ts. Before that guard existed,
+     * a resize chunk this corrupted would reframe the canvas onto the bad
+     * window without complaint, and only crash - uncaught, taking the whole
+     * boot down with it - on whichever delta pixel happened to land in it.
+     * Rejected here instead, the same as an unknown version or a foreign
+     * game id: a bit flip or a mismatched restore, never anything the live
+     * game can produce.
+     */
+    test("rejects a recording whose window puts a coordinate outside the packable range", async () => {
+        const first = makeCanvas(4, 3);
+        const one = await attach(first);
+
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
+        await first.flush();
+        await one.close();
+
+        const filename = (await only(dir))[0]!;
+        const path = join(dir, filename);
+
+        await patchRecordingResize(path, () => ({ minX: 1_000_000 }));
+
+        const second = makeCanvas(2, 2);
+        await attach(second);
+
+        // Rolled a fresh recording instead of replaying the corrupt window.
+        expect(await only(dir)).toHaveLength(2);
+        expect(second.width).toBe(2);
+        expect(second.getColor(1, 1)).toBe(0xffffff);
+    });
+
     test("starts a new file rather than adopting another game's recording", async () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
@@ -427,8 +507,9 @@ describe("RecordingService.writeDelta", () => {
 
         canvas.setPixel({ x: 1, y: 1, color: 0xff0000, author: 7n, tag: null });
 
-        const file = (recording as unknown as { file: { datasync(): Promise<void> } })
-            .file;
+        const file = (
+            recording as unknown as { file: { datasync(): Promise<void> } }
+        ).file;
         const realDatasync = file.datasync.bind(file);
         // Only this one call fails - close() in afterEach needs a working
         // fsync, and the point of the test is a single bad write, not a
@@ -909,6 +990,55 @@ describe("RecordingService snapshots", () => {
             const second = makeCanvas(1, 1);
             await attach(second);
 
+            expect(second.width).toBe(4);
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0x00ff00);
+        });
+    });
+
+    /* Unlike a bad width/height, this window is internally consistent - it is
+     * only the corner that is unusable, and `contains()` would happily accept
+     * the snapshot's own pixels against it. Before `readSnapshot()` checked
+     * this, applying it went on to call `canvas.reset()` with a corner
+     * `pack` cannot round-trip, which is exactly the "a snapshot can only
+     * ever make a boot faster, never wrong" guarantee this whole cache is
+     * supposed to keep. */
+    test("discards a snapshot whose window puts a coordinate outside the packable range", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await first.flush();
+
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+            await one.close();
+
+            const path = join(dir, (await only(dir, ".mltn.recover"))[0]!);
+
+            await patchSnapshotChunk(path, "resize", () => ({
+                minX: 1_000_000,
+            }));
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            // Fell back to the recording rather than crashing on, or
+            // silently accepting, the corrupted corner.
             expect(second.width).toBe(4);
             expect(second.getColor(1, 1)).toBe(0xff0000);
             expect(second.getColor(2, 2)).toBe(0x00ff00);
