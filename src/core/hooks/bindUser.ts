@@ -39,6 +39,16 @@ export const bindUser = fp(
                 return;
             }
 
+            /* `jwtVerify<jwt>()` only proves the signature - it casts the
+             * decoded payload to `jwt`, it does not check the payload
+             * actually has these fields. A validly-signed token missing
+             * either (an old format, a future signing change) reads as
+             * unauthenticated rather than throwing `BigInt(undefined)` out
+             * of a preHandler hook, which is the exact TypeError-from-a-
+             * typed-non-null-field bug `request.auth.sid` already had once
+             * in pixel.op.ts (see the doc comment on `auth` above). */
+            if (!payload.sub || !payload.sid) return;
+
             /* Deliberately not inside the try above: a DB failure looking up
              * this token's session/user is a real infrastructure problem and
              * must surface as one (a 500), not be swallowed the same way an
