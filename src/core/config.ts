@@ -75,6 +75,16 @@ function intEnv(name: string, raw: string | undefined, fallback: number) {
 }
 
 export const config = {
+    /**
+     * `NODE_ENV === "production"`/`"development"`, read once here rather than
+     * as `process.env.NODE_ENV` at each call site - the single source of
+     * truth CLAUDE.md's import rule already asks for everywhere else in this
+     * file, and a security-relevant setting (whether an OAuth cookie is
+     * marked `secure`) is exactly the kind of thing that should have one.
+     */
+    isProd: import.meta.env.NODE_ENV === "production",
+    isDev: import.meta.env.NODE_ENV === "development",
+
     /** Postgres connection string. Schema is applied by hand: `bun run migrate`. */
     database: import.meta.env.DATABASE!,
 
@@ -263,15 +273,19 @@ export const config = {
             // Longest window a single rollback may cover. A rollback replays
             // the season from the start whatever the window, so this bounds
             // the blast radius rather than the cost.
-            maxHours: import.meta.env.ROLLBACK_MAX_HOURS
-                ? parseInt(import.meta.env.ROLLBACK_MAX_HOURS)
-                : 24,
+            maxHours: intEnv(
+                "ROLLBACK_MAX_HOURS",
+                import.meta.env.ROLLBACK_MAX_HOURS,
+                24,
+            ),
             // Most pixels one rollback may rewrite. Every one is broadcast and
             // lands in the next delta, so an unbounded revert is a way to
             // rewrite the whole canvas in one request.
-            maxPixels: import.meta.env.ROLLBACK_MAX_PIXELS
-                ? parseInt(import.meta.env.ROLLBACK_MAX_PIXELS)
-                : 100_000,
+            maxPixels: intEnv(
+                "ROLLBACK_MAX_PIXELS",
+                import.meta.env.ROLLBACK_MAX_PIXELS,
+                100_000,
+            ),
         },
     },
     discord: {
@@ -315,32 +329,40 @@ export const config = {
                 import.meta.env.WEBSOCKET_MAX_FUTURE_DRIFT,
                 3_000,
             ),
-            maxMessagesPerSecond: import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE
-                ? parseInt(import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE)
-                : 20,
+            maxMessagesPerSecond: intEnv(
+                "WEBSOCKET_MAX_MESSAGE_RATE",
+                import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE,
+                20,
+            ),
             /* Bounds the *address*, not the socket: `maxMessagesPerSecond`
              * above is per connection, and `maxConnectionsPerIp` defaults to
              * 200 - without this, one IP holding many sockets multiplies its
              * effective throughput by however many it opens. */
-            maxMessagesPerSecondPerIp: import.meta.env
-                .WEBSOCKET_MAX_MESSAGE_RATE_PER_IP
-                ? parseInt(import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE_PER_IP)
-                : 100,
-            maxConnectionsPerIp: import.meta.env
-                .WEBSOCKET_MAX_CONNECTIONS_PER_IP
-                ? parseInt(import.meta.env.WEBSOCKET_MAX_CONNECTIONS_PER_IP)
-                : 200,
+            maxMessagesPerSecondPerIp: intEnv(
+                "WEBSOCKET_MAX_MESSAGE_RATE_PER_IP",
+                import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE_PER_IP,
+                100,
+            ),
+            maxConnectionsPerIp: intEnv(
+                "WEBSOCKET_MAX_CONNECTIONS_PER_IP",
+                import.meta.env.WEBSOCKET_MAX_CONNECTIONS_PER_IP,
+                200,
+            ),
             /* Outbound queue a socket may hold before it is dropped. At ~20 B
              * per pixel frame this is some 50k frames behind: a connection
              * that far back is not catching up, and until it is closed the
              * queue is server memory growing without a bound. */
-            maxBufferedBytes: import.meta.env.WEBSOCKET_MAX_BUFFERED_BYTES
-                ? parseInt(import.meta.env.WEBSOCKET_MAX_BUFFERED_BYTES)
-                : 1_048_576,
+            maxBufferedBytes: intEnv(
+                "WEBSOCKET_MAX_BUFFERED_BYTES",
+                import.meta.env.WEBSOCKET_MAX_BUFFERED_BYTES,
+                1_048_576,
+            ),
             lockout: {
-                strikesBeforeLockout: import.meta.env.WEBSOCKET_LOCKOUT_STRIKES
-                    ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_STRIKES)
-                    : 3,
+                strikesBeforeLockout: intEnv(
+                    "WEBSOCKET_LOCKOUT_STRIKES",
+                    import.meta.env.WEBSOCKET_LOCKOUT_STRIKES,
+                    3,
+                ),
                 baseDurationMs: import.meta.env.WEBSOCKET_LOCKOUT_BASE_MS
                     ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_BASE_MS)
                     : 5_000,
@@ -434,12 +456,12 @@ export const config = {
          * without reading the dependency's source. Explicit now, following
          * every other anti-abuse knob's idiom. */
         rateLimit: {
-            max: import.meta.env.RATE_LIMIT_MAX
-                ? parseInt(import.meta.env.RATE_LIMIT_MAX)
-                : 1000,
-            windowMs: import.meta.env.RATE_LIMIT_WINDOW_MS
-                ? parseInt(import.meta.env.RATE_LIMIT_WINDOW_MS)
-                : 60_000,
+            max: intEnv("RATE_LIMIT_MAX", import.meta.env.RATE_LIMIT_MAX, 1000),
+            windowMs: intEnv(
+                "RATE_LIMIT_WINDOW_MS",
+                import.meta.env.RATE_LIMIT_WINDOW_MS,
+                60_000,
+            ),
         },
         tokenEntropyBytes: 32,
     },
@@ -529,9 +551,15 @@ export const config = {
         ? parseInt(import.meta.env.CANVAS_BROADCAST_TICK_MS)
         : 50,
 
-    workerId: import.meta.env.WORKER_ID
-        ? parseInt(import.meta.env.WORKER_ID)
-        : process.pid,
+    /* `Snowflake` only has 10 bits for this (see shared/src/snowflake.ts),
+     * and `process.pid` used to be the fallback - which looked unique but
+     * isn't: a container's main process is routinely PID 1, so every replica
+     * that forgets to set WORKER_ID would default to the *same* worker id
+     * instead of colliding loudly. A fixed constant, matching `Snowflake`'s
+     * own constructor default, makes that failure mode "every id comes from
+     * worker 1" - still wrong for more than one instance, but the same wrong
+     * every time rather than one that happens to vary with the OS's mood. */
+    workerId: intEnv("WORKER_ID", import.meta.env.WORKER_ID, 1),
 
     /* Bearer token for GET /metrics. Unset means the route is never
      * registered at all: the numbers it serves - who is online, how the
