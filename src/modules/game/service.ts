@@ -582,6 +582,23 @@ export class GameService {
         const shrinking = width < previous.width || height < previous.height;
 
         const { offset, destroyed } = await canvas.exclusive(async () => {
+            /* `end()` runs its own flush+finalize inside this same
+             * `exclusive()` queue, strictly before it marks the game Ended in
+             * the database. If that task got here first, the recording's file
+             * handle is already gone and the game this call captured is no
+             * longer the live one - resizing the canvas and persisting a new
+             * size onto it now would write a chunk-less phantom resize onto
+             * an already-sealed season. Re-checked here, right where the
+             * queue hands this task control, rather than only at the top of
+             * the method. */
+            if (
+                this.current.id !== game.id ||
+                this.current.status !== GameStatus.Running
+            )
+                throw new InvalidGameStateError(
+                    "Game ended while the expansion was in flight",
+                );
+
             await canvas.flush();
 
             /* One axis can grow while the other is cut - a season that was
@@ -644,12 +661,31 @@ export class GameService {
          * resize() has just moved it by this expansion's anchor offset, and a
          * season that was expanded before a restart carries earlier moves this
          * call site never saw. */
-        const updated = await this.save(game.id, {
+        /* Conditional on the same status the `exclusive()` block re-checked
+         * before mutating the canvas: `end()`'s own DB write to Ended runs
+         * strictly after its finalize() call, outside that block, so this is
+         * the one place a race landing in that specific gap would otherwise
+         * still persist onto an Ended row - same idiom `edit()`/`cancel()`
+         * already use for their own claim. */
+        const sizeChanges: Partial<MongoGame> = {
             width,
             height,
             minX: canvas.minX,
             minY: canvas.minY,
-        });
+        };
+        const updated = await this.app.repository.games.updateOne(
+            { id: game.id, status: GameStatus.Running },
+            serializeModesForUpdate(sizeChanges),
+        );
+        if (!updated) {
+            this.app.log.warn(
+                { game: game.id.toString() },
+                "game.expand_raced_end",
+            );
+            throw new InvalidGameStateError(
+                "Game ended while the expansion was in flight",
+            );
+        }
         if (this.current.id === updated.id) this.current = updated;
 
         this.app.log.info(
@@ -935,7 +971,9 @@ export class GameService {
             };
 
             const modes = existing
-                ? (game.modes ?? []).map((mode) => (mode.id === id ? entry : mode))
+                ? (game.modes ?? []).map((mode) =>
+                      mode.id === id ? entry : mode,
+                  )
                 : [...(game.modes ?? []), entry];
 
             const updated = await this.save(game.id, { modes });
@@ -948,7 +986,8 @@ export class GameService {
                     game: updated.id.toString(),
                     mode: id,
                     added: !existing,
-                    trialUntil: timestamp(entry.trialUntil)?.toISOString() ?? null,
+                    trialUntil:
+                        timestamp(entry.trialUntil)?.toISOString() ?? null,
                 },
                 "game.mode_enabled",
             );
