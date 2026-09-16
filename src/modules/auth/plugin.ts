@@ -2,6 +2,7 @@ import fp from "fastify-plugin";
 import { fastifyOauth2, type OAuth2Namespace } from "@fastify/oauth2";
 import { config } from "@core/config";
 import { SessionCleanupService } from "./service";
+import { isProd } from "./constants";
 
 import {
     discordCallback,
@@ -32,10 +33,11 @@ export const oauth2 = fp(
                         secret: config.oauth2.discord.bot.secret,
                     },
                 },
-                /*cookie: {
-                    secure: true,
-                    sameSite: "lax"
-                },*/
+                cookie: {
+                    secure: isProd,
+                    sameSite: "lax",
+                },
+                hostPrefixedCookies: true,
                 startRedirectPath: "/auth/login/discord",
                 callbackUri: new URL(
                     "/auth/login" + discordCallback.url,
@@ -54,9 +56,11 @@ export const oauth2 = fp(
                     },
                     auth: fastifyOauth2.GOOGLE_CONFIGURATION,
                 },
-                /*cookie: {
-                    secure: true
-                },*/
+                cookie: {
+                    secure: isProd,
+                    sameSite: "lax",
+                },
+                hostPrefixedCookies: true,
                 startRedirectPath: "/auth/login/google",
                 callbackUri: new URL(
                     "/auth/login" + googleCallback.url,
@@ -75,9 +79,11 @@ export const oauth2 = fp(
                     },
                     auth: fastifyOauth2.TWITCH_CONFIGURATION,
                 },
-                /*cookie: {
-                    secure: true
-                },*/
+                cookie: {
+                    secure: isProd,
+                    sameSite: "lax",
+                },
+                hostPrefixedCookies: true,
                 startRedirectPath: "/auth/login/twitch",
                 callbackUri: new URL(
                     "/auth/login" + twitchCallback.url,
@@ -100,9 +106,11 @@ export const oauth2 = fp(
                     },
                     auth: fastifyOauth2.GITHUB_CONFIGURATION,
                 },
-                /*cookie: {
-                    secure: true
-                },*/
+                cookie: {
+                    secure: isProd,
+                    sameSite: "lax",
+                },
+                hostPrefixedCookies: true,
                 startRedirectPath: "/auth/login/github",
                 callbackUri: new URL(
                     "/auth/login" + githubCallback.url,
