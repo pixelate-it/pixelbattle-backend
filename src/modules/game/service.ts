@@ -345,7 +345,14 @@ export class GameService {
             if (game.startsAt <= now) continue;
 
             const attempts = this.eventAttempts.get(game.id) ?? 0;
-            if (attempts >= GameService.maxEventAttempts) continue;
+            if (attempts >= GameService.maxEventAttempts) {
+                /* Given up for good - nothing will retry this game again, so
+                 * holding its entry here forever would grow this map by one
+                 * for every game whose Discord push permanently failed over
+                 * the process's whole lifetime, for no further use. */
+                this.eventAttempts.delete(game.id);
+                continue;
+            }
 
             const discordEventId = await this.events.create(game);
 
