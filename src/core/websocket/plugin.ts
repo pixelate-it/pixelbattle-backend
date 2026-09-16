@@ -306,12 +306,24 @@ export const websocket = fp(
                         return new Response(null, { status: 503 });
 
                     slotHeld = true;
-                    ({ user, auth } = await resolveUser(
-                        app,
-                        request.headers.get("cookie"),
-                        ip,
-                        app.log,
-                    ));
+                    try {
+                        ({ user, auth } = await resolveUser(
+                            app,
+                            request.headers.get("cookie"),
+                            ip,
+                            app.log,
+                        ));
+                    } catch (err) {
+                        // resolveUser's repository lookup is deliberately left
+                        // outside its own JWT-verify try/catch - a DB fault is
+                        // real infrastructure trouble, not a violation. But the
+                        // slot reserved above still has to come back, or a
+                        // transient repository blip permanently eats one of
+                        // this IP's connection slots.
+                        releaseIpSlot(ip);
+                        app.log.error({ err, ip }, "ws.resolve_user_failed");
+                        return new Response(null, { status: 500 });
+                    }
                 }
 
                 const state = createSocketState({
