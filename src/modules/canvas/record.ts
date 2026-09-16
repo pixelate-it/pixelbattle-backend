@@ -28,6 +28,7 @@ import {
 } from "./errors";
 import { MAX_CHUNK_SIZE, readRecording, type RecordingDefect } from "./reader";
 import { unpackX, unpackY } from "./coordinates";
+import { MAX_CANVAS_AREA } from "./types";
 
 /* molten.ore. 2 -> 3 when the header gained the game parameters, 3 -> 4 when
  * keyframes gained an origin and a sealed recording gained a Footer, 4 -> 5
@@ -1019,7 +1020,11 @@ export class RecordingService {
             const length = bytes.readUInt32BE(at);
             at += 4;
 
-            if (!length || length > MAX_CHUNK_SIZE || at + length > bytes.length)
+            if (
+                !length ||
+                length > MAX_CHUNK_SIZE ||
+                at + length > bytes.length
+            )
                 break;
 
             let chunk;
@@ -1056,7 +1061,16 @@ export class RecordingService {
             if (chunk.contents) pixels.push(...(chunk.contents.pixels ?? []));
         }
 
-        if (!point || !window || !window.width) return null;
+        if (
+            !point ||
+            !window ||
+            !Number.isInteger(window.width) ||
+            !Number.isInteger(window.height) ||
+            window.width <= 0 ||
+            window.height <= 0 ||
+            window.width * window.height > MAX_CANVAS_AREA
+        )
+            return null;
 
         /**
          * The offset has to be a chunk boundary, and nothing but the file can
@@ -1160,6 +1174,8 @@ export class RecordingService {
          * held. This used to go through `applyPixels` against the snapshot's
          * timestamp, which moved every placement by the cache's own age. */
         for (const pixel of pixels) {
+            if (!this.canvas.contains(pixel.x ?? 0, pixel.y ?? 0)) continue;
+
             const at = Number(pixel.placedAt ?? 0);
 
             this.canvas.restore(
