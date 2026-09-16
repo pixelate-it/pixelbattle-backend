@@ -40,14 +40,25 @@ export const bindUser = fp(
             }
 
             /* Deliberately not inside the try above: a DB failure looking up
-             * this token's user is a real infrastructure problem and must
-             * surface as one (a 500), not be swallowed the same way an
+             * this token's session/user is a real infrastructure problem and
+             * must surface as one (a 500), not be swallowed the same way an
              * invalid token is - that would read as every authenticated
              * route mass-logging-out instead of the outage it actually is. */
             const id = BigInt(payload.sub);
-            const user = await request.server.repository.users.findById(id);
+            const [session, user] = await Promise.all([
+                request.server.repository.sessions.findById(BigInt(payload.sid)),
+                request.server.repository.users.findById(id),
+            ]);
 
-            if (!user) return;
+            /* Session liveness + ban, re-checked on every request rather than
+             * trusted from the JWT alone - the same pair pixel.op.ts's
+             * authorize() already checks for the WebSocket path, now shared
+             * by HTTP so a revoked session (logout) or a ban stops a request
+             * here instead of only at the WS boundary. A token naming a
+             * session that no longer exists, or one belonging to someone
+             * else, is treated the same as no token at all. */
+            if (!session || session.userId !== id) return;
+            if (!user || user.banned) return;
 
             request.user = user;
         });
