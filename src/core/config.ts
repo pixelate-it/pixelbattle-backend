@@ -378,12 +378,21 @@ export const config = {
             },
         },
         pow: {
-            baseDifficulty: import.meta.env.POW_BASE_DIFFICULTY
-                ? parseInt(import.meta.env.POW_BASE_DIFFICULTY)
-                : 3,
-            maxDifficulty: import.meta.env.POW_MAX_DIFFICULTY
-                ? parseInt(import.meta.env.POW_MAX_DIFFICULTY)
-                : 5,
+            // `intEnv`, not the bare ternary: `difficultyIsFree`'s boot guard
+            // only catches a value that compares `<= 0`, and a `NaN` operand
+            // makes every such comparison `false` - so a non-numeric value
+            // here would silently accept any nonce with no boot-time warning,
+            // the same failure mode the comment on `intEnv` above describes.
+            baseDifficulty: intEnv(
+                "POW_BASE_DIFFICULTY",
+                import.meta.env.POW_BASE_DIFFICULTY,
+                3,
+            ),
+            maxDifficulty: intEnv(
+                "POW_MAX_DIFFICULTY",
+                import.meta.env.POW_MAX_DIFFICULTY,
+                5,
+            ),
             highLoadOnlineThreshold: import.meta.env.POW_HIGH_LOAD_ONLINE
                 ? parseInt(import.meta.env.POW_HIGH_LOAD_ONLINE)
                 : 300,
@@ -397,9 +406,11 @@ export const config = {
             // connecting for everybody. Below 1 it applies to everyone, which
             // is `POW_BASE_DIFFICULTY` by another name - the websocket plugin
             // warns at boot if it is set that way.
-            lockoutTierThreshold: import.meta.env.POW_LOCKOUT_TIER_THRESHOLD
-                ? parseInt(import.meta.env.POW_LOCKOUT_TIER_THRESHOLD)
-                : 1,
+            lockoutTierThreshold: intEnv(
+                "POW_LOCKOUT_TIER_THRESHOLD",
+                import.meta.env.POW_LOCKOUT_TIER_THRESHOLD,
+                1,
+            ),
         },
         timing: {
             jitterToleranceMs: import.meta.env.PIXEL_TIMING_JITTER_MS

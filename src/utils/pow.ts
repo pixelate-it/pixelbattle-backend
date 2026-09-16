@@ -46,7 +46,10 @@ export function getDifficulty(signals: DifficultySignals): number {
  * the worse surprise.
  */
 export function tierThresholdIsUnconditional(threshold: number): boolean {
-    return threshold <= 0;
+    // `<= 0` alone misses `NaN`: every comparison against it is `false`, so a
+    // non-numeric env value would slip past this guard silently instead of
+    // being reported the way a literal `0` already is.
+    return !Number.isFinite(threshold) || threshold <= 0;
 }
 
 /**
@@ -67,6 +70,10 @@ export function tierThresholdIsUnconditional(threshold: number): boolean {
  * configuration is the worse surprise.
  */
 export function difficultyIsFree(base: number, max: number): boolean {
+    // Same `NaN` blind spot as `tierThresholdIsUnconditional`: `Math.min`
+    // with a non-finite operand still compares `<= 0` as `false`, so a
+    // non-numeric env value would accept any nonce with no boot warning.
+    if (!Number.isFinite(base) || !Number.isFinite(max)) return true;
     return Math.min(base, max) <= 0;
 }
 
