@@ -31,12 +31,20 @@ export abstract class BaseOAuthHandler<
         this.server = request.server;
 
         const token = await this.getOAuthToken(request).catch((err) => {
+            this.server.log.error(
+                { err, method: this.providerName },
+                "auth.oauth_token_failed",
+            );
             throw new AuthLoginError();
         });
         if (!token) throw new AuthLoginError();
 
         const helper = new this.authHelper();
-        const userInfo = await helper.getUserInfo(token).catch(() => {
+        const userInfo = await helper.getUserInfo(token).catch((err) => {
+            this.server.log.error(
+                { err, method: this.providerName },
+                "auth.oauth_userinfo_failed",
+            );
             throw new AuthLoginError();
         });
 
@@ -82,8 +90,18 @@ export abstract class BaseOAuthHandler<
             "auth.login",
         );
 
+        /* Best-effort, the same way this codebase treats every other call out
+         * to Discord (see GameService's guild-scheduled-event mirror): a
+         * failed guild auto-join is not a reason to fail the login itself,
+         * and this was unwired until just now - so it had never had a chance
+         * to take a real login down with it either. */
         if (helper.postLoginAction) {
-            await helper.postLoginAction(token);
+            await helper.postLoginAction(token).catch((err) => {
+                this.server.log.error(
+                    { err, method: this.providerName },
+                    "auth.post_login_action_failed",
+                );
+            });
         }
 
         return response

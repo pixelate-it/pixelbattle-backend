@@ -17,8 +17,13 @@ export class DiscordAuthHelper extends AuthHelper<DiscordUser> {
         };
     }
 
-    async joinPixelateITServer({ access_token }: Token) {
-        return await fetch(
+    // Named to match BaseOAuthHandler's `postLoginAction?` - a differently
+    // named method here is structurally optional too, so it silently never
+    // ran instead of failing to compile.
+    async postLoginAction({ access_token }: Token) {
+        // void, matching BaseOAuthHandler's `postLoginAction?` - now that the
+        // name lines up, its return type is actually held to that interface.
+        await fetch(
             `${this.API_URL}/guilds/${config.oauth2.discord.guildId}/members/${this.userId}`,
             {
                 method: "PUT",
