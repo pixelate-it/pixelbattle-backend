@@ -6,6 +6,7 @@ import {
     ValidationError,
     type ApiErrorResponse,
 } from "@core/errors/api";
+import { config } from "@core/config";
 
 export const errorHandler = fp(
     async function errorHandler(app: FastifyInstance) {
@@ -18,7 +19,7 @@ export const errorHandler = fp(
         });
 
         app.setErrorHandler<ApiError>(async (error, _request, response) => {
-            const isDev = process.env.NODE_ENV === "development";
+            const isDev = config.isDev;
             if (isDev) console.error(error);
 
             const statusCode = error.statusCode ?? 500;

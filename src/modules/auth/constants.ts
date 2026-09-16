@@ -1,7 +1,7 @@
 import { config } from "@core/config";
 import type { CookieSerializeOptions } from "@fastify/cookie";
 
-export const isProd = process.env.NODE_ENV === "production";
+export const isProd = config.isProd;
 
 const hostnameParts = config.backend.hostname.split(".");
 const sharedDomain =

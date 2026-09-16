@@ -137,7 +137,7 @@ async function resolveUser(
          * the one shape of "not signed in" that costs real work to produce
          * this far (a synchronous EC verify) while costing the caller
          * nothing to send, so unlike a missing cookie it is worth a strike:
-         * this is what lets `admit()`'s connection cap and PoW pricing
+         * this is what lets the connection cap and PoW pricing above
          * eventually reach an address that only ever sends garbage
          * signatures and would otherwise never trip the lockout that is
          * supposed to make repeating this expensive. */
@@ -196,7 +196,7 @@ export const websocket = fp(
             base: config.security.pow.baseDifficulty,
             max: config.security.pow.maxDifficulty,
         };
-        if (difficultyFree && process.env.NODE_ENV === "production") {
+        if (difficultyFree && config.isProd) {
             app.log.error(difficultyFields, "pow.difficulty_accepts_any_nonce");
             throw new Error(
                 "Refusing to start: POW_BASE_DIFFICULTY/POW_MAX_DIFFICULTY " +
