@@ -1,6 +1,23 @@
+import { createHash } from "crypto";
 import { BaseRepository } from "@core/database";
 import type { Database } from "@core/database/schema";
 import type { Kysely } from "kysely";
+
+/**
+ * One-way digest of a session's bearer token, computed identically on every
+ * write and read path so the `sessions.token` column never holds the value a
+ * client actually presents.
+ *
+ * The token itself is already CSPRNG-generated (32 bytes, see
+ * `@utils/generator`), so this is not a KDF and doesn't need to be one - the
+ * point is not to resist brute force (256 bits of entropy already does that)
+ * but to keep a database read from handing out a directly usable 30-day
+ * bearer credential. SHA-256 is deterministic, which `findByToken`'s
+ * equality lookup needs, and fast, which a per-request hash needs.
+ */
+function hashToken(token: string): string {
+    return createHash("sha256").update(token).digest("hex");
+}
 
 export class SessionRepository extends BaseRepository<
     Database,
@@ -29,7 +46,7 @@ export class SessionRepository extends BaseRepository<
 
         const inserted = await this.insertOne({
             id,
-            token,
+            token: hashToken(token),
             userId,
             ip: ip ?? null,
             ua: ua ?? null,
@@ -60,7 +77,17 @@ export class SessionRepository extends BaseRepository<
     }
 
     async findByToken(token: string) {
-        return this.findOne({ token });
+        return this.findOne({ token: hashToken(token) });
+    }
+
+    /**
+     * Looks a session up by its raw bearer token and deletes it in one call,
+     * so a caller never has to hash the value itself (and can't accidentally
+     * delete by the raw, unhashed value the way a bare
+     * `deleteOne({ token })` would).
+     */
+    async deleteByToken(token: string) {
+        return this.deleteOne({ token: hashToken(token) });
     }
 
     /**

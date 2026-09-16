@@ -8,7 +8,7 @@ export const logout: RouteOptions = {
         const token = request.cookies.refresh_token;
 
         if (token) {
-            await request.server.repository.sessions.deleteOne({ token });
+            await request.server.repository.sessions.deleteByToken(token);
         }
 
         return response
