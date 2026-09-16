@@ -1442,7 +1442,15 @@ export class RecordingService {
          * unrelated revert opens this same path inside it. */
         const archivePath = `${filepath}${PRE_ROLLBACK_SUFFIX}${unique}`;
 
-        await link(filepath, archivePath);
+        try {
+            await link(filepath, archivePath);
+        } catch (err) {
+            /* Nothing has touched `filepath` yet, same as the write loop's own
+             * catch above - only `temporary` exists and would otherwise leak
+             * into `config.recording.dir` with nothing left to revisit it. */
+            await rm(temporary, { force: true }).catch(() => {});
+            throw err;
+        }
 
         try {
             await rename(temporary, filepath);
@@ -1474,7 +1482,24 @@ export class RecordingService {
          * renamed away - an append through it would land in the archive copy
          * and be invisible to every reader of the recording. */
         await this.file?.close().catch(() => {});
-        this.file = await open(filepath, "a");
+        this.file = null;
+
+        try {
+            this.file = await open(filepath, "a");
+        } catch (err) {
+            /* Everything above this line already committed - the file was
+             * rewritten and swapped in, and the canvas write this serves is
+             * about to run against a result that is genuinely correct, so
+             * this does not throw and undo any of it. Left null rather than
+             * on the stale, already-closed handle: `writeChunk()`'s own
+             * `!this.file` guard already treats a missing handle as a
+             * logged, safe no-op, where a dangling closed one would instead
+             * throw EBADF uncaught on every flush until the next restart. */
+            this.logger.error(
+                { file: this.filename, err },
+                "recording.reopen_after_compact_failed",
+            );
+        }
 
         this.writtenBytes = written;
         this.totalPixelsPlaced = placed;
