@@ -6,7 +6,7 @@ import { ipFromHeaders, metrics, pow } from "@utils";
 import { broadcast, setFanout } from "./broadcast";
 import { SocketCloseCode } from "@protocol";
 import { config } from "@core/config";
-import type { FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import type { ServerWebSocket } from "bun";
 
 import { ping } from "@modules/root/operations";
@@ -15,7 +15,7 @@ import { pixel } from "@modules/canvas/operations";
 
 import { clients, onlineCount } from "./clients";
 import {
-    admit,
+    acquireIpSlot,
     attachLockoutStore,
     createSocketState,
     disposeSocketState,
@@ -117,22 +117,39 @@ const backpressureWarnAt = config.security.websocket.maxBufferedBytes * 0.5;
  * that opens with an expired cookie is unauthenticated for its whole life,
  * which is what `CLIENT_REAUTH` exists to let the client fix.
  */
-async function resolveUser(app: FastifyInstance, cookieHeader: string | null) {
+async function resolveUser(
+    app: FastifyInstance,
+    cookieHeader: string | null,
+    ip: string,
+    log: FastifyBaseLogger,
+) {
     if (!cookieHeader) return { user: null, auth: null };
 
     const token = fastifyCookie.parse(cookieHeader)["access_token"];
     if (!token) return { user: null, auth: null };
 
+    let auth: AuthPayload;
     try {
-        const auth = app.jwt.verify<AuthPayload>(token);
-        const user = await app.repository.users.findById(BigInt(auth.sub));
-
-        return { user: user ?? null, auth };
+        auth = app.jwt.verify<AuthPayload>(token);
     } catch {
-        /* Swallowed exactly as the hook swallows it: no cookie, an expired one
-         * and a forged one all arrive here as "not signed in". */
+        /* A token that reaches verification and fails it - a forged or
+         * tampered signature, as opposed to no cookie / no token at all - is
+         * the one shape of "not signed in" that costs real work to produce
+         * this far (a synchronous EC verify) while costing the caller
+         * nothing to send, so unlike a missing cookie it is worth a strike:
+         * this is what lets `admit()`'s connection cap and PoW pricing
+         * eventually reach an address that only ever sends garbage
+         * signatures and would otherwise never trip the lockout that is
+         * supposed to make repeating this expensive. */
+        violation(ip, "jwt_invalid", log);
         return { user: null, auth: null };
     }
+
+    /* Deliberately outside the try above: a repository failure here is a
+     * real infrastructure problem, not a forged token, and must not be
+     * counted as one. */
+    const user = await app.repository.users.findById(BigInt(auth.sub));
+    return { user: user ?? null, auth };
 }
 
 /**
@@ -249,31 +266,53 @@ export const websocket = fp(
                  * has to be a close code - the remaining milliseconds ride in
                  * the reason so the client comes back exactly when they run
                  * out, where an HTTP 403 would reach the browser as a bare
-                 * 1006 and be retried on the blind backoff. But verifying an
-                 * ES256 token and reading a player out of the repository on
-                 * the way there is work bought by precisely the caller who
-                 * should not be able to buy any, and this listener has no rate
-                 * limit of its own: the global one is Fastify's, on the HTTP
-                 * port. The upgrade that survives is cheap by comparison, and
-                 * it is what pays for the client being told when to return.
+                 * 1006 and be retried on the blind backoff.
                  *
-                 * A lockout expiring between this test and admit()'s own leaves
-                 * a signed-in player on an anonymous socket, since identity is
-                 * fixed at the upgrade and cannot be filled in afterwards. The
-                 * window is not "microseconds" - admit() only runs once the
-                 * WebSocket upgrade handshake completes, a real round trip on
-                 * the wire, not a synchronous continuation of this check - but
-                 * it lands on the path that already exists for exactly this
-                 * state: the first placement is refused as unauthenticated
-                 * (the cookie was valid all along, so the client's own refresh
-                 * succeeds at once), the client refreshes its token and comes
-                 * back on CLIENT_REAUTH. One wasted click, bounded, on a
-                 * lockout expiry raced against a handshake - rarer than the
-                 * cookie expiry that path was written for, and no slower to
-                 * recover from. */
-                const { user, auth } = ipLockout.isLockedOut(ip)
-                    ? { user: null, auth: null }
-                    : await resolveUser(app, request.headers.get("cookie"));
+                 * For everyone else, the connection-cap slot is reserved
+                 * *here*, before `resolveUser` runs - not in `open()`, after
+                 * the fact. Verifying an ES256 token and reading a player out
+                 * of the repository is real, synchronous CPU work, and this
+                 * listener has no rate limit of its own (the global one is
+                 * Fastify's, on the HTTP port): without a cheap gate ahead of
+                 * it, that cost is bought by precisely the caller who should
+                 * not be able to buy any, unbounded by anything the escalating
+                 * lockout can see (a forged signature that never reaches a
+                 * violation can never arm it). `acquireIpSlot` is a plain
+                 * in-memory counter check - the one thing worth spending
+                 * before the JWT verify, not after it.
+                 *
+                 * A lockout expiring between this test and `open()`'s own
+                 * leaves a signed-in player on an anonymous socket, since
+                 * identity is fixed at the upgrade and cannot be filled in
+                 * afterwards. The window is not "microseconds" - `open()`
+                 * only runs once the WebSocket upgrade handshake completes, a
+                 * real round trip on the wire, not a synchronous continuation
+                 * of this check - but it lands on the path that already
+                 * exists for exactly this state: the first placement is
+                 * refused as unauthenticated (the cookie was valid all
+                 * along, so the client's own refresh succeeds at once), the
+                 * client refreshes its token and comes back on
+                 * CLIENT_REAUTH. One wasted click, bounded, on a lockout
+                 * expiry raced against a handshake - rarer than the cookie
+                 * expiry that path was written for, and no slower to recover
+                 * from. */
+                const lockedOut = ipLockout.isLockedOut(ip);
+                let slotHeld = false;
+                let user = null;
+                let auth = null;
+
+                if (!lockedOut) {
+                    if (!acquireIpSlot(ip))
+                        return new Response(null, { status: 503 });
+
+                    slotHeld = true;
+                    ({ user, auth } = await resolveUser(
+                        app,
+                        request.headers.get("cookie"),
+                        ip,
+                        app.log,
+                    ));
+                }
 
                 const state = createSocketState({
                     app,
@@ -282,8 +321,14 @@ export const websocket = fp(
                     ip,
                     log: app.log,
                 });
+                state.slotHeld = slotHeld;
 
                 if (server.upgrade(request, { data: state })) return undefined;
+
+                // The upgrade itself was refused - nobody's `open()`/`close()`
+                // will ever run for this attempt, so the slot reserved above
+                // has to be given back right here instead.
+                if (slotHeld) releaseIpSlot(ip);
 
                 return new Response(null, { status: 400 });
             },
@@ -304,23 +349,47 @@ export const websocket = fp(
 
                 open(ws: Socket) {
                     const state = ws.data;
+                    const ip = state.connection.ip;
 
-                    /* Checked here rather than before the upgrade because the
-                     * refusal has to be a *close code*: the lockout's remaining
-                     * milliseconds ride in the close reason so the client can
-                     * come back exactly when it expires, and an HTTP 403 would
-                     * reach the browser as a bare 1006. */
-                    const admitted = admit(state.connection.ip);
-                    if (!admitted.ok) {
-                        ws.close(admitted.code, admitted.reason);
+                    /* Checked here rather than only before the upgrade because
+                     * the refusal has to be a *close code*: the lockout's
+                     * remaining milliseconds ride in the close reason so the
+                     * client can come back exactly when it expires, and an
+                     * HTTP 403 would reach the browser as a bare 1006. Covers
+                     * both an address still locked out from `fetch()`'s own
+                     * check and one that armed a lockout in the window since. */
+                    if (ipLockout.isLockedOut(ip)) {
+                        // Held only when `fetch()` found this address not
+                        // locked out and reserved a slot before resolving it -
+                        // give it back rather than leak it into a close nobody
+                        // will ever release otherwise.
+                        if (state.slotHeld) releaseIpSlot(ip);
+                        state.slotHeld = false;
+
+                        ws.close(
+                            SocketCloseCode.LOCKED_OUT,
+                            String(ipLockout.remainingLockoutMs(ip)),
+                        );
                         return;
                     }
 
-                    state.slotHeld = true;
+                    /* The common case already holds its slot: `fetch()`
+                     * reserved it before paying for `resolveUser`. This only
+                     * runs for the address that was locked out *at fetch
+                     * time* and cleared before the handshake finished - see
+                     * the long comment in `fetch()` - so it still needs its
+                     * own connection-cap check, exactly what `admit()` used
+                     * to do unconditionally for every socket. */
+                    if (!state.slotHeld) {
+                        if (!acquireIpSlot(ip)) {
+                            ws.close(1008, "too many connections");
+                            return;
+                        }
+                        state.slotHeld = true;
+                    }
 
                     // openSocket computes state.difficulty itself, priced
-                    // against the slot admit() just reserved - see its doc
-                    // comment.
+                    // against the slot reserved above - see its doc comment.
                     openSocket(ws, state);
                 },
 

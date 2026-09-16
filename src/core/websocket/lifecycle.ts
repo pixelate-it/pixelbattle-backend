@@ -162,7 +162,8 @@ export type ViolationReason =
     | "missing_timestamp"
     | "payload_shape"
     | "unknown_operation"
-    | "decode_failed";
+    | "decode_failed"
+    | "jwt_invalid";
 
 // Records a violation and, only when it actually arms or escalates a lockout,
 // fires the (optional) security webhook. Fire-and-forget with a swallowed
