@@ -297,8 +297,20 @@ export const pixel: WebSocketOperation = {
          * trace on the canvas, so neither has any other live source. The
          * heat map is deliberately *not* counted here - it follows flushes, so
          * that it matches a replay of the recording (see LiveStats). Optional
-         * chaining: the operation must keep working without the stats plugin. */
+         * chaining: the operation must keep working without the stats plugin.
+         * Every extra is its own delta on disk and its own placement to
+         * aggregate.ts's replay, so it gets its own record() call here too -
+         * otherwise the live mirror undercounts an account using a mode that
+         * produces extras, disagreeing with the season-end totals for
+         * exactly the accounts this exists to flag. */
         connection.app.stats?.live.record(user.id, x, y, composed.color);
+        for (const extra of composed.extra)
+            connection.app.stats?.live.record(
+                user.id,
+                extra.x,
+                extra.y,
+                extra.color,
+            );
 
         connection.log.info(
             {
