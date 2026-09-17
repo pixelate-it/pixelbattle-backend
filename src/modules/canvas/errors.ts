@@ -16,6 +16,28 @@ export class RollbackRecordingChangedError extends ApiError {
         "The season ended and a new one started while this rollback was running - retry it";
 }
 
+/**
+ * A defect (a truncated tail, a bad length prefix, an undecodable chunk)
+ * stopped a rollback's read of the recording short of where it should have
+ * ended. Neither `planRollback`'s replay nor `compact`'s rewrite can tell a
+ * genuine defect apart from "the file simply ends here" on their own -
+ * that ambiguity is fine for a normal boot replay, which treats it as
+ * ordinary end-of-file, but a rollback silently trusting a truncated read
+ * would revert less than it claims to, or a compaction would silently
+ * discard everything past the defect from the season's own archive. Thrown
+ * rather than logged, so the caller gets a 409 instead of a quiet undercount.
+ */
+export class RollbackRecordingDefectError extends ApiError {
+    public statusCode = 409;
+    public message =
+        "The recording could not be fully read while rolling back - it may be corrupt or truncated";
+
+    constructor(defect: string, detail: Record<string, unknown>) {
+        super();
+        this.data = { defect, detail };
+    }
+}
+
 export class ReplaySessionInvalidatedError extends ApiError {
     public statusCode = 409;
     public message =

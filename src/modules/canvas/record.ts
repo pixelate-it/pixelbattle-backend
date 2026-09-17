@@ -24,6 +24,7 @@ import type { CanvasService } from "./service";
 import { config } from "@core/config";
 import {
     RollbackRecordingChangedError,
+    RollbackRecordingDefectError,
     RollbackUnavailableError,
 } from "./errors";
 import { MAX_CHUNK_SIZE, readRecording, type RecordingDefect } from "./reader";
@@ -1350,7 +1351,17 @@ export class RecordingService {
         };
 
         try {
-            for await (const entry of readRecording(filepath)) {
+            for await (const entry of readRecording(filepath, {
+                /* Unlike readChunks()'s own onDefect (a normal boot replay,
+                 * where "the file simply ends here" is an ordinary outcome),
+                 * a defect here means this rewrite is about to silently drop
+                 * everything past it from the season's own archive - so this
+                 * one throws instead of just logging. The outer catch below
+                 * cleans up `temporary` and leaves `filepath` untouched. */
+                onDefect: (defect, detail) => {
+                    throw new RollbackRecordingDefectError(defect, detail);
+                },
+            })) {
                 const { chunk, offset, body } = entry;
 
                 /* Past where the plan looked. Copied through untouched - see
