@@ -269,6 +269,7 @@ describe("revertPixels", () => {
                     canvas,
                     stats: {
                         live: {
+                            record: () => {},
                             recordSystemWrite: () => {},
                             replaceWindows: (
                                 counts: Iterable<readonly [number, number]>,
