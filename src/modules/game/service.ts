@@ -405,11 +405,9 @@ export class GameService {
             return;
         }
 
-        /* Point `current` at the new game before the canvas work, so nothing
-         * in that window reads the previous season as live - and remember the
-         * old one, because a failure has to put everything back. */
+        /* Remembered so a failure can put everything back; not yet assigned
+         * to `current` - see below. */
         const previous = this.current;
-        this.current = started;
 
         /* Taken before the canvas is touched, so a failed roll or image
          * build doesn't leave the previous season's own art wiped along with
@@ -436,6 +434,17 @@ export class GameService {
                     x: started.minX ?? 0,
                     y: started.minY ?? 0,
                 });
+
+                /* Flipped in this same synchronous turn as reset(), not
+                 * before this callback ever ran: `exclusive()` queues this
+                 * behind whatever else is pending and its task is itself
+                 * scheduled as a microtask, so assigning `current` outside it
+                 * left a real window where a placement already in flight
+                 * read `Running` against a canvas that still held the
+                 * previous season's buffers. Nothing can observe `current`
+                 * between reset() and this line - there is no await between
+                 * them. */
+                this.current = started;
 
                 return canvas.recording!.roll({
                     gameId: started.id,
