@@ -148,15 +148,39 @@ export const rollback: RouteOptions<
             });
         }
 
-        const issued =
-            ban && !player.banned
-                ? await issueBan(app, {
-                      player,
-                      moderator: request.user!,
-                      reason,
-                      until: until !== null ? new Date(until) : null,
-                  })
-                : null;
+        /* The revert above already applied - the canvas was written and, with
+         * `compact: true`, the recording was already rewritten. A failure
+         * here must not read to the caller or the log as "nothing happened":
+         * the 500 this still throws is real (the ban genuinely was not
+         * issued), but without a line naming that the revert already landed,
+         * a moderator seeing only a 500 has no way to tell the canvas apart
+         * from one that was never touched, and might retry a rollback whose
+         * archive has already been compacted. */
+        let issued: Awaited<ReturnType<typeof issueBan>> | null;
+        try {
+            issued =
+                ban && !player.banned
+                    ? await issueBan(app, {
+                          player,
+                          moderator: request.user!,
+                          reason,
+                          until: until !== null ? new Date(until) : null,
+                      })
+                    : null;
+        } catch (err) {
+            app.log.error(
+                {
+                    err,
+                    moderator: request.user!.id.toString(),
+                    player: player.id.toString(),
+                    pixels: outcome.pixels,
+                    removed: outcome.removed,
+                },
+                "canvas.rollback_ban_failed",
+            );
+
+            throw err;
+        }
 
         app.log.warn(
             {
