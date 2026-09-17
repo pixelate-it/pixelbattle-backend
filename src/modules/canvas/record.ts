@@ -30,6 +30,7 @@ import {
 import { MAX_CHUNK_SIZE, readRecording, type RecordingDefect } from "./reader";
 import { COORDINATE_LIMIT, unpackX, unpackY } from "./coordinates";
 import { MAX_CANVAS_AREA } from "./types";
+import { invalidateReplaySession } from "./replay";
 
 /* molten.ore. 2 -> 3 when the header gained the game parameters, 3 -> 4 when
  * keyframes gained an origin and a sealed recording gained a Footer, 4 -> 5
@@ -1480,6 +1481,17 @@ export class RecordingService {
             ]);
             throw err;
         }
+
+        /* Right after the swap, not after this whole method returns: every
+         * step still left below (dropping the stale snapshot, closing and
+         * reopening the write handle) is its own await, and a ReplaySession
+         * mid-seek in that window would otherwise open `filepath` fresh by
+         * name - see readRecording - and read the just-renamed-in compacted
+         * file at a byte offset that only ever meant something in the file
+         * it replaced. Invalidating here, in the same synchronous turn as
+         * the rename, closes that window instead of leaving it to whatever
+         * the caller happens to do once this promise settles. */
+        invalidateReplaySession(this.filename);
 
         /* The snapshot describes byte offsets in a file that no longer exists.
          * Left in place it is worse than useless: `isChunkBoundary` would
