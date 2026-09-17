@@ -978,6 +978,32 @@ export class RecordingService {
                 return buf;
             });
 
+            /* readSnapshot refuses a `.mltn.recover` over MAX_CHUNK_SIZE
+             * outright, without decoding it, as its own doubt-costs-nothing
+             * rule - but each sub-chunk here is kept under that ceiling
+             * individually (see the split above), so a canvas dense enough
+             * pushes the *summed* file past it while every piece still
+             * passes. Caught here rather than left to be silently discarded
+             * on the next boot with nothing pointing at why the cache never
+             * helps. */
+            const totalSize = framed.reduce(
+                (sum, buf) => sum + buf.byteLength,
+                0,
+            );
+
+            if (totalSize > MAX_CHUNK_SIZE) {
+                this.logger.warn(
+                    {
+                        file: this.filename,
+                        pixels: pixels.length,
+                        totalSize,
+                        limit: MAX_CHUNK_SIZE,
+                    },
+                    "recording.snapshot_too_large",
+                );
+                return;
+            }
+
             const temporary = `${this.recoverPath(path)}.${timestamp}`;
 
             await Bun.write(temporary, new Blob(framed));
@@ -1017,7 +1043,17 @@ export class RecordingService {
              * bad restore) is exactly the kind of doubt that means "skip it",
              * not "read it all into memory first and find out." Same ceiling
              * the recording itself refuses a single chunk past. */
-            if (file.size > MAX_CHUNK_SIZE) return null;
+            if (file.size > MAX_CHUNK_SIZE) {
+                this.logger.warn(
+                    {
+                        file: this.filename,
+                        size: file.size,
+                        limit: MAX_CHUNK_SIZE,
+                    },
+                    "recording.snapshot_discarded_oversize",
+                );
+                return null;
+            }
 
             bytes = await file.bytes().then(Buffer.from);
         } catch {
