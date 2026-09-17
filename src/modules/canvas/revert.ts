@@ -3,7 +3,7 @@ import { chunk } from "es-toolkit";
 import { config } from "@core/config";
 import { Envelope } from "@proto";
 import { broadcast } from "@core/websocket";
-import { RollbackTooLargeError } from "./errors";
+import { RollbackRecordingDefectError, RollbackTooLargeError } from "./errors";
 import { planRollback } from "./rollback";
 import { readRecordingEvents, recordingPath } from "./reader";
 import { BROADCAST_CHUNK } from "./types";
@@ -89,7 +89,17 @@ export async function revertPixels(
         });
 
         const plan = await planRollback(
-            readRecordingEvents(recordingPath(filename)),
+            readRecordingEvents(recordingPath(filename), {
+                /* A silently truncated replay here misses whatever the
+                 * offender placed past the defect - the plan would revert
+                 * less than the moderator asked for and say nothing about
+                 * it. Thrown rather than logged, matching compact()'s own
+                 * refusal to rewrite the archive past a defect it can't
+                 * see past. */
+                onDefect: (defect, detail) => {
+                    throw new RollbackRecordingDefectError(defect, detail);
+                },
+            }),
             offender,
             since,
             canvas,
