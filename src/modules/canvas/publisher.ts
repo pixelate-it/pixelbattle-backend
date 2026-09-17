@@ -65,27 +65,45 @@ export class PlacementPublisher {
         const ids = [...this.pending];
         this.pending.clear();
 
-        for (const frame of chunk(ids, BROADCAST_CHUNK)) {
-            broadcast(
-                Envelope.encode({
-                    id: 0,
-                    timestamp: Date.now(),
-                    server: {
-                        batch: {
-                            pixels: frame.map((key) => {
-                                const x = unpackX(key);
-                                const y = unpackY(key);
+        try {
+            for (const frame of chunk(ids, BROADCAST_CHUNK)) {
+                broadcast(
+                    Envelope.encode({
+                        id: 0,
+                        timestamp: Date.now(),
+                        server: {
+                            batch: {
+                                pixels: frame.map((key) => {
+                                    const x = unpackX(key);
+                                    const y = unpackY(key);
 
-                                return {
-                                    x,
-                                    y,
-                                    color: this.canvas.getColor(x, y),
-                                };
-                            }),
+                                    return {
+                                        x,
+                                        y,
+                                        color: this.canvas.getColor(x, y),
+                                    };
+                                }),
+                            },
                         },
-                    },
-                }).finish(),
-            );
+                    }).finish(),
+                );
+            }
+        } catch (err) {
+            /* Whatever this tick did not manage to send must not be lost with
+             * the queue it was already cleared out of - throttle() runs this
+             * on its own timer with nobody to catch a rethrow, so a bug in
+             * `Envelope.encode` or a transport failure partway through the
+             * loop would otherwise drop the rest of the batch for good, with
+             * no retry and nothing distinguishing it from a quiet tick. Put
+             * the whole snapshot back rather than tracking which chunks
+             * already went out - flush() has no `await` in it, so nothing
+             * else can have queued a pixel in between, and resending an
+             * already-delivered chunk next tick is exactly as harmless as
+             * the author already seeing their own placement twice. */
+            for (const id of ids) this.pending.add(id);
+
+            this.logger?.warn({ err }, "canvas.broadcast_flush_failed");
+            return;
         }
 
         const endedAt = Date.now();
