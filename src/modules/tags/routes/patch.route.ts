@@ -60,6 +60,11 @@ export const patch: RouteOptions<
 
         const renaming = request.body.name !== undefined;
 
+        /* What the rename cooldown held before this request armed it, so a
+         * failed write can put it back rather than leave a cooldown for a rename
+         * that never happened. `undefined` means there was nothing. */
+        let previousUntil: number | undefined;
+
         /* findByName excludes a dissolved tag, so renaming onto one's old name
          * is allowed - the same freeing that applies to founding a new tag
          * with it. Its own document is not in its way: a rename that only
@@ -77,6 +82,22 @@ export const patch: RouteOptions<
             if (!viaModerator && renameCooldown.has(tag.id)) {
                 throw new TagRenameCooldownError(renameCooldown.get(tag.id)!);
             }
+
+            /* Armed here, in the same synchronous turn as the check above, and
+             * not after the write.
+             *
+             * Checked-then-armed across an awaited `updateOne`, two renames
+             * submitted together - a double-click, a client retry - both read the
+             * cooldown as clear and both went through, so a tag changed name
+             * twice inside a window whose whole purpose is to stop a prominent
+             * one being cycled back and forth. Nothing between this line and the
+             * check can yield, so the second request loses.
+             *
+             * Armed regardless of who renamed it: a moderator's corrective
+             * rename has to stick for the same cooldown, or the owner can just
+             * rename straight back the moment it lands. */
+            previousUntil = renameCooldown.get(tag.id);
+            renameCooldown.set(tag.id, config.tags.renameCooldownMs);
         }
 
         try {
@@ -108,13 +129,16 @@ export const patch: RouteOptions<
                 }
             }
 
-            // Armed regardless of who renamed it: a moderator's corrective
-            // rename has to stick for the same cooldown, or the owner can
-            // just rename straight back the moment it lands.
-            if (renaming) renameCooldown.set(tag.id, config.tags.renameCooldownMs);
-
             return response.code(200).send(serializeTag(updated ?? tag));
         } catch (err) {
+            /* The rename did not happen, so the cooldown it armed has to go
+             * back the way it was - otherwise a name collision costs the owner
+             * two hours for a rename the database refused. */
+            if (renaming) {
+                if (previousUntil === undefined) renameCooldown.delete(tag.id);
+                else renameCooldown.set(tag.id, previousUntil - Date.now());
+            }
+
             // Renaming onto a name someone else holds - see post.route.ts.
             if (isDuplicateKeyError(err, "tags_name_live_uidx")) {
                 throw new TagNameTakenError();
