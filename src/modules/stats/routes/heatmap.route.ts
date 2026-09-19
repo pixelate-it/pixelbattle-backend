@@ -12,8 +12,23 @@ import { config } from "@core/config";
  * updating. Now a quiet canvas serves the same bytes indefinitely (no re-render
  * at all), and a busy one refreshes as soon as its short window is up.
  */
-let cached: { version: number; until: number; value: Promise<Buffer> } | null =
-    null;
+let cached: {
+    /**
+     * Which season this render is of.
+     *
+     * The TTL and the version together were not enough. `Heatmap.reset()` bumps
+     * the version on a season start, but the re-render condition needs the
+     * window to be up as well - so a scrape taken a moment before the flip kept
+     * serving the previous season's image, at the previous season's dimensions,
+     * with a `W/"heat-<old version>"` ETag that 304s a client that already has
+     * it. `season.route.ts`'s own cache keys on the game id for exactly this
+     * reason; this one now does too.
+     */
+    game: bigint;
+    version: number;
+    until: number;
+    value: Promise<Buffer>;
+} | null = null;
 
 export const heatmap: RouteOptions<
     Server,
@@ -44,9 +59,11 @@ export const heatmap: RouteOptions<
         },
     },
     async handler(request, response) {
-        /* Only the live season for now. A finished one would need its heat
-         * persisted at aggregation time - the accumulator is already built
-         * there, but nothing writes the image yet. */
+        /* Only the live season. A finished one would need its heat persisted at
+         * aggregation time, and nothing does that - `aggregateSeason` used to at
+         * least build the accumulator, but it built it every run and no caller
+         * ever read it, so it was dropped rather than left as a cost with no
+         * reader. Reinstating it is the easy half of the feature. */
         if (
             request.query.game &&
             request.query.game !== request.server.game.id.toString()
@@ -60,14 +77,24 @@ export const heatmap: RouteOptions<
 
         const now = Date.now();
         const version = heat.version;
+        const game = request.server.game.id;
 
         /* Re-render only when something changed *and* the window is up - one
          * without the other either burns CPU on an idle canvas or serves a
-         * stale image while people are painting. */
-        if (!cached || (cached.version !== version && cached.until <= now)) {
+         * stale image while people are painting.
+         *
+         * A season change is the exception, and jumps the window: the cached
+         * bytes are not a slightly-old picture of this map, they are a picture of
+         * a different one. */
+        if (
+            !cached ||
+            cached.game !== game ||
+            (cached.version !== version && cached.until <= now)
+        ) {
             const value = heat.render();
 
             cached = {
+                game,
                 version,
                 until: now + config.stats.heatmapTtlMs,
                 value,
@@ -84,7 +111,10 @@ export const heatmap: RouteOptions<
         /* The version is a genuine content tag, so a client polling for
          * changes gets a 304 instead of the whole image whenever the canvas
          * has been quiet. */
-        const etag = `W/"heat-${cached.version}"`;
+        /* The season goes in it too. `version` counts up from 0 per process, so
+         * after a restart a client holding `heat-5` from the previous season
+         * would be told 304 for an image of a different one. */
+        const etag = `W/"heat-${cached.game}-${cached.version}"`;
 
         if (request.headers["if-none-match"] === etag) {
             return response.code(304).send();

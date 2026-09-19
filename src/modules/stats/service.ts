@@ -97,7 +97,22 @@ export class StatsService {
 
     /** Called by the game service when a new season starts. */
     public onSeasonStart(game: MongoGame) {
-        this.live.reset(game.id, game.width, game.height);
+        /* The corner as well as the size. `reset`'s `minX`/`minY` are positional
+         * and default to 0, so passing three of five arguments silently anchored
+         * the heat map at the origin while `GameService.start()` had just reset
+         * the canvas to `game.minX`/`minY` - which `POST /game` accepts anywhere
+         * in [-4096, 4096], and which a previous season's expansion leaves
+         * non-zero. `Heatmap.record` then subtracts the wrong corner: every
+         * negative x fails its bounds check and is dropped, and every other one
+         * lands |minX| columns off. It stayed wrong until the season's first
+         * expansion happened to call `onCanvasResize`, which does pass all four. */
+        this.live.reset(
+            game.id,
+            game.width,
+            game.height,
+            game.minX ?? 0,
+            game.minY ?? 0,
+        );
     }
 
     /** Called after a resize, so the heat keeps its pre-growth history. */
