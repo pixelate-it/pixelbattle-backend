@@ -18,6 +18,7 @@ import {
     acquireIpSlot,
     attachLockoutStore,
     createSocketState,
+    disposeLifecycleTimers,
     disposeSocketState,
     handleEnvelope,
     handleHandshake,
@@ -535,6 +536,12 @@ export const websocket = fp(
 
         app.addHook("onClose", async () => {
             clearInterval(sampler);
+
+            /* The anti-abuse state's own timers, armed at import time rather
+             * than here - this hook used to dispose only the sampler it created
+             * itself, and left four behind. See `disposeLifecycleTimers`. */
+            disposeLifecycleTimers();
+
             server.stop(true);
         });
     },
