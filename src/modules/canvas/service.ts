@@ -94,16 +94,39 @@ export class CanvasService {
     private constructor(
         public width: number,
         public height: number,
+        min: Point = { x: 0, y: 0 },
         public readonly bitPP = 3,
     ) {
         this.colors = new Uint8ClampedArray(0);
         this.pixels = new Map();
 
         this.blank(width, height);
+
+        /* After blank(), whose own window check only ever sees a corner of
+         * (0, 0) - this is the one that validates where the canvas is actually
+         * being put. Same order as reset(), for the same reason. */
+        this.assertWindow(width, height, min.x, min.y);
+
+        this.minX = min.x;
+        this.minY = min.y;
     }
 
-    static async create(width: number, height: number, bitPP = 3) {
-        const service = new CanvasService(width, height, bitPP);
+    /**
+     * @param min where the canvas' top-left corner sits. Not optional in
+     * practice: a boot whose recording is missing or refused never replays a
+     * `Resize`, so this is the only thing that can tell the canvas it is not at
+     * the origin. Defaulting it silently is how a season that had expanded left
+     * came back at (0, 0) and had `GameService.attach()` - which reconciles the
+     * corner to the canvas unconditionally - write that wrong corner over the
+     * database's right one, permanently.
+     */
+    static async create(
+        width: number,
+        height: number,
+        min: Point = { x: 0, y: 0 },
+        bitPP = 3,
+    ) {
+        const service = new CanvasService(width, height, min, bitPP);
         await service.init();
         service.syncInterval = setInterval(
             () => void service.report(service.sync(), "canvas.sync_failed"),
@@ -507,20 +530,33 @@ export class CanvasService {
      * the server re-encodes a byte-identical image once a second forever.
      */
     public async buildImage() {
-        if (!this.dirty) return;
+        /* One render at a time. `sharp`'s encode is hundreds of milliseconds on
+         * a large canvas and this runs on a 1s interval, so two could overlap -
+         * two full-canvas PNG encodes competing for CPU, and `cachedImage`
+         * assigned by whichever finished last rather than whichever started
+         * last. The `dirty` flag already handles catching up: whatever the
+         * in-flight render does not cover leaves the canvas dirty for the next
+         * tick. */
+        if (!this.dirty || this.rendering) return;
 
         /* Cleared before the await, not after: a pixel placed while sharp is
          * working has to leave the canvas dirty for the next tick rather than
          * be swallowed by the render that was already in flight. */
         this.dirty = false;
+        this.rendering = true;
 
         try {
             await this.render();
         } catch (err) {
             this.dirty = true;
             throw err;
+        } finally {
+            this.rendering = false;
         }
     }
+
+    /* Whether a render is outstanding - see buildImage(). */
+    private rendering = false;
 
     private async render() {
         this.cachedImage = await sharp(this.colors, {
@@ -612,10 +648,6 @@ export class CanvasService {
 
         try {
             await this.recording?.writeDelta(snapshot);
-
-            // Only after the write succeeds - a failed flush is retried, and
-            // counting its ids twice would inflate whatever is listening.
-            this.onFlush?.(snapshot);
         } catch (err) {
             /* Cleared up front so placements made during the write are not
              * swallowed by it - but a failed write must not take the batch
@@ -625,6 +657,29 @@ export class CanvasService {
             for (const id of snapshot) this.changes.add(id);
 
             throw err;
+        }
+
+        /* Only after the write succeeds - a failed flush is retried, and
+         * counting its ids twice would inflate whatever is listening.
+         *
+         * Outside the try, and that is the point. In it, a throw from this hook
+         * ran the catch above and put a batch that is already on disk and
+         * `datasync()`'d back into `this.changes`, so the next tick wrote a
+         * second delta for it: `total_pixels_placed` inflated past what the
+         * footer's checksum covers, and the same coordinates handed to the heat
+         * map and the season aggregation twice. A retry is for a write that did
+         * not happen.
+         *
+         * Caught on its own rather than left to propagate: this is a listener,
+         * and a listener's bug should not fail the flush its caller is holding
+         * the canvas lock for - `end()` would abandon a season seal over it, and
+         * `expand()` a resize. */
+        try {
+            this.onFlush?.(snapshot);
+        } catch (err) {
+            if (this.logger)
+                this.logger.error({ err }, "canvas.flush_hook_failed");
+            else console.error("canvas.flush_hook_failed", err);
         }
     }
 

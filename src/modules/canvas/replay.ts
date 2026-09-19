@@ -168,7 +168,19 @@ export class ReplaySession {
         if (target < this.at) this.restore(target);
 
         const start = this.offset;
-        let sinceCheckpoint = this.checkpoints.at(-1)?.at ?? -Infinity;
+
+        /* Measured from where the cursor actually is, not from the newest
+         * checkpoint on the ladder.
+         *
+         * Those are the same thing only while seeking forward past everything
+         * ever visited. After a backward `restore()` the cursor sits on an early
+         * checkpoint while the ladder's last rung is still far ahead, so
+         * `event.at - sinceCheckpoint` stayed negative for the whole re-walked
+         * span and not one new checkpoint was laid down - the region a scrubber
+         * is being dragged through, and therefore the one most likely to be
+         * asked for again, was the only region with no rungs in it. Every later
+         * seek into it replayed from the same distant checkpoint. */
+        let sinceCheckpoint = this.at;
 
         for await (const { event, offset, size } of this.events(start)) {
             /* A compaction can land mid-stream: the read already in flight was
@@ -259,7 +271,10 @@ export class ReplaySession {
         }
 
         if (!chosen) {
-            // Nothing early enough - start over from the top of the file.
+            // Nothing early enough - start over from the top of the file, and
+            // with it the whole ladder, every rung of which is now ahead of the
+            // cursor. See the note at the end of this method.
+            this.checkpoints.length = 0;
             this.colors = new Uint8ClampedArray(0);
             this.width = 0;
             this.height = 0;
@@ -277,6 +292,21 @@ export class ReplaySession {
         this.colors = new Uint8ClampedArray(chosen.colors);
         this.at = chosen.at;
         this.offset = chosen.offset;
+
+        /* Everything ahead of the cursor goes, and the ladder stays sorted by
+         * `at` - which `restore()`'s own loop above relies on, since it breaks at
+         * the first rung past the target.
+         *
+         * Without this, the forward replay from here (which now lays down rungs
+         * again, see `seek`) would push entries with a smaller `at` than ones
+         * already at the end of the array, and an unsorted ladder makes that
+         * loop stop at the first rung it happens to meet - which is how a
+         * perfectly good early checkpoint gets passed over for a full replay
+         * from byte 0. What is dropped costs nothing: the cursor is behind
+         * these moments, so reaching them means walking through them anyway, and
+         * walking is what creates them. */
+        const index = this.checkpoints.indexOf(chosen);
+        if (index !== -1) this.checkpoints.length = index + 1;
     }
 
     private checkpoint() {
