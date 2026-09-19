@@ -1,4 +1,5 @@
 import { partition } from "es-toolkit";
+import { pack } from "@modules/canvas";
 // Leaf import - see the note in @modules/canvas/operations/pixel.op.ts.
 import { MAX_COOLDOWN, MIN_COOLDOWN } from "@modules/game/entity";
 import type { BoundMode, ExtraPixel, ModeContext, Placement } from "./types";
@@ -118,14 +119,45 @@ export function composePlacement(
         return valid;
     });
 
-    return {
-        color: filter(placement.color),
-        extra: extra.map((pixel) => ({
+    /* One entry per coordinate.
+     *
+     * `flatMap` above concatenates what every active mode produced, and nothing
+     * stopped two of them naming the same neighbour. The canvas collapses a
+     * repeat on its own -
+     * `setPixel` writes a coordinate and `changes` is a set - so the recording
+     * only ever shows one placement for it, and so does the season-end replay
+     * that reads the recording back. Everything counting the list rather than
+     * the canvas did not: `pixelsPlaced` was incremented per entry, and
+     * `live.record()` was called per entry, giving that account an extra
+     * placement, an extra same-colour run and an extra zero-interval sample in
+     * the behaviour accumulators. Those are exactly the numbers the SPRT judges,
+     * so the live mirror could flag an account the replay of the same recording
+     * scores as ordinary - the live-versus-replay disagreement `colorEntropy`
+     * was bitten by before.
+     *
+     * Last writer wins for a duplicated coordinate, which is what the canvas
+     * would have shown anyway after both writes - so the final canvas is
+     * unchanged and only the counting moves.
+     *
+     * An extra naming the placement's *own* coordinate is deliberately kept: it
+     * is a mode overriding what the player aimed at, and dropping it here would
+     * hand the placement's colour the win instead. `pixel.op.ts` is where that
+     * one is excluded from the counts, since the placement itself is already
+     * counted. */
+    const deduped = new Map<number, ExtraPixel>();
+
+    for (const pixel of extra) {
+        deduped.set(pack(pixel.x, pixel.y), {
             ...pixel,
             // See GameMode.filterColor: an unfiltered extra is a way around
             // every mode that restricts what may be placed.
             color: filter(pixel.color),
-        })),
+        });
+    }
+
+    return {
+        color: filter(placement.color),
+        extra: [...deduped.values()],
         cooldown,
     };
 }

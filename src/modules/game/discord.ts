@@ -4,6 +4,25 @@ import type { MongoGame } from "./entity";
 
 const API_URL = "https://discord.com/api/v10";
 
+/**
+ * How long one call to Discord may take before it is abandoned.
+ *
+ * Not a nicety. `tick()` awaits these directly - `start()`, `end()` and
+ * `reconcileEvents()` all do - and holds `ticking` for the duration. A socket
+ * that is accepted and then never answered (a stalled proxy, a black-holed
+ * route) leaves a bare `fetch` pending forever, so `ticking` never clears, every
+ * later tick returns at `if (this.ticking)`, and no game starts or ends again
+ * for the life of the process. Nothing about the server looks wrong; the
+ * schedule simply stops. Neither the 429 retry nor the catch below covers it,
+ * because nothing ever settles.
+ *
+ * Generous rather than tight: Discord is a mirror and being slow is not a
+ * failure, so this is the point past which a hung connection is more expensive
+ * than the mirror is worth. Aborting lands in the same catch every other
+ * failure does, and the tick retries whatever is still missing an event id.
+ */
+const REQUEST_TIMEOUT_MS = 10_000;
+
 /* https://discord.com/developers/docs/resources/guild-scheduled-event */
 enum EntityType {
     External = 3,
@@ -159,6 +178,7 @@ export class GameEvents {
                     Authorization: `Bot ${config.oauth2.discord.bot.token}`,
                 },
                 body: body ? JSON.stringify(body) : undefined,
+                signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
             });
 
             // One retry is enough: the scheduler tick retries anything that is

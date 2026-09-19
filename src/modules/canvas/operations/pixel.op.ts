@@ -177,7 +177,34 @@ function announce({
     publisher.add(pack(pixel.x, pixel.y));
     for (const one of extra) publisher.add(pack(one.x, one.y));
 
-    metrics.canvas.pixelsPlaced.inc(1 + extra.length);
+    /* Coordinates, not list entries. `composePlacement` already collapses two
+     * modes naming one neighbour, but it deliberately keeps an extra that names
+     * the placement's own coordinate - that is a mode overriding what the player
+     * aimed at, and it has to win the write. It is still one pixel on the canvas
+     * and one delta in the recording, so counting it again here would have this
+     * meter disagree with the file. */
+    metrics.canvas.pixelsPlaced.inc(1 + countExtras(pixel, extra));
+}
+
+/**
+ * How many of `extra` are pixels the placement itself does not already account
+ * for.
+ *
+ * Shared by the meter above and the live stats mirror below, because those two
+ * and the season-end replay of the recording all have to arrive at the same
+ * number for an account - the behaviour signals the SPRT judges are built from
+ * exactly these counts.
+ */
+function countExtras(
+    pixel: { x: number; y: number },
+    extra: readonly { x: number; y: number }[],
+) {
+    let count = 0;
+
+    for (const one of extra)
+        if (one.x !== pixel.x || one.y !== pixel.y) count++;
+
+    return count;
 }
 
 export const pixel: WebSocketOperation = {
@@ -304,13 +331,22 @@ export const pixel: WebSocketOperation = {
          * produces extras, disagreeing with the season-end totals for
          * exactly the accounts this exists to flag. */
         connection.app.stats?.live.record(user.id, x, y, composed.color);
-        for (const extra of composed.extra)
+        for (const extra of composed.extra) {
+            /* Already recorded, just above: a mode may name the coordinate the
+             * player aimed at in order to override its colour, and that is still
+             * one placement. Recording it twice gave the account an extra
+             * placement, an extra same-colour run and an extra zero-interval
+             * sample - which the season-end replay of the recording, where it is
+             * one delta, never sees. */
+            if (extra.x === x && extra.y === y) continue;
+
             connection.app.stats?.live.record(
                 user.id,
                 extra.x,
                 extra.y,
                 extra.color,
             );
+        }
 
         connection.log.info(
             {

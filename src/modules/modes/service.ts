@@ -505,6 +505,17 @@ export class ModeService {
         );
 
         const written = await this.app.canvas.exclusive(async () => {
+            /* Again, inside the lock. `sweep()` already asked before calling
+             * here, but that answer went stale the moment this task joined the
+             * queue: `GameService.end()` seals the recording and flips the
+             * status inside this same lock, so a sweep queued behind it would
+             * paint a season whose file handle is already null. The pixels
+             * would reach every client and then be dropped by the next flush,
+             * leaving the between-seasons canvas showing artwork its own
+             * archive, footer checksum and season stats never saw. */
+            if (this.app.game.status !== GameStatus.Running)
+                return new Set<number>();
+
             this.painter = painter;
 
             for (const slot of due) {
