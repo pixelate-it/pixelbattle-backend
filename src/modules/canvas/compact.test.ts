@@ -16,6 +16,10 @@ import { CanvasService } from "./service";
 import { RecordingService, type RecordingMeta } from "./record";
 import { revertPixels } from "./revert";
 import { RollbackRecordingChangedError } from "./errors";
+import { GameStatus } from "@modules/game/entity";
+
+/* See revert.test.ts: a revert only writes to a running season. */
+const RUNNING = { game: { status: GameStatus.Running } };
 
 /* Same trick as record.test.ts: CanvasService.create() arms two intervals and
  * renders a PNG, none of which any of this needs. */
@@ -150,7 +154,7 @@ describe("rollback compaction", () => {
 
         setSystemTime(new Date(NOW));
 
-        const app = { canvas } as unknown as FastifyInstance;
+        const app = { canvas, ...RUNNING } as unknown as FastifyInstance;
         const outcome = await revertPixels(
             app,
             BOT,
@@ -209,7 +213,7 @@ describe("rollback compaction", () => {
         setSystemTime(new Date(NOW));
 
         await revertPixels(
-            { canvas } as unknown as FastifyInstance,
+            { canvas, ...RUNNING } as unknown as FastifyInstance,
             BOT,
             NOW - HOUR,
             filename,
@@ -241,7 +245,7 @@ describe("rollback compaction", () => {
         setSystemTime(new Date(NOW));
 
         const outcome = await revertPixels(
-            { canvas } as unknown as FastifyInstance,
+            { canvas, ...RUNNING } as unknown as FastifyInstance,
             BOT,
             NOW - HOUR,
             filename,
@@ -286,7 +290,7 @@ describe("rollback compaction", () => {
             setSystemTime(new Date(NOW));
 
             await revertPixels(
-                { canvas } as unknown as FastifyInstance,
+                { canvas, ...RUNNING } as unknown as FastifyInstance,
                 BOT,
                 NOW - HOUR,
                 filename,
@@ -320,7 +324,7 @@ describe("rollback compaction", () => {
         setSystemTime(new Date(NOW));
 
         await revertPixels(
-            { canvas } as unknown as FastifyInstance,
+            { canvas, ...RUNNING } as unknown as FastifyInstance,
             BOT,
             NOW - HOUR,
             filename,
@@ -361,7 +365,7 @@ describe("rollback compaction", () => {
         setSystemTime(new Date(NOW));
 
         const outcome = await revertPixels(
-            { canvas } as unknown as FastifyInstance,
+            { canvas, ...RUNNING } as unknown as FastifyInstance,
             BOT,
             NOW - HOUR,
             filename,
@@ -450,7 +454,7 @@ describe("rollback compaction", () => {
         const filename = recording.filename!;
         setSystemTime(new Date(NOW));
 
-        const app = { canvas } as unknown as FastifyInstance;
+        const app = { canvas, ...RUNNING } as unknown as FastifyInstance;
 
         const [outcomeA, outcomeB] = await Promise.all([
             revertPixels(app, BOT_A, NOW - HOUR, filename, true, {

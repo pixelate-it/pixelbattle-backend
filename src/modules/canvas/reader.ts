@@ -1,8 +1,8 @@
 import { createReadStream } from "fs";
 import { join } from "path";
-import Long from "long";
 import { RecordingChunk, type Header, type PixelData } from "@proto";
 import { config } from "@core/config";
+import { fromLong } from "@utils";
 
 /* Matches molten's own reader (internal/format/reader.go). A length outside
  * this range means the file is corrupt, not that the chunk is large. */
@@ -31,6 +31,25 @@ export interface ReadRecordingOptions {
      * self-delimiting forwards only, so a mid-chunk start decodes garbage.
      */
     start?: number;
+    /**
+     * Byte offset to stop before, exclusive. Chunks starting at or past it are
+     * not yielded.
+     *
+     * A recording is append-only, so "read to EOF" and "read to the offset I
+     * measured" are not the same read: a `sync()` can append between the two.
+     * Anything that pairs a replay with a decision about the *same* bytes needs
+     * this - `revertPixels` measures `recording.length` under the canvas lock
+     * and `compact()` filters below exactly that offset, so a plan built by
+     * reading past it reverts placements the rewrite then copies through
+     * verbatim, and the file and the canvas disagree until the next restart
+     * replays the difference back onto the canvas.
+     *
+     * Expected to be a chunk boundary (a measured file length always is). A
+     * chunk straddling it is simply not yielded, and no `trailing` defect is
+     * reported for the bytes past it - stopping here is the caller's
+     * instruction, not damage.
+     */
+    end?: number;
     /**
      * Called when the read stops early. A recording is append-only and every
      * reader (molten included) treats the first bad chunk as the end of the
@@ -77,10 +96,17 @@ export async function* readRecording(
     options: ReadRecordingOptions = {},
 ): AsyncGenerator<RecordingChunkEntry> {
     const start = options.start ?? 0;
+    const end = options.end;
+
+    // Nothing to read, and `createReadStream` would reject `end < start`.
+    if (end !== undefined && end <= start) return;
 
     const stream = createReadStream(filepath, {
         highWaterMark: READ_BLOCK_SIZE,
         start,
+        // Inclusive, unlike `end` itself - which names the first byte *not*
+        // wanted, the way every other offset in this file does.
+        ...(end !== undefined ? { end: end - 1 } : {}),
     });
 
     // Bytes read but not yet consumed by a complete chunk.
@@ -97,6 +123,10 @@ export async function* readRecording(
             let offset = 0;
 
             while (buffered.length - offset >= 4) {
+                // Before the length prefix is even read: a chunk beginning at
+                // or past the bound is not this read's business.
+                if (end !== undefined && base + offset >= end) return;
+
                 const length = buffered.readUInt32BE(offset);
 
                 if (length === 0 || length > MAX_CHUNK_SIZE) {
@@ -125,7 +155,11 @@ export async function* readRecording(
             base += offset;
         }
 
-        if (buffered.length) {
+        /* Not when a bound was given: whatever is left over is the chunk that
+         * straddles it, or the caller's own cut through the file. Reporting
+         * that as damage would have `revertPixels` refuse a rollback over a
+         * recording that is perfectly intact. */
+        if (buffered.length && end === undefined) {
             options.onDefect?.("trailing", {
                 file: filepath,
                 trailing: buffered.length,
@@ -135,12 +169,6 @@ export async function* readRecording(
         stream.destroy();
     }
 }
-
-const fromLong = (value: Long | number | null | undefined): bigint | null => {
-    if (value == null) return null;
-    if (typeof value === "number") return BigInt(value);
-    return value.toBigInt();
-};
 
 /**
  * A chunk normalised into what a consumer actually cares about.

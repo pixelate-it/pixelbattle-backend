@@ -208,3 +208,93 @@ describe("readRecordingEvents", () => {
         expect(deltas[1]).toMatchObject({ at: null });
     });
 });
+
+/**
+ * A recording is append-only, so "read to EOF" and "read to the offset I
+ * measured" are different reads - a flush can land between the two. Anything
+ * that pairs a replay with a decision about the same bytes needs the second
+ * one: `revertPixels` measures `recording.length` under the canvas lock and
+ * `compact()` filters below exactly that offset, so a plan built by reading
+ * past it reverts placements the rewrite copies through verbatim.
+ */
+describe("readRecording with an end bound", () => {
+    test("stops before a chunk that starts at or past the bound", async () => {
+        const prefix = frame([header(), resize()]);
+        const path = await write(
+            "g.mltn",
+            Buffer.concat([
+                prefix,
+                frame([delta(AT, []), delta(AT + 1000, [])]),
+            ]),
+        );
+
+        const all = await Array.fromAsync(readRecording(path));
+        const bounded = await Array.fromAsync(
+            readRecording(path, { end: prefix.byteLength }),
+        );
+
+        expect(all).toHaveLength(4);
+        expect(bounded).toHaveLength(2);
+        expect(bounded.at(-1)!.chunk.resize).toBeTruthy();
+    });
+
+    test("a bound at the end of the file reads everything", async () => {
+        const buffer = frame([header(), resize(), delta(AT, [])]);
+        const path = await write("g.mltn", buffer);
+
+        const bounded = await Array.fromAsync(
+            readRecording(path, { end: buffer.byteLength }),
+        );
+
+        expect(bounded).toHaveLength(3);
+    });
+
+    test("a bound of 0 reads nothing, and does not reject", async () => {
+        const path = await write("g.mltn", frame([header(), resize()]));
+
+        expect(await Array.fromAsync(readRecording(path, { end: 0 }))).toEqual(
+            [],
+        );
+    });
+
+    /* Stopping where the caller asked is not damage. Reported as a defect, a
+     * rollback would refuse to touch a recording that is perfectly intact. */
+    test("reports no trailing defect for the bytes past the bound", async () => {
+        const prefix = frame([header(), resize()]);
+        const path = await write(
+            "g.mltn",
+            Buffer.concat([prefix, frame([delta(AT, [])])]),
+        );
+
+        const defects: RecordingDefect[] = [];
+
+        await Array.fromAsync(
+            readRecording(path, {
+                end: prefix.byteLength,
+                onDefect: (defect) => defects.push(defect),
+            }),
+        );
+
+        expect(defects).toEqual([]);
+    });
+
+    test("a bound mid-chunk yields neither that chunk nor a defect", async () => {
+        const prefix = frame([header(), resize()]);
+        const path = await write(
+            "g.mltn",
+            Buffer.concat([prefix, frame([delta(AT, [])])]),
+        );
+
+        const defects: RecordingDefect[] = [];
+        const chunks = await Array.fromAsync(
+            readRecording(path, {
+                // Two bytes into the delta's own length prefix.
+                end: prefix.byteLength + 2,
+                onDefect: (defect) => defects.push(defect),
+            }),
+        );
+
+        expect(chunks).toHaveLength(2);
+        expect(defects).toEqual([]);
+    });
+});

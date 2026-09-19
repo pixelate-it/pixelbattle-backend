@@ -76,6 +76,18 @@ export interface LiveCanvas {
     getPixel(x: number, y: number): PixelMeta | undefined;
 }
 
+/**
+ * An author or tag id, where zero means nobody.
+ *
+ * Deliberately *not* `@utils`' `fromLong`, and this is the one place the
+ * difference matters enough to say out loud: `fromLong` decodes a number and
+ * hands back `0n` for zero, because deciding what a number means is the call
+ * site's job. Here zero is what an unauthored pixel carries - a moderator fill,
+ * a mode release - and the whole plan turns on "is this the offender's", so it
+ * has to read as null rather than as author 0. `aggregate.ts` states the same
+ * rule the other way round, with an explicit `NONE = 0n` sentinel it compares
+ * against.
+ */
 const toBig = (value: Long | number | null | undefined): bigint | null => {
     if (value == null) return null;
     if (typeof value === "number") return value === 0 ? null : BigInt(value);

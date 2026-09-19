@@ -3,7 +3,13 @@ import { chunk } from "es-toolkit";
 import { config } from "@core/config";
 import { Envelope } from "@proto";
 import { broadcast } from "@core/websocket";
-import { RollbackRecordingDefectError, RollbackTooLargeError } from "./errors";
+// Leaf import - see the note in operations/pixel.op.ts.
+import { GameStatus } from "@modules/game/entity";
+import {
+    RollbackRecordingChangedError,
+    RollbackRecordingDefectError,
+    RollbackTooLargeError,
+} from "./errors";
 import { planRollback } from "./rollback";
 import { readRecordingEvents, recordingPath } from "./reader";
 import { BROADCAST_CHUNK } from "./types";
@@ -89,6 +95,18 @@ export async function revertPixels(
 
         const plan = await planRollback(
             readRecordingEvents(recordingPath(filename), {
+                /* The same offset `compact()` filters below, and for the same
+                 * reason: the plan and the rewrite have to describe one set of
+                 * bytes. Without it the replay runs to whatever EOF happens to
+                 * be by the time the stream gets there, so a `sync()` landing
+                 * during it hands the plan a placement `compact()` then copies
+                 * through verbatim - reverted on the canvas, still in the file,
+                 * and back on screen after the next restart.
+                 *
+                 * Only when this process is the writer. With no `recording`
+                 * for this file nothing here can append to it, `until` is 0,
+                 * and EOF is the honest bound. */
+                end: recording ? until : undefined,
                 /* A silently truncated replay here misses whatever the
                  * offender placed past the defect - the plan would revert
                  * less than the moderator asked for and say nothing about
@@ -143,6 +161,44 @@ export async function revertPixels(
              * Nothing can append while this runs: `sync()` takes this same lock.
              * Placements carry on into `canvas.changes` untouched, so what a long
              * rewrite costs is a later flush, not a frozen game. */
+            /* Unconditionally, and before anything is written.
+             *
+             * `planRollback` above ran unlocked for as long as the replay took
+             * - seconds on a real season - and `GameService.end()`/`start()`
+             * take this same lock, so the season can have finished and the next
+             * one begun underneath it. Then these coordinates name a canvas
+             * that no longer exists: `setPixel` paints the new season with the
+             * old one's artwork, a delta credits an author who placed nothing
+             * here, and `live.record()` counts it.
+             *
+             * `compact()` has always re-checked this, which is why only the
+             * compacting path was safe - and `revertMode()` (a mode's "revert"
+             * on disable) is the one caller that does not compact. Compared by
+             * identity rather than by name so a revert against a file this
+             * process never held (`recording === null`, replay-only, nothing to
+             * append) still passes, while a `roll()` or a `finalize()` - both
+             * of which clear `filename` - does not. */
+            const live =
+                canvas.recording?.filename === filename
+                    ? canvas.recording
+                    : null;
+
+            if (live !== recording) throw new RollbackRecordingChangedError();
+
+            /* And the season still has to be the running one. Identity alone
+             * does not cover it: a season that merely *ended* under the replay
+             * leaves `recording` null at both ends of the comparison (the entry
+             * read already fell back to the game document's name), so the check
+             * above sees nothing change while `finalize()` has closed the file.
+             * The writes below would land on a sealed season - visible on the
+             * frozen canvas, dropped by the next flush, gone on restart.
+             *
+             * `GameService.end()` flips the status inside this same lock, right
+             * after sealing, which is what makes this question answerable here
+             * at all. */
+            if (app.game.status !== GameStatus.Running)
+                throw new RollbackRecordingChangedError();
+
             if (compact && recording) {
                 /* compact() invalidates any live ReplaySession itself, in the
                  * same synchronous turn as the rename that swaps the file -
