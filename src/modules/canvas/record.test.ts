@@ -405,6 +405,47 @@ describe("RecordingService.recover", () => {
         expect(second.getColor(0, 0)).toBe(0xffffff);
     });
 
+    /**
+     * The one entry path that used to walk straight past the version and
+     * game-id gates.
+     *
+     * `recover()`'s first pass stops at the header, because nothing about a file
+     * should be acted on before it has said who it is. A first chunk that
+     * decodes cleanly but is *not* a header used to fall through on a bare
+     * `break` - with `version` still undefined and the game-id check never
+     * reached - and the second pass then replayed the whole file from byte 0.
+     * So the one file shape these gates exist for was the one shape that
+     * bypassed them: a season whose opening header was lost, or a previous
+     * season's recording left behind by a database restore, replayed against
+     * whatever FORMAT_VERSION means today. molten's own `ReadHeader` refuses
+     * such a file.
+     */
+    test("refuses a recording whose first chunk is not a header", async () => {
+        const first = makeCanvas(4, 3);
+        const one = await attach(first);
+
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
+        await first.flush();
+        await one.close();
+
+        // Cut the header off, leaving the opening Resize as the first chunk -
+        // every remaining byte is a real, decodable chunk.
+        const filename = (await only(dir))[0]!;
+        const path = join(dir, filename);
+        const buffer = await readFile(path);
+        const headerEnd = 4 + buffer.readUInt32BE(0);
+
+        await writeFile(path, buffer.subarray(headerEnd));
+
+        const second = makeCanvas(2, 2);
+        await attach(second);
+
+        // Rolled a fresh recording rather than replaying an unvouched-for one.
+        expect(await only(dir)).toHaveLength(2);
+        expect(second.width).toBe(2);
+        expect(second.getColor(1, 1)).toBe(0xffffff);
+    });
+
     test("truncates a half-written tail so appends stay reachable", async () => {
         const first = makeCanvas(4, 3);
         const one = await attach(first);
@@ -1195,6 +1236,76 @@ describe("RecordingService snapshots", () => {
     });
 });
 
+/**
+ * `onFlush` fires only after the delta is durably written, and a throw from it
+ * must not be mistaken for the write having failed.
+ *
+ * Inside the try, it ran the retry path: a batch already on disk and
+ * `datasync()`'d went back into `canvas.changes`, so the next tick wrote a
+ * *second* delta for it - `total_pixels_placed` inflated past what the footer's
+ * checksum covers, and the same coordinates handed to the heat map and the
+ * season aggregation twice.
+ */
+describe("CanvasService.flush and its onFlush hook", () => {
+    test("a throwing hook does not re-queue an already-written batch", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+        const filename = recording.filename!;
+
+        // Otherwise the swallowed hook error goes to console.error.
+        canvas.logger = logger;
+        canvas.onFlush = () => {
+            throw new Error("listener bug");
+        };
+
+        canvas.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
+
+        // The hook's failure is the listener's problem, not the flush's.
+        await canvas.flush();
+
+        /* A second flush is what the next tick does. If the hook's throw had put
+         * the batch back, this is where the duplicate delta appeared. */
+        await canvas.flush();
+
+        const deltas = (await chunks(dir, filename)).filter(
+            (chunk) => chunk.delta,
+        );
+
+        expect(deltas).toHaveLength(1);
+        expect(deltas[0]!.delta!.changes).toHaveLength(1);
+    });
+
+    test("a failed write still puts the batch back for the next tick", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+        const filename = recording.filename!;
+
+        canvas.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
+
+        const broken = recording as unknown as {
+            writeDelta(ids: ReadonlySet<number>): Promise<void>;
+        };
+        const real = broken.writeDelta.bind(recording);
+
+        broken.writeDelta = async () => {
+            throw new Error("ENOSPC");
+        };
+
+        await expect(canvas.flush()).rejects.toThrow("ENOSPC");
+
+        // The retry a tick makes, against a disk that is working again.
+        broken.writeDelta = real;
+        await canvas.flush();
+
+        const deltas = (await chunks(dir, filename)).filter(
+            (chunk) => chunk.delta,
+        );
+
+        expect(deltas).toHaveLength(1);
+        expect(deltas[0]!.delta!.changes).toHaveLength(1);
+    });
+});
+
 describe("RecordingService.finalize", () => {
     test("seals the file with a footer nothing follows", async () => {
         const canvas = makeCanvas(4, 4);
@@ -1222,6 +1333,50 @@ describe("RecordingService.finalize", () => {
 
         // Exactly one, and last - that is the whole contract of the marker.
         expect(decoded.filter((chunk) => chunk.footer)).toHaveLength(1);
+    });
+
+    /**
+     * `end()` writes the footer and *then* closes, so a `datasync()` that
+     * rejects leaves the footer on disk with the handle still open - and the
+     * tick retries `end()`, because the status write never ran. Guarded only on
+     * `!this.file`, the retry appended a second footer to a file every reader
+     * expects to hold exactly one.
+     */
+    test("a second finalize() adds no second footer", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+
+        canvas.setPixel({ x: 1, y: 0, color: 0xff0000, author: 7n, tag: null });
+        await canvas.flush();
+
+        const filename = recording.filename!;
+
+        /* The real shape of the failure: the footer lands, the close that
+         * follows it does not. `finalize()` rejects with the handle still open,
+         * which is exactly the state the retry then walks into. */
+        const handle = (
+            recording as unknown as { file: { datasync(): Promise<void> } }
+        ).file;
+        const datasync = handle.datasync.bind(handle);
+        let failed = false;
+
+        handle.datasync = async () => {
+            if (failed) return datasync();
+            failed = true;
+            throw new Error("EIO");
+        };
+
+        await expect(recording.finalize()).rejects.toThrow("EIO");
+
+        // The retry a tick would make.
+        await recording.finalize();
+
+        const decoded = await chunks(dir, filename);
+
+        expect(decoded.filter((chunk) => chunk.footer)).toHaveLength(1);
+        expect(decoded.at(-1)!.footer).toBeTruthy();
+        // And the retry did what was actually left to do.
+        expect(recording.filename).toBeNull();
     });
 
     test("close() leaves no footer, so a restart can carry on", async () => {
