@@ -7,6 +7,7 @@ import {
 } from "../errors";
 import { EntityNotFoundError } from "@core/errors/api";
 import { issueBan } from "../issue";
+import { limit } from "@core/rate-limit";
 
 export const post: RouteOptions<
     Server,
@@ -40,12 +41,7 @@ export const post: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "3s",
-        },
-    },
+    config: { rateLimit: limit("staff") },
     async handler(request, response) {
         const { id, reason = null, until = null } = request.body;
 

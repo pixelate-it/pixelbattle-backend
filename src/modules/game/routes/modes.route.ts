@@ -1,6 +1,7 @@
 import type { RouteOptions } from "fastify";
 import { MODE_MANIFESTS } from "@shared";
 import { MODE_ORDER } from "@modules/modes";
+import { limit } from "@core/rate-limit";
 
 /**
  * Every mode this server can run, in the order they apply.
@@ -16,6 +17,7 @@ import { MODE_ORDER } from "@modules/modes";
 export const modes: RouteOptions = {
     method: "GET",
     url: "/modes",
+    config: { rateLimit: limit("cached") },
     async handler(_request, response) {
         return response
             .header("cache-control", "public, max-age=300")

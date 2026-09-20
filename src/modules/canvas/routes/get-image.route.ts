@@ -1,14 +1,10 @@
 import type { RouteOptions } from "fastify";
+import { limit } from "@core/rate-limit";
 
 export const getAll: RouteOptions = {
     method: "GET",
     url: ".png",
-    config: {
-        rateLimit: {
-            max: 3,
-            timeWindow: 3000,
-        },
-    },
+    config: { rateLimit: limit("cached") },
     async handler(request, response) {
         const canvas = request.server.canvas.cachedImage;
         if (!canvas) return response.code(503).send();

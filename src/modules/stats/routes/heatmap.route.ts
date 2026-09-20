@@ -2,6 +2,7 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
 import { config } from "@core/config";
+import { limit } from "@core/rate-limit";
 
 /**
  * The last render, kept until the canvas actually changes.
@@ -52,12 +53,7 @@ export const heatmap: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 10,
-            timeWindow: "5s",
-        },
-    },
+    config: { rateLimit: limit("cached") },
     async handler(request, response) {
         /* Only the live season. A finished one would need its heat persisted at
          * aggregation time, and nothing does that - `aggregateSeason` used to at

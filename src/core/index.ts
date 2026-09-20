@@ -2,7 +2,14 @@ import "./extends";
 
 import fastify from "fastify";
 import pino from "pino";
-import { errorHandler, hooks, plugins, repository, routes } from "@core/app";
+import {
+    errorHandler,
+    hooks,
+    plugins,
+    rateLimit,
+    repository,
+    routes,
+} from "@core/app";
 import { websocket } from "@core/websocket/plugin";
 
 /* Each domain registers itself, and this is the one file allowed to reach for
@@ -44,6 +51,7 @@ const app = fastify({
  * this list is what performs it, so the two have to stay in step. */
 const BOOT_ORDER = [
     plugins,
+    rateLimit,
     avatars,
     repository,
     game,

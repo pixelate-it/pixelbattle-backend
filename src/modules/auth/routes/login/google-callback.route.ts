@@ -4,6 +4,7 @@ import { GoogleAuthHelper } from "../../helpers/google.helper";
 import { NotVerifiedEmailError } from "../../errors";
 import { BaseOAuthHandler } from "./base-callback";
 import type { GoogleUser } from "@types";
+import { limit } from "@core/rate-limit";
 
 export const googleCallback: RouteOptions<
     Server,
@@ -24,7 +25,7 @@ export const googleCallback: RouteOptions<
             additionalProperties: false,
         },
     },
-    config: { rateLimit: { max: 3, timeWindow: "10s" } },
+    config: { rateLimit: limit("auth") },
     handler: new (class extends BaseOAuthHandler<GoogleUser> {
         providerName = "google" as const;
         authHelper = GoogleAuthHelper;

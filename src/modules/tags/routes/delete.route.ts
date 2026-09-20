@@ -3,6 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { requireOwnedOrModeratedTag, SNOWFLAKE_PARAM } from "../types";
 import { disband } from "../service";
 import { webhook } from "@utils";
+import { limit } from "@core/rate-limit";
 
 export const remove: RouteOptions<
     Server,
@@ -19,12 +20,7 @@ export const remove: RouteOptions<
             properties: { id: SNOWFLAKE_PARAM },
         },
     },
-    config: {
-        rateLimit: {
-            max: 3,
-            timeWindow: "60s",
-        },
-    },
+    config: { rateLimit: limit("sensitive") },
     async handler(request, response) {
         const { tag, viaModerator } = await requireOwnedOrModeratedTag(
             request,

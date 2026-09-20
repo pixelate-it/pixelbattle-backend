@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { config } from "@core/config";
 import { metrics } from "@utils";
 import type { RouteOptions } from "fastify";
+import { limit } from "@core/rate-limit";
 
 /**
  * Compares against the configured token without letting the comparison itself
@@ -32,7 +33,7 @@ export const metricsRoute: RouteOptions = {
     method: "GET",
     url: "/metrics",
     // Scraped every few seconds by one caller; the global limit is not for it.
-    config: { rateLimit: { max: 60, timeWindow: "1m" } },
+    config: { rateLimit: limit("auth") },
     handler: (request, response) => {
         if (!authorised(request.headers.authorization))
             return response.code(404).send();

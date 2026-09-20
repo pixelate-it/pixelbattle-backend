@@ -1,14 +1,10 @@
 import type { RouteOptions } from "fastify";
+import { limit } from "@core/rate-limit";
 
 export const favicon: RouteOptions = {
     method: "GET",
     url: "/favicon.ico",
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: 3000,
-        },
-    },
+    config: { rateLimit: limit("cached") },
     handler: (request, response) => {
         const icon = Bun.file(
             import.meta.dirname + "/../../../../assets/favicon.ico",

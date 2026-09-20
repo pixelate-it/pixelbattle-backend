@@ -5,6 +5,7 @@ import { EntityNotFoundError } from "@core/errors/api";
 import { UnknownModeError } from "@modules/modes/errors";
 import type { ModeStopBehaviour } from "@modules/modes";
 import { serializeGame } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 interface Query {
     behaviour: ModeStopBehaviour;
@@ -55,12 +56,7 @@ export const disableMode: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 3,
-            timeWindow: "5s",
-        },
-    },
+    config: { rateLimit: limit("staff") },
     async handler(request, response) {
         const { id } = request.params;
         if (!isModeId(id)) throw new UnknownModeError(id);

@@ -7,6 +7,7 @@ import {
     SNOWFLAKE_PARAM,
 } from "../types";
 import { serializeTagRequest } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 export const requests: RouteOptions<
     Server,
@@ -28,12 +29,7 @@ export const requests: RouteOptions<
             properties: { limit: LIMIT_SCHEMA, skip: SKIP_SCHEMA },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("read") },
     async handler(request, response) {
         const tag = await requireOwnedTag(request, request.params.id);
         const { limit = 25, skip = 0 } = request.query;

@@ -3,6 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
 import { TagDisbandedError } from "../../errors";
 import { serializeTag } from "../serialize";
+import { limit } from "@core/rate-limit";
 
 export const getById: RouteOptions<
     Server,
@@ -26,12 +27,7 @@ export const getById: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("read") },
     async handler(request, response) {
         const id = BigInt(request.params.id);
         const tag = await request.server.repository.tags.findById(id);

@@ -2,6 +2,7 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { LIMIT_SCHEMA, SEARCH_SCHEMA, SKIP_SCHEMA } from "../types";
 import { serializeTag } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 export const getAll: RouteOptions<
     Server,
@@ -25,12 +26,7 @@ export const getAll: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("read") },
     async handler(request, response) {
         const { limit = 25, skip = 0, q } = request.query;
 

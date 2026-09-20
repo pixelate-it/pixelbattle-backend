@@ -3,6 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { TwitchAuthHelper } from "../../helpers/twitch.helper";
 import { BaseOAuthHandler } from "./base-callback";
 import type { TwitchUser } from "@types";
+import { limit } from "@core/rate-limit";
 
 export const twitchCallback: RouteOptions<
     Server,
@@ -23,7 +24,7 @@ export const twitchCallback: RouteOptions<
             additionalProperties: false,
         },
     },
-    config: { rateLimit: { max: 3, timeWindow: "10s" } },
+    config: { rateLimit: limit("auth") },
     handler: new (class extends BaseOAuthHandler<TwitchUser> {
         providerName = "twitch" as const;
         authHelper = TwitchAuthHelper;

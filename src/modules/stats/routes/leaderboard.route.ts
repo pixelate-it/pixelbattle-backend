@@ -1,6 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { serializeStanding, type PlayerRef } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 export const leaderboard: RouteOptions<
     Server,
@@ -20,12 +21,7 @@ export const leaderboard: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("read") },
     async handler(request, response) {
         const { limit = 25, skip = 0 } = request.query;
 

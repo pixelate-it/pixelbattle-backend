@@ -1,5 +1,6 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
+import { limit } from "@core/rate-limit";
 
 export const search: RouteOptions<
     Server,
@@ -23,12 +24,7 @@ export const search: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 10,
-            timeWindow: "5s",
-        },
-    },
+    config: { rateLimit: limit("heavy") },
     async handler(request, response) {
         const users = await request.server.repository.users.search(
             request.query.q,

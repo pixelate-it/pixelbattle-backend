@@ -16,6 +16,7 @@ import {
     USERNAME_PATTERN,
 } from "../username";
 import { serializeProfile } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 /** Generous for a profile picture, far below a full-canvas (4096) encode. */
 const MAX_AVATAR_SIZE = 512;
@@ -96,12 +97,7 @@ export const patch: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 3,
-            timeWindow: "5s",
-        },
-    },
+    config: { rateLimit: limit("write") },
     async handler(request, response) {
         const isSelf = request.params.id === "me";
         const id = isSelf ? request.user!.id : BigInt(request.params.id);

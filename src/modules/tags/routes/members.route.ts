@@ -6,6 +6,7 @@ import {
     SKIP_SCHEMA,
     SNOWFLAKE_PARAM,
 } from "../types";
+import { limit } from "@core/rate-limit";
 
 export const members: RouteOptions<
     Server,
@@ -27,12 +28,7 @@ export const members: RouteOptions<
             properties: { limit: LIMIT_SCHEMA, skip: SKIP_SCHEMA },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("read") },
     async handler(request, response) {
         const tag = await requireTag(request, request.params.id);
         const { limit = 25, skip = 0 } = request.query;

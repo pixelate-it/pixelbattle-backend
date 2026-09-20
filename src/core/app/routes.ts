@@ -21,7 +21,7 @@ export const routes = fp(
         await app.register(gameRoutes, { prefix: "/game" });
         await app.register(authRoutes, { prefix: "/auth" });
         await app.register(banRoutes, { prefix: "/bans" });
-        await app.register(moderatorsRoutes, { prefix: "/moderators" });
+        await app.register(moderatorsRoutes, { prefix: "/mods" });
         await app.register(tagRoutes, { prefix: "/tags" });
         await app.register(statsRoutes, { prefix: "/stats" });
         await app.register(userRoutes, { prefix: "/users" });
@@ -30,6 +30,7 @@ export const routes = fp(
         name: "routes",
         dependencies: [
             "plugins",
+            "ratelimit",
             "repository",
             "canvas",
             "game",

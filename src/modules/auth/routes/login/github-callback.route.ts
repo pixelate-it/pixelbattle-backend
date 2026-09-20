@@ -3,6 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { GithubAuthHelper } from "../../helpers/github.helper";
 import { BaseOAuthHandler } from "./base-callback";
 import type { GithubUser } from "@types";
+import { limit } from "@core/rate-limit";
 
 export const githubCallback: RouteOptions<
     Server,
@@ -22,12 +23,7 @@ export const githubCallback: RouteOptions<
             additionalProperties: false,
         },
     },
-    config: {
-        rateLimit: {
-            max: 3,
-            timeWindow: "10s",
-        },
-    },
+    config: { rateLimit: limit("auth") },
     handler: new //@ts-ignore
     (class extends BaseOAuthHandler<GithubUser> {
         providerName = "github" as const;

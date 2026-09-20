@@ -1,9 +1,11 @@
 import type { RouteOptions } from "fastify";
 import { accessTokenParameters, refreshTokenParameters } from "../constants";
+import { limit } from "@core/rate-limit";
 
 export const logout: RouteOptions = {
     method: "POST",
     url: "/logout",
+    config: { rateLimit: limit("auth") },
     async handler(request, response) {
         const token = request.cookies.refresh_token;
 

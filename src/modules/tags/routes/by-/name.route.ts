@@ -2,6 +2,7 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
 import { serializeTag } from "../serialize";
+import { limit } from "@core/rate-limit";
 
 export const getByName: RouteOptions<
     Server,
@@ -24,12 +25,7 @@ export const getByName: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("read") },
     async handler(request, response) {
         const tag = await request.server.repository.tags.findByName(
             request.params.name,

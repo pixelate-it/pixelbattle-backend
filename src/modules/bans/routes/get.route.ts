@@ -3,6 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { UserRole } from "@modules/users";
 import { EntityNotFoundError } from "@core/errors/api";
 import { NotEnoughPrivilegesError } from "@modules/users/errors";
+import { limit } from "@core/rate-limit";
 
 export const get: RouteOptions<
     Server,
@@ -25,6 +26,7 @@ export const get: RouteOptions<
             },
         },
     },
+    config: { rateLimit: limit("staff") },
     async handler(request, response) {
         const { id } = request.params;
 

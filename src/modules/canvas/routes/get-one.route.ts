@@ -3,6 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
 import { MODE_MANIFESTS, type ModeId } from "@shared";
 import { isSystemAuthor, SYSTEM_AUTHORS } from "@modules/modes";
+import { limit } from "@core/rate-limit";
 
 /* What an unpainted pixel answers with. Frozen and shared: it is read and
  * never kept, and one object is cheaper than one per request for a canvas that
@@ -48,12 +49,7 @@ export const getOne: RouteOptions<
             additionalProperties: false,
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("cached") },
     async handler(request, response) {
         const canvas = request.server.canvas;
 
