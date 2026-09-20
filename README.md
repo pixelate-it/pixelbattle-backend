@@ -20,7 +20,7 @@ The counterpart is [`pixelbattle-frontend`](https://github.com/pixelate-it/pixel
 
 ```
                           ┌────────────────────────┐
-  browser ── HTTP ───────►│  Fastify   (port 8081)  │──── Postgres
+  browser ── HTTP ───────►│  Fastify   (port 8080)  │──── Postgres
                           │  auth · game · tags ·   │     (accounts, games,
                           │  stats · moderation     │      tags, bans, sessions)
                           └────────────────────────┘
@@ -43,9 +43,9 @@ The canvas itself is never in Postgres — it's a `Uint8ClampedArray` held in me
 
 ## A few things that make this more than a CRUD app
 
-- **The canvas is a append-only log, not a table.** A `.mltn` recording is a sequence of length-prefixed protobuf chunks — `Header`, `Resize`, `Delta`, `Footer` — replayed start to finish to rebuild the live canvas, and replayed again (via `GET /pixels/history.png`) to render any past moment or render a season to video. See [molten's own README](https://github.com/pixelate-it/molten) for the wire format; `BENCHMARKS.md` here has the numbers that shaped it (a resize used to cost 91% of a real season's file size before pixels stopped carrying an offset-into-the-canvas).
+- **The canvas is an append-only log, not a table.** A `.mltn` recording is a sequence of length-prefixed protobuf chunks — `Header`, `Resize`, `Delta`, `Footer` — replayed start to finish to rebuild the live canvas, and replayed again (via `GET /pixels/history.png`) to render any past moment or render a season to video. See [molten's own README](https://github.com/pixelate-it/molten) for the wire format; `BENCHMARKS.md` here has the numbers that shaped it (a full-canvas keyframe used to cost 91% of a real season's file, until the canvas moved out of the recording into a snapshot beside it).
 - **A pixel names a place, not a slot.** Coordinates are signed and fixed to the plane the season started on — a canvas expansion moves the *window* (`Resize.min_x/min_y`), never the pixels, so nothing needs re-addressing when the canvas grows.
-- **Placement is gated by compute, not a CAPTCHA.** New WebSocket connections solve a proof-of-work challenge (difficulty scaled by `EscalatingLockout`, a sliding-window per-IP strike counter) before the socket is usable at all.
+- **Placement is gated by compute, not a CAPTCHA.** New WebSocket connections solve a proof-of-work challenge before the socket is usable at all. Difficulty rises with server load, with how many sockets the address already holds, and with how many lockouts it has served (`EscalatingLockout`, a sliding-window per-IP strike counter).
 - **One broadcast, not one send per pixel.** Placements are batched every 50ms and fanned out with a single native `server.publish()` per tick instead of writing to every socket individually — 0.78µs/client against 11.5µs, the difference between staying responsive and the event loop stalling under load (`BENCHMARKS.md` §8–9).
 - **A moderator rollback rewrites history, not just state.** Reverting a banned player's pixels also compacts their placements out of the recording itself — otherwise the heatmap, the season stats, and the timelapse video would all still show art that was supposedly undone.
 - **Behavioral bot-detection that knows what it doesn't know.** Beyond protocol-level defenses (PoW, rate limits, IP lockouts), a Wald SPRT over online accumulators (colour entropy, same-colour run rate, reclaim timing) answers `suspicious` / `ordinary` / **`undecided`** — a real third answer, not a coin flip dressed as a verdict — and only ever surfaces a review list to a moderator.
@@ -67,7 +67,7 @@ bun run migrate               # apply Postgres migrations
 bun run dev                   # --watch, pretty logs
 ```
 
-The API listens on `8081` (`PORT`), the WebSocket on its own port `4080` (`SOCKET_PORT`) — split so the realtime transport can be routed and scaled independently of the REST API. An empty database boots a bootstrap season automatically; nothing needs seeding by hand.
+The API listens on `8080` (`LISTEN_PORT`), the WebSocket on its own port `4080` (`SOCKET_PORT`) — split so the realtime transport can be routed and scaled independently of the REST API. An empty database boots a bootstrap season automatically; nothing needs seeding by hand.
 
 ### Submodules
 
@@ -89,6 +89,7 @@ git submodule update --init --recursive
 | `bun run prod` | Production entrypoint (`src/core/index.ts`) |
 | `bun run migrate` | Apply pending Postgres migrations |
 | `bun run proto:generate` | Regenerate `src/proto/proto.js` (+ `.d.ts`) from `proto/`, `molten/ore/`, and the app's own `.proto` files |
+| `bun run proto:generate:build` | The same without the `.d.ts` step (`pbts`) — what the Docker build uses |
 | `bun run typecheck` | `tsc --noEmit` |
 | `bun test` | Run the test suite |
 
@@ -108,7 +109,7 @@ Redis is optional even locally — `REDIS_URL` unset just means IP lockouts live
 bun test
 ```
 
-Runs on Bun's built-in test runner. Coverage targets the pure-logic layer — cooldown/lockout math, proof-of-work difficulty, the canvas' coordinate/checksum arithmetic, the recording reader's replay and rollback paths, the game lifecycle state machine — over a real `bun:sqlite`-backed Kysely instance rather than a live Postgres, so the suite needs nothing running. CI (`.github/workflows/ci.yml`) runs `proto:generate` → `typecheck` → `test` on every PR and push to `next`.
+Runs on Bun's built-in test runner. Coverage targets the pure-logic layer — cooldown/lockout math, proof-of-work difficulty, the canvas' coordinate/checksum arithmetic, the recording reader's replay and rollback paths, the game lifecycle state machine — over a real `bun:sqlite`-backed Kysely instance rather than a live Postgres, so the suite needs nothing running. On NixOS, run it as `nix develop -c bun test`: `sharp` needs the devshell's libstdc++, and without it half the files fail on import and silently never run. CI (`.github/workflows/ci.yml`) runs `proto:generate` → `typecheck` → `test` on every PR and push to `next`.
 
 `BENCHMARKS.md` tracks measured canvas performance (season load time, per-pixel memory, PNG encode, expansion cost) and is worth checking before touching `CanvasService`'s data structures or `record.ts`'s write path.
 
