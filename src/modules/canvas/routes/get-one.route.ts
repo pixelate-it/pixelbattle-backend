@@ -68,6 +68,21 @@ export const getOne: RouteOptions<
 
         const pixel = canvas.getPixel(x, y) ?? BLANK;
 
+        /* Read here, in the same synchronous turn as the bounds check and the
+         * metadata, rather than down in the response object.
+         *
+         * `getColor` has no bounds check of its own - it trusts every caller to
+         * have called `contains()` first - and `offsetOf` just computes
+         * `(y - minY) * width + (x - minX)`. Down there it sat behind two
+         * awaited repository lookups, long enough for a `relocates` mode's
+         * `contract()` or an admin's `POST /game/expand` to move the window: the
+         * index is then computed against the new one, so a column past the new
+         * right edge reads a pixel one row down, and a coordinate off the buffer
+         * entirely reads `undefined` per channel, which `<<`/`|` turn into 0 and
+         * the response reports as black. Taken together with the metadata, the
+         * whole answer describes one instant. */
+        const color = canvas.getColor(x, y);
+
         /* A mode's pixels carry a reserved author that is not a user, so the
          * lookup would come back empty and the pixel would read as having no
          * author at all - which is what a moderator fill looks like, and a
@@ -109,7 +124,7 @@ export const getOne: RouteOptions<
              * ownership and membership fields that have no business on a public
              * pixel lookup. */
             tag: tag && { id: tag.id, name: tag.name, color: tag.color },
-            color: request.server.canvas.getColor(x, y),
+            color,
             /* A number, not a Date: the preSerialization hook turns Dates into
              * epoch ms anyway, so the two are wire-identical.
              *

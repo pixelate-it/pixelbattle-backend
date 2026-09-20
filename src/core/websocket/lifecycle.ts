@@ -32,6 +32,16 @@ const isValidPacket = (length: number) => length >= 8 && length <= 256;
 const RATE_WINDOW_MS = 1000;
 
 /**
+ * How many dispatched operations one connection may have outstanding.
+ *
+ * Generous against `maxMessagesPerSecond` (20 by default): reaching it means the
+ * handler is more than a second behind the client, which is a stalled backend
+ * rather than a busy one. A client that is merely fast never sees it, because its
+ * own rate limit bites first.
+ */
+const MAX_PENDING_OPERATIONS = 32;
+
+/**
  * An O(1)-per-hit estimate of the rate over the trailing `windowMs`, without
  * a fixed reset boundary a client can straddle.
  *
@@ -123,7 +133,7 @@ const ipState = new Map<string, IpState>();
  */
 const IP_STATE_IDLE_MS = 10_000;
 
-setInterval(() => {
+const ipStateSweeper = setInterval(() => {
     const now = Date.now();
     for (const [ip, state] of ipState) {
         if (state.connections === 0 && now - state.lastSeen > IP_STATE_IDLE_MS)
@@ -131,9 +141,35 @@ setInterval(() => {
     }
 }, IP_STATE_IDLE_MS);
 
+/* Unref'd: this sweep exists for memory, not correctness, so it has no business
+ * keeping the process alive. Bare, it was one of four timers armed at import
+ * time that `app.close()` had no way to reach - a SIGTERM that never exits, and
+ * a test file that boots the app and then hangs. */
+ipStateSweeper.unref?.();
+
 export const ipLockout = new EscalatingLockout<string>(
     config.security.websocket.lockout,
 );
+
+/**
+ * Stops the timers this module arms at import time.
+ *
+ * Called from the `websocket` plugin's `onClose`, which is the closest thing
+ * these singletons have to an owner. They stay module-level - `ipLockout` is
+ * shared by `fetch`, the route handler and `pow.getDifficulty`, and threading it
+ * through all three buys nothing - but a process that cannot exit is worse than
+ * a singleton, so shutting them down is at least reachable now.
+ *
+ * Note what this does *not* fix: two Fastify instances in one process share
+ * `ipState` and `ipLockout` through Bun's module cache, so one instance's
+ * traffic can lock out the other's clients. That is a property of the state
+ * being module-level, not of the timers, and it needs the state itself to move
+ * onto the plugin.
+ */
+export function disposeLifecycleTimers() {
+    clearInterval(ipStateSweeper);
+    ipLockout.dispose();
+}
 
 /**
  * The optional persistence layer for `ipLockout`, wired up by
@@ -498,7 +534,26 @@ export function handleHandshake(
     }
 
     state.rotationTimer = setTimeout(() => {
-        socket.close(SocketCloseCode.SERVICE_RESTART, "session rotation");
+        /* Behind whatever this connection is still running, the same way the
+         * message-count rotation below closes on `dispatched.finally` rather
+         * than straight away.
+         *
+         * Two triggers for one rotation, and only one of them used to wait: this
+         * timer fired on its own schedule and closed the socket mid-`await`
+         * inside a queued handler, which then resumed against a socket that was
+         * already going. Nothing crashes today only because `pixel.op.ts`
+         * happens to check `readyState` before its ack - the `WebSocketOperation`
+         * type asks that of nobody. An empty task is the queue's own drain
+         * barrier: it runs after everything queued before it, and costs a
+         * microtask when there is nothing to wait for. */
+        void state.pending
+            .run(() => {})
+            .then(() =>
+                socket.close(
+                    SocketCloseCode.SERVICE_RESTART,
+                    "session rotation",
+                ),
+            );
     }, config.security.websocket.rotation.intervalMs);
 
     return true;
@@ -651,6 +706,31 @@ export function handleEnvelope(
                     }).finish(),
                 );
             });
+
+        /* Nothing may queue behind a queue that is not draining.
+         *
+         * `maxMessagesPerSecond` bounds how fast a client may *arrive*; nothing
+         * bounded how fast this drains, and the two are not the same number. An
+         * operation's handler awaits Postgres (`authorize()`'s session and user
+         * reads), so a pool under contention or one uncached lookup is enough for
+         * arrival to outpace completion - and every closure waiting its turn
+         * holds its envelope. Unbounded, that is server memory growing on
+         * ordinary traffic, on every connection hitting the same slow path at
+         * once, with nothing in the logs to distinguish it from a busy canvas.
+         *
+         * Closed, not struck: a backend the player has never heard of being slow
+         * is not something they control, the same rule that keeps the clock check
+         * and the origin mismatch off the violation counter. 1008 is what the
+         * connection cap already uses. */
+        if (state.pending.depth >= MAX_PENDING_OPERATIONS) {
+            log.warn(
+                { ip, op, depth: state.pending.depth },
+                "ws.operation_backlog",
+            );
+
+            socket.close(1008, "operation backlog");
+            return;
+        }
 
         // Queued behind this connection's own operations rather than fired
         // standalone - see SocketState.pending's doc comment for why.

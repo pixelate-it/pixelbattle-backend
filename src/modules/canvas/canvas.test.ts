@@ -1,19 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { CanvasService } from "./service";
-import { anchorOffset, type CanvasAnchor } from "./types";
+import { anchorOffset, type CanvasAnchor, type Point } from "./types";
 import { pack } from "./coordinates";
 
 /* CanvasService.create() arms two intervals and renders a PNG; the resize
  * logic itself needs none of that, so tests drive a bare instance through the
  * private constructor. */
-const makeCanvas = (width: number, height: number) =>
+const makeCanvas = (width: number, height: number, min?: Point) =>
     new (
         CanvasService as unknown as new (
             width: number,
             height: number,
+            min?: Point,
             bitPP?: number,
         ) => CanvasService
-    )(width, height);
+    )(width, height, min);
 
 describe("anchorOffset", () => {
     const from = { width: 10, height: 10 };
@@ -594,5 +595,42 @@ describe("CanvasService.checksum", () => {
 
         expect(makeCanvas(20, 20).checksum()).toBe(blank.checksum());
         expect(painted.checksum()).not.toBe(blank.checksum());
+    });
+});
+
+/**
+ * A canvas is built with a corner, not just a size.
+ *
+ * `recover()` sets the real one by replaying a `Resize`, but it returns
+ * "rejected" for an unknown format version, a corrupt window or a missing
+ * opening resize, and there may be no file at all - and in every one of those
+ * cases nothing replays. The canvas then keeps whatever corner it was built
+ * with, `roll()` writes an opening `Resize` naming it, and
+ * `GameService.attach()` reconciles the game row *to the canvas* - so a default
+ * of (0, 0) is not an in-memory mistake, it is persisted over the season's real
+ * corner and compounds on every restart after that.
+ */
+describe("a canvas' starting corner", () => {
+    test("defaults to the origin", () => {
+        const canvas = makeCanvas(4, 4);
+
+        expect(canvas.minX).toBe(0);
+        expect(canvas.minY).toBe(0);
+    });
+
+    test("is kept when one is given, negative included", () => {
+        const canvas = makeCanvas(4, 4, { x: -500, y: -300 });
+
+        expect(canvas.minX).toBe(-500);
+        expect(canvas.minY).toBe(-300);
+        // And the window is what `contains` answers with.
+        expect(canvas.contains(-500, -300)).toBe(true);
+        expect(canvas.contains(0, 0)).toBe(false);
+    });
+
+    test("refuses a corner the coordinate range cannot hold", () => {
+        expect(() => makeCanvas(4, 4, { x: 1_000_000, y: 0 })).toThrow(
+            RangeError,
+        );
     });
 });

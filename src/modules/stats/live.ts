@@ -368,6 +368,27 @@ export class LiveStats {
             for await (const event of readRecordingEvents(
                 recordingPath(filename),
             )) {
+                /* Abandon the replay the moment it stops describing the season
+                 * this mirror is holding.
+                 *
+                 * Nobody awaits `seed()` - `StatsService.create()` fires it with
+                 * `void` - so it runs for as long as the recording takes while
+                 * the rest of the server carries on. `reset()` is what a season
+                 * start calls, and it swaps out all four structures below
+                 * synchronously; it cannot cancel this loop, and until this
+                 * check existed it did not need to. The replay went on writing
+                 * the *old* season's pixels into `this.heat` (which
+                 * `GET /heatmap.png` is serving for the new one) and then merged
+                 * every old player's counts, behaviour accumulators and pixel
+                 * ownership into the new season's maps - wrong standings, wrong
+                 * SPRT triage, wrong heat map, for the whole of the new season's
+                 * run.
+                 *
+                 * Once per chunk is exactly enough: `reset()` is synchronous, so
+                 * the only place it can land is an await, and the only await in
+                 * here is this loop's own. */
+                if (this.game !== game) return;
+
                 if (event.type === "resize") {
                     this.heat.resize(
                         event.width,
@@ -446,6 +467,11 @@ export class LiveStats {
                     }
                 }
             }
+
+            /* And once more before any of it is published. The loop can finish
+             * on its last chunk in the same turn a season start lands, so the
+             * per-chunk check above never gets to see it. */
+            if (this.game !== game) return;
 
             /* Merge rather than replace: placements landing while the replay
              * ran are already in `this.placed` and must not be dropped. */

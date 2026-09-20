@@ -118,6 +118,17 @@ export const post: RouteOptions<
                 throw new TagNameTakenError();
             }
 
+            /* Same reasoning one line up, for the other invariant this route
+             * states and cannot enforce on its own: `findOwnedBy` above races a
+             * second `POST /tags` from the same founder (a double-click, a
+             * client retry), both read "no tag", and both insert. The index
+             * added in 007 is the only thing that can decide it - without it
+             * the loser's row survives as a live tag its founder owns but is
+             * not a member of. */
+            if (isDuplicateKeyError(err, "tags_owner_live_uidx")) {
+                throw new TagAlreadyOwnedError();
+            }
+
             throw err;
         }
 

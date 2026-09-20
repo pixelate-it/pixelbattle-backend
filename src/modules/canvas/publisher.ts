@@ -102,6 +102,14 @@ export class PlacementPublisher {
              * the author already seeing their own placement twice. */
             for (const id of ids) this.pending.add(id);
 
+            /* And ask for another tick. Putting the ids back is only half a
+             * retry: nothing runs `flush()` except this throttle, and the only
+             * thing that arms the throttle is `add()` - so a batch that failed
+             * on the last placement before a lull sat in `pending` until somebody
+             * somewhere painted again. Re-arming here makes the retry the
+             * queue's own business rather than the next player's. */
+            this.throttled();
+
             this.logger?.warn({ err }, "canvas.broadcast_flush_failed");
             return;
         }

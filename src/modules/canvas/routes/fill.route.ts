@@ -56,20 +56,33 @@ export const fill: RouteOptions<
         const { startX, startY, endX, endY, color } = request.body;
         const canvas = request.server.canvas;
 
-        if (request.server.game.status !== GameStatus.Running)
-            throw new EndedError();
-
         /* Against the canvas' window rather than its size: `end` is exclusive,
-         * so the last fillable coordinate is one inside the far corner. */
-        if (
+         * so the last fillable coordinate is one inside the far corner.
+         *
+         * A closure rather than a one-off `if`, because this has to be asked
+         * twice: once here, so an obviously bad request is refused before it
+         * takes a place in the canvas' queue, and again once the queue hands
+         * this task control. The window is only a fact while the lock is
+         * held - a `relocates` mode or another admin's `POST /game/expand`
+         * can `contract()` in between - and `fillRegion`/`setPixel` have no
+         * bounds check of their own by design. Handing them a stale
+         * coordinate does not drop it: `offsetOf` still computes an index, so
+         * a column just past the new right edge lands one row down and
+         * silently repaints an unrelated pixel, while `pixels`/`changes` get
+         * the original coordinate and the next flush writes a delta naming
+         * one the canvas no longer covers. */
+        const outOfBounds = () =>
             startX >= endX ||
             startY >= endY ||
             startX < canvas.minX ||
             startY < canvas.minY ||
             endX > canvas.minX + canvas.width ||
-            endY > canvas.minY + canvas.height
-        )
-            throw new FillOutOfBoundsError();
+            endY > canvas.minY + canvas.height;
+
+        if (request.server.game.status !== GameStatus.Running)
+            throw new EndedError();
+
+        if (outOfBounds()) throw new FillOutOfBoundsError();
 
         const area = (endX - startX) * (endY - startY);
         if (area > MAX_FILL_AREA) throw new FillTooLargeError(MAX_FILL_AREA);
@@ -78,7 +91,23 @@ export const fill: RouteOptions<
          * does, but in one call rather than one per pixel - exclusive() is
          * what keeps a concurrent resize from reading or remapping a canvas
          * this write is still in the middle of. */
-        await canvas.exclusive(async () =>
+        await canvas.exclusive(async () => {
+            /* Both checks again, now that the queue has handed this task
+             * control and the canvas cannot move under it.
+             *
+             * The status one is not belt-and-braces: `GameService.end()` seals
+             * the recording inside this same lock, so a fill queued behind it
+             * runs against a canvas whose file handle is already null.
+             * `fillRegion` would apply happily, every client would see it, and
+             * the next flush would drop the delta - the fill visible on a
+             * finished season that its own archive, footer checksum and season
+             * stats never saw. `GameService.resizeCanvas` re-checks in the same
+             * place for the same reason. */
+            if (request.server.game.status !== GameStatus.Running)
+                throw new EndedError();
+
+            if (outOfBounds()) throw new FillOutOfBoundsError();
+
             canvas.fillRegion(
                 startX,
                 startY,
@@ -98,8 +127,8 @@ export const fill: RouteOptions<
                  * is a moderation action - attributing a few thousand pixels
                  * to their team in one request would hand it the tag war. */
                 null,
-            ),
-        );
+            );
+        });
 
         /* A fill writes `author: null`, so as far as a mode is concerned these
          * pixels have just been released - which is right, and which it has to

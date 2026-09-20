@@ -1,8 +1,24 @@
 export class Cooldown<K> {
     private map = new Map<K, number>();
+    private sweeper: ReturnType<typeof setInterval>;
 
     constructor(private interval = 60000) {
-        setInterval(() => this.cleanup(), this.interval);
+        /* Unref'd and kept, both for the same reason: this timer is the only
+         * thing an idle `Cooldown` contributes to the event loop, and the
+         * instances that matter (`placementCooldown`, `renameCooldown`, the one
+         * inside `EscalatingLockout`) are module-level singletons created at
+         * import time, outside any plugin's lifecycle. Bare, the handle was
+         * unreachable and the process could not exit: `app.close()` returned
+         * with the loop still held open, which is a hung container on SIGTERM
+         * and a `bun test` file that never finishes. `base.cache.ts` and
+         * `base.repository.ts` already unref theirs. */
+        this.sweeper = setInterval(() => this.cleanup(), this.interval);
+        this.sweeper.unref?.();
+    }
+
+    /** Stops the sweep. The map stays readable; nothing prunes it any more. */
+    dispose() {
+        clearInterval(this.sweeper);
     }
 
     set(key: K, duration: number) {
@@ -15,6 +31,18 @@ export class Cooldown<K> {
 
     has(key: K) {
         return this.map.has(key) && this.map.get(key)! > Date.now();
+    }
+
+    /**
+     * Drops a key's cooldown.
+     *
+     * For undoing a cooldown armed ahead of the work it is meant to follow -
+     * `PATCH /tags/:id` arms the rename cooldown in the same turn it checks it,
+     * so that two concurrent renames cannot both pass, and has to put it back
+     * the way it was if the write then fails.
+     */
+    delete(key: K) {
+        return this.map.delete(key);
     }
 
     private cleanup() {
@@ -59,10 +87,21 @@ interface StrikeRecord {
 export class EscalatingLockout<K> {
     private records = new Map<K, StrikeRecord>();
     private lockouts: Cooldown<K>;
+    private sweeper: ReturnType<typeof setInterval>;
 
     constructor(private opts: EscalatingLockoutOptions) {
         this.lockouts = new Cooldown<K>(60_000);
-        setInterval(() => this.sweep(), opts.violationWindowMs);
+
+        // See Cooldown's own constructor: two timers per instance, neither of
+        // which anything could reach to stop.
+        this.sweeper = setInterval(() => this.sweep(), opts.violationWindowMs);
+        this.sweeper.unref?.();
+    }
+
+    /** Stops both sweeps - this one's and the `Cooldown` it owns. */
+    dispose() {
+        clearInterval(this.sweeper);
+        this.lockouts.dispose();
     }
 
     recordViolation(key: K): LockoutTransition | null {

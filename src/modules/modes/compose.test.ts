@@ -193,6 +193,59 @@ describe("composePlacement", () => {
         expect(result.extra).toEqual([{ x: 7, y: 0, color: 0x111111 }]);
     });
 
+    /**
+     * The canvas collapses a repeated coordinate on its own - `setPixel` writes
+     * a coordinate and `changes` is a set - so the recording only ever holds one
+     * placement for it, and so does the season-end replay that reads the
+     * recording back. Everything that counted list entries instead of
+     * coordinates disagreed: `pixelsPlaced` per entry, and `live.record()` per
+     * entry, giving the account an extra placement, an extra same-colour run and
+     * an extra zero-interval sample in the behaviour accumulators the SPRT
+     * judges.
+     */
+    test("two modes naming one coordinate produce one extra", () => {
+        const left = mode({
+            id: "decay",
+            expandPlacement: () => [{ x: 20, y: 5, color: 0x111111 }],
+        });
+        const right = mode({
+            id: "infection",
+            expandPlacement: () => [{ x: 20, y: 5, color: 0x222222 }],
+        });
+
+        const result = composePlacement([left, right], BASE, placement);
+
+        // Last writer wins, which is what the canvas would have shown anyway.
+        expect(result.extra).toEqual([{ x: 20, y: 5, color: 0x222222 }]);
+    });
+
+    test("one mode naming a coordinate twice produces one extra", () => {
+        const twice = mode({
+            expandPlacement: () => [
+                { x: 20, y: 5, color: 0x111111 },
+                { x: 20, y: 5, color: 0x222222 },
+            ],
+        });
+
+        expect(composePlacement([twice], BASE, placement).extra).toEqual([
+            { x: 20, y: 5, color: 0x222222 },
+        ]);
+    });
+
+    /* Kept, deliberately: a mode naming the placement's own coordinate is
+     * overriding what the player aimed at, and it has to win the write. Only the
+     * *counting* excludes it, in pixel.op.ts, since the placement itself is
+     * already counted. */
+    test("an extra on the placement's own coordinate is kept", () => {
+        const override = mode({
+            expandPlacement: (_ctx, p) => [{ x: p.x, y: p.y, color: 0x999999 }],
+        });
+
+        expect(composePlacement([override], BASE, placement).extra).toEqual([
+            { x: 7, y: 0, color: 0x999999 },
+        ]);
+    });
+
     /* The replacing slot exists for modes that swap the mechanic rather than
      * adjust it, so it has to land on top of everything the additive ones
      * arrived at - and be clamped like anything else. */

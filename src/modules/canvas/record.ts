@@ -12,7 +12,7 @@ import type { FileHandle } from "fs/promises";
 import { basename, join } from "path";
 import Long from "long";
 import type { FastifyBaseLogger } from "fastify";
-import { SerialQueue } from "@utils";
+import { fromLong, SerialQueue, toLong } from "@utils";
 import {
     RecordingChunk,
     RecoverChunk,
@@ -27,7 +27,12 @@ import {
     RollbackRecordingDefectError,
     RollbackUnavailableError,
 } from "./errors";
-import { MAX_CHUNK_SIZE, readRecording, type RecordingDefect } from "./reader";
+import {
+    MAX_CHUNK_SIZE,
+    pixelPlacedAt,
+    readRecording,
+    type RecordingDefect,
+} from "./reader";
 import { COORDINATE_LIMIT, unpackX, unpackY } from "./coordinates";
 import { MAX_CANVAS_AREA } from "./types";
 import { invalidateReplaySession } from "./replay";
@@ -90,36 +95,13 @@ const SNAPSHOT_PIXELS = 500_000;
 // of being fed to parseInt.
 const RECORDING_FILENAME = /^(\d+)\.mltn$/;
 
-const toLong = (value: bigint | null | undefined): Long | undefined =>
-    value != null ? Long.fromBigInt(value) : undefined;
-
-const fromLong = (value: Long | number | null | undefined): bigint | null => {
-    if (value == null) return null;
-    if (typeof value === "number") return BigInt(value);
-    return value.toBigInt();
-};
-
-/**
- * Resolves one pixel's `PixelMeta.placedAt` from its chunk and its offset.
- *
- * `base` is the chunk's own timestamp - a delta's flush - or null when the
- * chunk carried none. The offset counts back from it.
- */
-const placedAtFrom = (
-    base: number | null,
-    offset: number | null | undefined,
-): number | null => {
-    if (base === null) return base;
-
-    /* Typed optional by the generated $Properties, never absent on the wire:
-     * `PixelData.offset` lost its presence bit at format v11 (see
-     * molten/ore/pixel.proto), so zero is what an undated pixel writes and
-     * zero is what it means - the chunk's own timestamp. */
-    const placed = base - (offset ?? 0);
-
-    // A corrupt or absurd offset must not push a placement before the epoch.
-    return placed > 0 ? placed : base;
-};
+/* `fromLong`/`toLong` come from `@utils` and the offset arithmetic
+ * (`pixelPlacedAt`) from `./reader`. This file used to carry its own copy of each
+ * - the two `Long` converters byte for byte, and a `placedAtFrom` saying the same thing as `pixelPlacedAt`
+ * in different words - so the writer and the reader of one format had two
+ * independent statements of how to decode it. The rule this codebase already
+ * states about `compact()`'s filter and `planRollback`'s omission ("two
+ * spellings of one rule is how they come to disagree") is the same rule. */
 
 /**
  * Milliseconds back from `timestamp` that a pixel was actually placed, for
@@ -197,6 +179,19 @@ export class RecordingService {
     /* When the last snapshot was taken, so `snapshotMs` means what it says
      * regardless of how often a flush happens to land. */
     private snapshotAt = 0;
+
+    /**
+     * Whether this file's `Footer` has been written.
+     *
+     * Not the same question as `file === null`, which is why it has to be its
+     * own flag: `finalize()` writes the footer and *then* closes, so a
+     * `datasync()` or `close()` that rejects leaves the footer on disk with the
+     * handle still open. `finalize()`'s only guard used to be `!this.file`, so
+     * the next `GameService.end()` retry - and the tick retries, because the
+     * status write never ran - sailed past it and appended a second footer to a
+     * file every reader expects to hold exactly one.
+     */
+    private sealed = false;
 
     /* Backs exclusiveCompaction() - see SerialQueue. */
     private compactionQueue = new SerialQueue();
@@ -339,6 +334,8 @@ export class RecordingService {
 
         // Per file, not per process - this one starts empty.
         this.totalPixelsPlaced = 0;
+        // A fresh file has no footer, whatever the last one ended up with.
+        this.sealed = false;
 
         /* Before the first chunk goes in, not after: a snapshot names a byte
          * offset, and a counter reset once the header and the opening window
@@ -531,7 +528,27 @@ export class RecordingService {
                 continue;
             }
 
-            break;
+            /* A first chunk that decodes but is not a `Header`.
+             *
+             * This used to be a bare `break`, which fell straight through to
+             * the replay below with `version` still undefined and the game-id
+             * check never reached - so the one file shape this gate exists for
+             * was the one shape that walked past it. A season's recording whose
+             * opening header was lost, a file hand-repaired from the middle, a
+             * writer that emitted its chunks out of order: all of them got
+             * replayed against whatever `FORMAT_VERSION` means *today*, and a
+             * previous season's file left behind by a database restore
+             * resurrected its artwork and its window through `reframe()`.
+             *
+             * molten's own `format.ReadHeader` refuses such a file. This reader
+             * refusing it too is the whole point of the version being
+             * load-bearing rather than a diagnostic. */
+            this.logger.warn(
+                { file: basename(filepath) },
+                "recording.recover_missing_header",
+            );
+
+            return "rejected";
         }
 
         for await (const chunk of this.readChunks(filepath, resumeAt)) {
@@ -737,7 +754,7 @@ export class RecordingService {
                     author: fromLong(pixel.author),
                     tag: fromLong(pixel.tag),
                 },
-                placedAtFrom(at, pixel.offset),
+                pixelPlacedAt(at, pixel),
             );
         }
     }
@@ -956,17 +973,57 @@ export class RecordingService {
                 RecoverChunk.encode({ resize: window }).finish(),
             ];
 
+            /* readSnapshot refuses a `.mltn.recover` over MAX_CHUNK_SIZE
+             * outright, without decoding it, as its own doubt-costs-nothing
+             * rule - but each sub-chunk here is kept under that ceiling
+             * individually (see the split below), so a canvas dense enough
+             * pushes the *summed* file past it while every piece still
+             * passes. Caught here rather than left to be silently discarded
+             * on the next boot with nothing pointing at why the cache never
+             * helps.
+             *
+             * Summed as the chunks are built, and the loop stops at the
+             * ceiling. This check used to run last, after every slice had been
+             * encoded *and* every one of them copied into its own framed
+             * buffer - so a near-cap canvas paid tens of megabytes of encode and
+             * copy, every `snapshotMs`, for a file this then threw away. All of
+             * it synchronous, and all of it under the caller's `exclusive()`
+             * hold, which on Bun's single thread is the whole event loop: not
+             * just other canvas work but every HTTP request and every socket
+             * message waited on a cache write that was already doomed. */
+            let totalSize = chunks.reduce(
+                (sum, chunk) => sum + 4 + chunk.byteLength,
+                0,
+            );
+
             /* Split rather than refused: one chunk is capped at 64 MiB by
              * every reader here, and a keyframe carries contents only, so
              * applying several in a row is exactly applying one. */
             for (let at = 0; at < pixels.length; at += SNAPSHOT_PIXELS) {
-                chunks.push(
-                    RecoverChunk.encode({
-                        contents: {
-                            pixels: pixels.slice(at, at + SNAPSHOT_PIXELS),
+                const encoded = RecoverChunk.encode({
+                    contents: {
+                        pixels: pixels.slice(at, at + SNAPSHOT_PIXELS),
+                    },
+                }).finish();
+
+                chunks.push(encoded);
+                totalSize += 4 + encoded.byteLength;
+
+                if (totalSize > MAX_CHUNK_SIZE) {
+                    this.logger.warn(
+                        {
+                            file: this.filename,
+                            pixels: pixels.length,
+                            /* What it had reached when it gave up, not what the
+                             * whole snapshot would have been - the point is to
+                             * stop rather than to find out. */
+                            totalSize,
+                            limit: MAX_CHUNK_SIZE,
                         },
-                    }).finish(),
-                );
+                        "recording.snapshot_too_large",
+                    );
+                    return;
+                }
             }
 
             const framed = chunks.map((chunk) => {
@@ -977,32 +1034,6 @@ export class RecordingService {
 
                 return buf;
             });
-
-            /* readSnapshot refuses a `.mltn.recover` over MAX_CHUNK_SIZE
-             * outright, without decoding it, as its own doubt-costs-nothing
-             * rule - but each sub-chunk here is kept under that ceiling
-             * individually (see the split above), so a canvas dense enough
-             * pushes the *summed* file past it while every piece still
-             * passes. Caught here rather than left to be silently discarded
-             * on the next boot with nothing pointing at why the cache never
-             * helps. */
-            const totalSize = framed.reduce(
-                (sum, buf) => sum + buf.byteLength,
-                0,
-            );
-
-            if (totalSize > MAX_CHUNK_SIZE) {
-                this.logger.warn(
-                    {
-                        file: this.filename,
-                        pixels: pixels.length,
-                        totalSize,
-                        limit: MAX_CHUNK_SIZE,
-                    },
-                    "recording.snapshot_too_large",
-                );
-                return;
-            }
 
             const temporary = `${this.recoverPath(path)}.${timestamp}`;
 
@@ -1418,7 +1449,7 @@ export class RecordingService {
                     const author = fromLong(pixel.author);
                     if (author !== offender) return true;
 
-                    const placedAt = placedAtFrom(stampedAt, pixel.offset);
+                    const placedAt = pixelPlacedAt(stampedAt, pixel);
 
                     /* The same predicate `planRollback` omitted them by, and
                      * it has to stay the same one: the plan decided what the
@@ -1632,6 +1663,15 @@ export class RecordingService {
     public async finalize() {
         if (!this.file) return;
 
+        /* A footer already went in, and only `close()` afterwards failed. The
+         * recording is sealed whatever state the handle is in; writing a second
+         * footer would not fix the handle and would leave the file in a shape no
+         * reader has a rule for. Retry the close, nothing else. */
+        if (this.sealed) {
+            await this.close();
+            return;
+        }
+
         const timestamp = Date.now();
         const checksum = this.canvas.checksum();
 
@@ -1646,6 +1686,11 @@ export class RecordingService {
                 },
             }).finish(),
         );
+
+        /* Immediately, and before the close that can fail: from here on the file
+         * holds a footer, and that is true whether or not the rest of this
+         * method gets to finish. */
+        this.sealed = true;
 
         this.logger.info(
             {

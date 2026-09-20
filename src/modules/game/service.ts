@@ -171,9 +171,9 @@ export class GameService {
                 "game.recording_adopted",
             );
 
-            this.current = await this.save(this.current.id, {
-                recording: rolling,
-            });
+            this.claimCurrent(
+                await this.save(this.current.id, { recording: rolling }),
+            );
         }
 
         /**
@@ -212,10 +212,12 @@ export class GameService {
                 "game.canvas_size_followed",
             );
 
-            this.current = await this.save(this.current.id, {
-                width: canvas.width,
-                height: canvas.height,
-            });
+            this.claimCurrent(
+                await this.save(this.current.id, {
+                    width: canvas.width,
+                    height: canvas.height,
+                }),
+            );
         }
 
         /* The corner follows the canvas unconditionally, unlike the size just
@@ -238,10 +240,12 @@ export class GameService {
                 "game.canvas_corner_reconciled",
             );
 
-            this.current = await this.save(this.current.id, {
-                minX: canvas.minX,
-                minY: canvas.minY,
-            });
+            this.claimCurrent(
+                await this.save(this.current.id, {
+                    minX: canvas.minX,
+                    minY: canvas.minY,
+                }),
+            );
         }
 
         this.interval = setInterval(() => this.tick(), config.game.tickMs);
@@ -367,8 +371,9 @@ export class GameService {
 
             this.eventAttempts.delete(game.id);
 
+            const seq = this.nextWriteSeq();
             const saved = await this.save(game.id, { discordEventId });
-            if (saved.id === this.current.id) this.current = saved;
+            this.publishCurrent(saved, seq);
         }
     }
 
@@ -444,7 +449,7 @@ export class GameService {
                  * previous season's buffers. Nothing can observe `current`
                  * between reset() and this line - there is no await between
                  * them. */
-                this.current = started;
+                this.claimCurrent(started);
 
                 return canvas.recording!.roll({
                     gameId: started.id,
@@ -467,18 +472,32 @@ export class GameService {
             );
 
             await canvas.exclusive(async () => {
-                /* roll() above may have already opened and started writing
-                 * the new game's recording file before the failure - closing
-                 * it here (rather than leaving it dangling until the next
-                 * successful start() implicitly does via its own roll())
-                 * keeps `canvas.recording` from naming a file for a game
-                 * that is no longer current while the canvas it describes
-                 * has just been reverted underneath it. */
-                await canvas.recording?.close();
+                /* The canvas and `current` go back first, together, with no
+                 * await between them - the mirror image of how the forward path
+                 * assigns `current` in the same turn as `reset()`.
+                 *
+                 * `roll()` is awaited inside the first exclusive() block, after
+                 * `current` was already flipped to `started` - so a rejection
+                 * there (ENOSPC, EMFILE on open) leaves the game reading
+                 * `Running` over a freshly blanked canvas. `setPixel` never
+                 * takes this lock, so placements carry on: accepted, charged a
+                 * cooldown, acked with an authoritative `until`, broadcast. Every
+                 * await between that failure and this line was a window where
+                 * they were then thrown out by `restoreSnapshot` with nothing
+                 * anywhere saying so - the player watched their pixel appear and
+                 * vanish, and was still on cooldown for it. */
                 canvas.restoreSnapshot(canvasSnapshot);
-            });
+                this.claimCurrent(previous);
 
-            this.current = previous;
+                /* After, and awaited: roll() may have already opened and started
+                 * writing the new game's recording before the failure. Closing
+                 * it here (rather than leaving it dangling until the next
+                 * successful start() implicitly does via its own roll()) keeps
+                 * `canvas.recording` from naming a file for a game that is no
+                 * longer current while the canvas it describes has just been
+                 * reverted underneath it. */
+                await canvas.recording?.close();
+            });
 
             await this.save(game.id, {
                 status: GameStatus.Scheduled,
@@ -493,7 +512,7 @@ export class GameService {
             throw err;
         }
 
-        this.current = await this.save(game.id, { recording: filename });
+        this.claimCurrent(await this.save(game.id, { recording: filename }));
 
         this.app.log.info(
             {
@@ -539,13 +558,34 @@ export class GameService {
              * next boot from appending a new season's deltas to it. Flushed
              * first, so the checksum it stamps covers what is on disk. */
             await canvas.recording?.finalize();
-        });
 
-        this.app.modes?.end();
+            /* Inside the same task as the seal, and this is load-bearing.
+             *
+             * Every writer that gates on `app.game.status` - `POST
+             * /pixels/fill`, a mode sweep, a mode's revert-on-disable - reads
+             * it through the `current` getter. With the status flip out here
+             * past the lock, the seal and the flip were separated by an awaited
+             * DB round trip during which the game still read `Running` over a
+             * recording whose file handle was already null: those writers'
+             * pixels landed on the live canvas, went out to every client, and
+             * were then dropped by `writeChunk` with one
+             * `recording.chunk_dropped_no_file_handle` line. The served canvas
+             * and the sealed archive disagreed for the rest of the
+             * between-seasons window, and the footer's checksum covered
+             * neither.
+             *
+             * Those writers all take this same lock for their own writes, so
+             * flipping here means they queue behind it and see `Ended` when
+             * their turn comes. They re-check under the lock as well - a guard
+             * each rather than a guard shared - because a read taken before
+             * queueing is not a fact by the time the task runs. */
+            const ended = await this.save(game.id, {
+                status: GameStatus.Ended,
+                endedAt: new Date(),
+            });
 
-        this.current = await this.save(game.id, {
-            status: GameStatus.Ended,
-            endedAt: new Date(),
+            this.claimCurrent(ended);
+            this.app.modes?.end();
         });
 
         this.app.log.info(
@@ -654,6 +694,33 @@ export class GameService {
 
             await canvas.recording!.writeResize();
 
+            /* Both inside the lock, and both synchronous.
+             *
+             * These used to run out past the block, after an awaited
+             * `buildImage()` - a full PNG re-encode, hundreds of milliseconds.
+             * The mode sweep runs on its own 1s timer and takes this same lock,
+             * which was free for all of that, so a tick could land in between
+             * and read its own census against the *old* canvas while computing
+             * against the new width and height: `infection.budget()` divides a
+             * stale infected count by a fresh canvas area, `inflation.share()`
+             * likewise, and the grow-or-shrink decision for that tick comes out
+             * of numbers from two different canvases. Nothing corrupts - every
+             * write still goes through `Painter.paint()`'s own `contains()` - but
+             * the season plays by arithmetic that describes no canvas that ever
+             * existed. Held together with the resize, there is no such window.
+             *
+             * The heat map has to be drawn as a rectangle, so it holds a flat
+             * array and a resize moves every slot in it. Re-laid-out rather than
+             * reset, or an expansion would erase the record of exactly the area
+             * that got busy enough to need expanding around. */
+            this.app.stats?.onCanvasResize(canvas);
+
+            /* Not because anything a mode holds needs re-addressing - a
+             * coordinate survives a resize, which is the point of it - but
+             * because a cut destroys pixels, and a mode counting its own is now
+             * wrong. */
+            this.app.modes?.expand();
+
             return {
                 // Where the old top-left ended up, across both halves.
                 offset: {
@@ -665,17 +732,6 @@ export class GameService {
         });
 
         await canvas.buildImage();
-
-        /* The heat map has to be drawn as a rectangle, so it holds a flat
-         * array and a resize moves every slot in it. Re-laid-out rather than
-         * reset, or an expansion would erase the record of exactly the area
-         * that got busy enough to need expanding around. */
-        this.app.stats?.onCanvasResize(canvas);
-
-        /* Not because anything a mode holds needs re-addressing - a coordinate
-         * survives a resize, which is the point of it - but because a cut
-         * destroys pixels, and a mode counting its own is now wrong. */
-        this.app.modes?.expand();
 
         /* The corner comes off the canvas rather than being worked out here -
          * resize() has just moved it by this expansion's anchor offset, and a
@@ -693,6 +749,7 @@ export class GameService {
             minX: canvas.minX,
             minY: canvas.minY,
         };
+        const seq = this.nextWriteSeq();
         const updated = await this.app.repository.games.updateOne(
             { id: game.id, status: GameStatus.Running },
             serializeModesForUpdate(sizeChanges),
@@ -706,7 +763,7 @@ export class GameService {
                 "Game ended while the expansion was in flight",
             );
         }
-        if (this.current.id === updated.id) this.current = updated;
+        this.publishCurrent(updated, seq);
 
         this.app.log.info(
             {
@@ -781,6 +838,7 @@ export class GameService {
         changes: GameEdit,
         requireStatus?: GameStatus,
     ): Promise<MongoGame | null> {
+        const seq = this.nextWriteSeq();
         const updated = await this.app.repository.games.updateOne(
             requireStatus === undefined
                 ? { id: game.id }
@@ -790,7 +848,7 @@ export class GameService {
 
         if (!updated) return null;
 
-        if (updated.id === this.current.id) this.current = updated;
+        this.publishCurrent(updated, seq);
 
         /* Any edit to the game whose canvas is live changes what clients
          * display - not just a running one, since a finished season keeps
@@ -870,8 +928,9 @@ export class GameService {
                 mode.id === id ? { ...mode, disabledAt: new Date() } : mode,
             );
 
+            const seq = this.nextWriteSeq();
             const updated = await this.save(game.id, { modes });
-            if (this.current.id === updated.id) this.current = updated;
+            this.publishCurrent(updated, seq);
 
             const released =
                 (await this.app.modes?.stop(
@@ -996,8 +1055,9 @@ export class GameService {
                   )
                 : [...(game.modes ?? []), entry];
 
+            const seq = this.nextWriteSeq();
             const updated = await this.save(game.id, { modes });
-            if (this.current.id === updated.id) this.current = updated;
+            this.publishCurrent(updated, seq);
 
             this.app.modes?.resume(id);
 
@@ -1023,6 +1083,7 @@ export class GameService {
          * database is the source of truth and Discord is a mirror. The old
          * order could delete the event and then fail the write, leaving a
          * live game pointing at an event that no longer exists. */
+        const seq = this.nextWriteSeq();
         const updated = await this.app.repository.games.updateOne(
             { id: game.id, status: GameStatus.Scheduled },
             { status: GameStatus.Cancelled },
@@ -1030,15 +1091,16 @@ export class GameService {
 
         if (!updated) return null;
 
-        if (updated.id === this.current.id) this.current = updated;
+        this.publishCurrent(updated, seq);
 
         // Deleted outright, so the id it held is stale - drop it.
         if (await this.events.cancel(updated)) {
+            const clearSeq = this.nextWriteSeq();
             const cleared = await this.save(updated.id, {
                 discordEventId: null,
             });
 
-            if (cleared.id === this.current.id) this.current = cleared;
+            this.publishCurrent(cleared, clearSeq);
 
             return cleared;
         }
@@ -1100,6 +1162,59 @@ export class GameService {
     }
 
     // -- persistence -----------------------------------------------------
+
+    /* Monotonic, allocated before a write is issued and compared when its
+     * result is published - the same discipline `base.cache.ts` applies to a
+     * cached row, and for the same reason. See `publishCurrent`. */
+    private writeSeq = 0;
+    private publishedSeq = 0;
+
+    private nextWriteSeq() {
+        return ++this.writeSeq;
+    }
+
+    /**
+     * Publishes a freshly-written document as `current`, unless something newer
+     * already is.
+     *
+     * `current` is read by `app.game`, by `state()`/`broadcastState()` and by
+     * every placement, and it was assigned from eight places, each with its own
+     * `RETURNING` snapshot and no ordering between them. Two independent writers
+     * to one row - an admin's `PATCH /game/current` and the tick's
+     * `reconcileEvents()`, say - both get a correct row from Postgres, which
+     * merges their column sets whichever way round they commit; but nothing
+     * makes the *JS* resolution order match the commit order, so the one that
+     * resolved last could publish a snapshot taken before the other's write
+     * landed. The database stayed right and the server went on telling every
+     * client something it had already superseded, until the next write to that
+     * field.
+     *
+     * `seq` is the ticket taken before the write was issued, so "newer" means
+     * "issued later", which is the only order this can know. A write whose
+     * result is refused here is not lost - the row holds it, and the next read
+     * or write of `current` carries it.
+     */
+    private publishCurrent(updated: MongoGame, seq: number) {
+        if (seq <= this.publishedSeq) return;
+        if (updated.id !== this.current.id) return;
+
+        this.publishedSeq = seq;
+        this.current = updated;
+    }
+
+    /**
+     * Makes `document` the live game outright, superseding anything in flight.
+     *
+     * For the transitions that are not an edit to the current game but a change
+     * of *which* game is current - a season starting, ending, or a failed start
+     * being unwound. Those decide what `current` is rather than refreshing it, so
+     * they take the newest ticket by definition; an `edit()` still resolving
+     * from before must not be allowed to put the previous season back.
+     */
+    private claimCurrent(document: MongoGame) {
+        this.publishedSeq = this.nextWriteSeq();
+        this.current = document;
+    }
 
     private async save(id: bigint, changes: Partial<MongoGame>) {
         const updated = await this.app.repository.games.updateOne(

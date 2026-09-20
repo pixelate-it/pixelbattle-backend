@@ -9,7 +9,6 @@ import {
     recordTrajectory,
     type BehaviorAccumulator,
 } from "./behavior";
-import { Heatmap } from "./heatmap";
 
 export {
     colorEntropy,
@@ -58,8 +57,6 @@ export interface SeasonAggregate {
     totalSurvived: number;
     width: number;
     height: number;
-    /** How contested each pixel was over the whole season. */
-    heat: Heatmap;
 }
 
 /* Sentinel for "no owner" in the flat ownership arrays. A real author is a
@@ -82,7 +79,14 @@ export async function aggregateSeason(
 ): Promise<SeasonAggregate> {
     const authors = new Map<bigint, AuthorTally>();
     const tags = new Map<bigint, TagTally>();
-    const heat = new Heatmap();
+
+    /* No heat map is built here any more. One used to be - a `Uint32Array` sized
+     * to the season's canvas, reallocated on every resize event and written once
+     * per placement across the whole season - and `StatsService.aggregate` never
+     * read the result. A finished season's heat still has nowhere to live (see
+     * `stats/routes/heatmap.route.ts`), and rebuilding the accumulator here is
+     * the easy half of giving it one; paying for it every run in the meantime is
+     * not. */
 
     /* Final owner (and tag) per pixel id. Flat typed arrays rather than a Map:
      * 8 bytes per pixel instead of an object plus a Map entry. */
@@ -127,7 +131,12 @@ export async function aggregateSeason(
      * ownership arrays have to reflect reality (including a moderator fill)
      * whether or not this pixel ends up in anyone's reclaim statistics.
      */
-    const own = (id: number, pixel: PixelData, author: bigint, at: number | null) => {
+    const own = (
+        id: number,
+        pixel: PixelData,
+        author: bigint,
+        at: number | null,
+    ) => {
         const oldOwner = owner[id]!;
 
         if (author !== oldOwner) {
@@ -193,10 +202,6 @@ export async function aggregateSeason(
             previousOwner = nextPreviousOwner;
             takenAt = nextTakenAt;
 
-            /* Same move, same reason - and already written this way, since a
-             * heat map is a rectangle that has to be drawn. */
-            heat.resize(width, height, minX, minY);
-
             continue;
         }
 
@@ -221,11 +226,6 @@ export async function aggregateSeason(
             const oldTakenAt = takenAt[id]!;
 
             own(id, pixel, author, at);
-
-            /* Counted for every change, authored or not: a moderator fill is
-             * still activity on that pixel, and the heatmap is about where the
-             * canvas is contested rather than who won it. */
-            heat.record(pixel.x!, pixel.y!);
 
             /* An unauthored change is a moderator fill or a legacy record -
              * it still owns the pixel, but belongs to nobody's total. */
@@ -327,7 +327,7 @@ export async function aggregateSeason(
         else tags.set(tag, { placed: 0, survived: 1 });
     }
 
-    return { authors, tags, totalPlaced, totalSurvived, width, height, heat };
+    return { authors, tags, totalPlaced, totalSurvived, width, height };
 }
 
 const toBig = (value: { toBigInt(): bigint } | number | bigint): bigint => {

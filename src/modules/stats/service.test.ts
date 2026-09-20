@@ -443,3 +443,41 @@ describe("StatsService.runPending", () => {
         expect(seasonRows.find((row) => row.user === who(5n))!.rank).toBe(2);
     });
 });
+
+/**
+ * `LiveStats.reset`'s `minX`/`minY` are positional and default to 0, so passing
+ * three of five arguments anchored the heat map at the origin while
+ * `GameService.start()` had just reset the canvas to the season's real corner.
+ * `Heatmap.record` then subtracted the wrong one: every negative x failed its
+ * bounds check and was dropped, and every other one landed |minX| columns off.
+ * It stayed wrong until the season's first expansion happened to call
+ * `onCanvasResize`, which does pass all four.
+ */
+describe("StatsService.onSeasonStart", () => {
+    test("anchors the heat map at the season's own corner", () => {
+        const { app } = makeApp([makeGame()]);
+        const service = makeService(app);
+
+        service.onSeasonStart(
+            makeGame({ id: 2n, width: 4, height: 4, minX: -2, minY: -3 }),
+        );
+
+        const heat = service.live.heat;
+
+        expect(heat.minX).toBe(-2);
+        expect(heat.minY).toBe(-3);
+    });
+
+    test("a placement in the negative quadrant is counted, not dropped", () => {
+        const { app } = makeApp([makeGame()]);
+        const service = makeService(app);
+
+        service.onSeasonStart(
+            makeGame({ id: 2n, width: 4, height: 4, minX: -2, minY: -3 }),
+        );
+
+        service.live.heat.record(-2, -3);
+
+        expect([...service.live.heat.counts].filter(Boolean)).toEqual([1]);
+    });
+});

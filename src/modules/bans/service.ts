@@ -30,8 +30,17 @@ export class BanService {
         if (!expired.length) return;
 
         for (const ban of expired) {
-            await this.app.repository.users.updateOne(
-                { id: ban.player },
+            /* Conditional on *this* ban still being the one the player points
+             * at. `expired()` above read the list, and the loop then awaits a
+             * write per entry - long enough for a moderator to issue a fresh
+             * ban on the same player, which `POST /bans` lets them do because
+             * this one's `until` has already passed. An unconditional clear
+             * then nulls the pointer to that *live* ban, and `users.banned` is
+             * the whole gate: bindUser refuses to populate `request.user` on
+             * it, and pixel.op.ts throws UserBannedError on it. Clearing it
+             * would silently unban an actively-banned account. */
+            const cleared = await this.app.repository.users.updateOne(
+                { id: ban.player, banned: ban.id },
                 { banned: null },
             );
 
@@ -40,7 +49,10 @@ export class BanService {
                 { revokedBy: null, revokedAt: new Date() },
             );
 
-            notifyBanChange(ban.player, null);
+            /* Only when this sweep is what actually unbanned them. A newer ban
+             * holds the pointer otherwise, and telling that player's socket
+             * they are clear would be a lie the next placement corrects. */
+            if (cleared) notifyBanChange(ban.player, null);
         }
     }
 

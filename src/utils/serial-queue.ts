@@ -12,6 +12,23 @@
 export class SerialQueue {
     private tail: Promise<unknown> = Promise.resolve();
 
+    private outstanding = 0;
+
+    /**
+     * Tasks queued and not yet settled, this one included while it runs.
+     *
+     * Exposed because a queue with no depth limit is only as bounded as
+     * whatever feeds it. The per-connection queue in `core/websocket/lifecycle`
+     * is fed by a client whose send rate is capped and drained by a handler
+     * whose speed is not - a slow `authorize()` round trip is enough for arrival
+     * to outpace completion - so that caller checks this before enqueueing. The
+     * canvas' own `exclusive()` has one feeder per timer and needs no such
+     * check.
+     */
+    public get depth() {
+        return this.outstanding;
+    }
+
     /**
      * Queues `task` behind everything already queued.
      *
@@ -22,9 +39,21 @@ export class SerialQueue {
      * after it.
      */
     public run<T>(task: () => Promise<T> | T): Promise<T> {
+        this.outstanding++;
+
         const run = this.tail.then(task, task);
 
-        this.tail = run.catch(() => {});
+        /* Decremented on the queue's own continuation rather than on `run`, so
+         * the count drops whether the task fulfilled or threw and without
+         * attaching a second handler the caller could observe. */
+        this.tail = run.then(
+            () => {
+                this.outstanding--;
+            },
+            () => {
+                this.outstanding--;
+            },
+        );
 
         return run;
     }

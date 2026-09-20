@@ -26,12 +26,23 @@ export interface TimingState {
 
 const timing = new Map<bigint, TimingState>();
 
-setInterval(() => {
+const sweeper = setInterval(() => {
     const now = Date.now();
     for (const [userId, state] of timing) {
         if (now - state.lastAt > SWEEP_IDLE_MS) timing.delete(userId);
     }
 }, SWEEP_IDLE_MS);
+
+/* Unref'd: an idle sweep of a map that only grows with players has no reason to
+ * hold the event loop open. Bare, this was one of the timers `app.close()` could
+ * not reach, and a half-hour interval is a long time to wait for a process that
+ * has been asked to stop. */
+sweeper.unref?.();
+
+/** Stops the sweep. Called from the `canvas` plugin's `onClose`. */
+export function disposeTimingSweeper() {
+    clearInterval(sweeper);
+}
 
 export interface TimingVerdict {
     streak: number;
