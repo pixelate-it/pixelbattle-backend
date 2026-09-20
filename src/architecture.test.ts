@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "fs";
-import { join } from "path";
+import { join, sep } from "path";
 
 /**
  * The import rules, held by a test because nothing else here can hold them.
@@ -251,5 +251,45 @@ describe("module boundaries", () => {
         }
 
         expect([...new Set(cycles)]).toEqual([]);
+    });
+});
+
+/**
+ * Rate limits are chosen by tier (`@core/rate-limit`), and this is what keeps
+ * that true.
+ *
+ * They used to be a number and a window written into each route, picked one at
+ * a time, and a route added later copied whichever neighbour was nearest - or
+ * said nothing and silently inherited the plugin's global default, which is
+ * also a decision, just one nobody made. Both are held here: every route file
+ * names a tier, and nothing but `@core/rate-limit` writes a number.
+ */
+describe("rate limits", () => {
+    /** A route file is `*.route.ts` under a module's `routes/`. */
+    const routeFiles = files.filter((file) =>
+        /[\\/]modules[\\/][^\\/]+[\\/]routes[\\/].*\.route\.ts$/.test(file),
+    );
+
+    test("every route names a tier", () => {
+        const unlimited = routeFiles
+            .filter(
+                (file) =>
+                    !readFileSync(file, "utf8").includes("rateLimit: limit("),
+            )
+            .map(relative);
+
+        expect(unlimited).toEqual([]);
+    });
+
+    test("no route spells a limit out by hand", () => {
+        const handwritten = files
+            .filter((file) => file.includes(`${sep}modules${sep}`))
+            .filter((file) => !file.endsWith(".test.ts"))
+            .filter((file) =>
+                /rateLimit:\s*\{/.test(readFileSync(file, "utf8")),
+            )
+            .map(relative);
+
+        expect(handwritten).toEqual([]);
     });
 });

@@ -4,6 +4,7 @@ import { DiscordAuthHelper } from "../../helpers/discord.helper";
 import { BaseOAuthHandler } from "./base-callback";
 import { NotVerifiedEmailError } from "../../errors";
 import type { DiscordUser } from "@types";
+import { limit } from "@core/rate-limit";
 
 export const discordCallback: RouteOptions<
     Server,
@@ -24,7 +25,7 @@ export const discordCallback: RouteOptions<
             additionalProperties: false,
         },
     },
-    config: { rateLimit: { max: 3, timeWindow: "10s" } },
+    config: { rateLimit: limit("auth") },
     handler: new (class extends BaseOAuthHandler<DiscordUser> {
         providerName = "discord" as const;
         authHelper = DiscordAuthHelper;

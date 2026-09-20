@@ -474,14 +474,17 @@ export const config = {
                 : 2000,
             enforcePenalty: import.meta.env.PIXEL_TIMING_ENFORCE === "true",
         },
-        /* The global HTTP rate limit (`plugins.ts`'s `@fastify/rate-limit`
-         * registration), keyed by `getIpAddress()`. Left unset before, which
-         * meant the library's own default (1000 req/60s) applied invisibly -
-         * same numbers, but nobody deploying this could see or tune them
-         * without reading the dependency's source. Explicit now, following
-         * every other anti-abuse knob's idiom. */
+        /* The ceiling over one address across every HTTP route
+         * (the `rateLimit` plugin, `app/rate-limit.ts`, keyed by `getIpAddress()`).
+         * Not the per-route limits - those are named tiers in that file, and
+         * a route's own limit replaces rather than stacks with any global one,
+         * which is why this is a separate counter and not the plugin's
+         * default. Sized as a backstop for cost: an address is often a whole
+         * network behind carrier-grade NAT, and one client makes tens of
+         * requests a minute, so the default sits well above what a crowd
+         * behind one address legitimately spends. */
         rateLimit: {
-            max: intEnv("RATE_LIMIT_MAX", import.meta.env.RATE_LIMIT_MAX, 1000),
+            max: intEnv("RATE_LIMIT_MAX", import.meta.env.RATE_LIMIT_MAX, 3000),
             windowMs: intEnv(
                 "RATE_LIMIT_WINDOW_MS",
                 import.meta.env.RATE_LIMIT_WINDOW_MS,

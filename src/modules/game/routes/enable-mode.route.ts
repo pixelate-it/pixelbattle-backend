@@ -6,6 +6,7 @@ import { UnknownModeError } from "@modules/modes/errors";
 import { resolveModeConfigs } from "@modules/modes";
 import { MAX_TRIAL_MS, MIN_TRIAL_MS } from "../entity";
 import { serializeGame } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 interface Body {
     config?: Record<string, unknown>;
@@ -63,12 +64,7 @@ export const enableMode: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 3,
-            timeWindow: "5s",
-        },
-    },
+    config: { rateLimit: limit("staff") },
     async handler(request, response) {
         const { id } = request.params;
         if (!isModeId(id)) throw new UnknownModeError(id);

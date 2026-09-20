@@ -7,6 +7,7 @@ import { resolveModeConfigs } from "@modules/modes";
 import { GameStatus, MAX_TIMESTAMP } from "../entity";
 import type { GameEdit } from "../service";
 import { serializeGame } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 interface Body {
     name?: string;
@@ -80,12 +81,7 @@ export const patch: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 3,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("staff") },
     async handler(request, response) {
         const { server } = request;
 

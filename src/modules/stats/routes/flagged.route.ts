@@ -3,6 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
 import { GameStatus } from "@modules/game";
 import type { PlayerRef } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 interface FlaggedEntry {
     user: bigint;
@@ -87,12 +88,7 @@ export const flagged: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("staff") },
     async handler(request, response) {
         const app = request.server;
         const { limit = 25, skip = 0 } = request.query;

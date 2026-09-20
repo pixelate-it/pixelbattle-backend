@@ -4,6 +4,7 @@ import { InvalidGameStateError } from "../errors";
 import { EntityNotFoundError } from "@core/errors/api";
 import { GameStatus } from "../entity";
 import { serializeGame } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 /**
  * Cancels a scheduled game. Games that already ran are kept - their recording
@@ -31,12 +32,7 @@ export const remove: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 3,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("staff") },
     async handler(request, response) {
         const game = await request.server.repository.games.findById(
             BigInt(request.params.id),

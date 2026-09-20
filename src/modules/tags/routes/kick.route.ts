@@ -5,6 +5,7 @@ import { NotAllowedError } from "@modules/bans/errors";
 import { UserRole } from "@modules/users";
 import { requireTag, SNOWFLAKE_PARAM } from "../types";
 import { removeMember } from "../service";
+import { limit } from "@core/rate-limit";
 
 export const kick: RouteOptions<
     Server,
@@ -21,12 +22,7 @@ export const kick: RouteOptions<
             properties: { id: SNOWFLAKE_PARAM, userId: SNOWFLAKE_PARAM },
         },
     },
-    config: {
-        rateLimit: {
-            max: 10,
-            timeWindow: "10s",
-        },
-    },
+    config: { rateLimit: limit("manage") },
     async handler(request, response) {
         const actor = request.user!;
         const tag = await requireTag(request, request.params.id);

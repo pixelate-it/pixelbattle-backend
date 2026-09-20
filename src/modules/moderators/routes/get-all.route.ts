@@ -1,14 +1,10 @@
 import type { RouteOptions } from "fastify";
+import { limit } from "@core/rate-limit";
 
 export const getAll: RouteOptions = {
     method: "GET",
     url: "/",
-    config: {
-        rateLimit: {
-            max: 2,
-            timeWindow: 3000,
-        },
-    },
+    config: { rateLimit: limit("read") },
     async handler(request, response) {
         const moderators =
             await request.server.repository.users.findModerators();

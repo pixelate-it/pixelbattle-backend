@@ -30,6 +30,7 @@ export const routes = fp(
         name: "routes",
         dependencies: [
             "plugins",
+            "ratelimit",
             "repository",
             "canvas",
             "game",

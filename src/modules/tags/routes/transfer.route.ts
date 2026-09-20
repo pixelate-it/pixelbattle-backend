@@ -3,6 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { requireOwnedTag, SNOWFLAKE_PARAM } from "../types";
 import { transfer } from "../service";
 import { serializeTag } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 export const transferTag: RouteOptions<
     Server,
@@ -25,12 +26,7 @@ export const transferTag: RouteOptions<
             properties: { user: SNOWFLAKE_PARAM },
         },
     },
-    config: {
-        rateLimit: {
-            max: 3,
-            timeWindow: "60s",
-        },
-    },
+    config: { rateLimit: limit("sensitive") },
     async handler(request, response) {
         const tag = await requireOwnedTag(request, request.params.id);
 

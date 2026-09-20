@@ -1,16 +1,12 @@
 import type { RouteOptions } from "fastify";
 import { onlineCount } from "@core/websocket";
 import { serializeGame } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 export const get: RouteOptions = {
     method: "GET",
     url: "/",
-    config: {
-        rateLimit: {
-            max: 3,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("cached") },
     handler(request, response) {
         return response.code(200).send({
             ...serializeGame(request.server.game),

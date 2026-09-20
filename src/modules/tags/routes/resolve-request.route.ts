@@ -2,6 +2,7 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { requireOwnedTag, SNOWFLAKE_PARAM } from "../types";
 import { acceptRequest, rejectRequest } from "../service";
+import { limit } from "@core/rate-limit";
 
 interface Params {
     id: string;
@@ -23,12 +24,7 @@ const schema: Options["schema"] = {
     },
 };
 
-const config: Options["config"] = {
-    rateLimit: {
-        max: 20,
-        timeWindow: "10s",
-    },
-};
+const config: Options["config"] = { rateLimit: limit("manage") };
 
 export const acceptTagRequest: Options = {
     method: "POST",

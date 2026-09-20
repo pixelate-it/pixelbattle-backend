@@ -14,6 +14,7 @@ import {
 import { serializeTag } from "./serialize";
 import { renameCooldown } from "../cooldown";
 import { webhook } from "@utils";
+import { limit } from "@core/rate-limit";
 
 interface Body {
     name?: string;
@@ -46,12 +47,7 @@ export const patch: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "10s",
-        },
-    },
+    config: { rateLimit: limit("write") },
     async handler(request, response) {
         const { tag, viaModerator } = await requireOwnedOrModeratedTag(
             request,

@@ -5,9 +5,6 @@ import fastifyHelmet from "@fastify/helmet";
 import fastifyCookie from "@fastify/cookie";
 import fastifyCors from "@fastify/cors";
 import fastifyJwt from "@fastify/jwt";
-import fastifyRateLimit from "@fastify/rate-limit";
-import { getIpAddress } from "@utils";
-import { RateLimitError } from "@core/errors/api";
 import { config } from "@core/config";
 import type { MongoUser } from "@modules/users";
 
@@ -74,17 +71,6 @@ export const plugins = fp(
             cookie: {
                 cookieName: "access_token",
                 signed: false,
-            },
-        });
-
-        await app.register(fastifyRateLimit, {
-            max: config.security.rateLimit.max,
-            timeWindow: config.security.rateLimit.windowMs,
-            keyGenerator: (request) => getIpAddress(request),
-            hook: "preParsing",
-            global: true,
-            errorResponseBuilder(req, context) {
-                return new RateLimitError(context.after);
             },
         });
     },

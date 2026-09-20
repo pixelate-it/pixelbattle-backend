@@ -1,9 +1,11 @@
 import type { RouteOptions } from "fastify";
 import { version } from "../../../../package.json";
+import { limit } from "@core/rate-limit";
 
 export const root: RouteOptions = {
     method: "GET",
     url: "/",
+    config: { rateLimit: limit("cached") },
     handler: (request, response) =>
         response
             .code(200)

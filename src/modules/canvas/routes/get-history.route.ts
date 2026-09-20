@@ -3,6 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
 import { GameStatus } from "@modules/game";
 import { getReplaySession } from "../replay";
+import { limit } from "@core/rate-limit";
 
 export const getHistory: RouteOptions<
     Server,
@@ -29,15 +30,7 @@ export const getHistory: RouteOptions<
             },
         },
     },
-    config: {
-        /* Heavier than the live image: a seek can decode a stretch of the
-         * recording. The per-session cursor and frame cache are what keep a
-         * drag cheap, but the limit bounds a cold one. */
-        rateLimit: {
-            max: 10,
-            timeWindow: "5s",
-        },
-    },
+    config: { rateLimit: limit("heavy") },
     async handler(request, response) {
         const game = request.query.game
             ? await request.server.repository.games.findById(

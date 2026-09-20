@@ -2,6 +2,7 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { requireTag, SNOWFLAKE_PARAM } from "../types";
 import { cancelRequest } from "../service";
+import { limit } from "@core/rate-limit";
 
 /**
  * Withdraws the caller's own application to a request-mode tag.
@@ -28,12 +29,7 @@ export const cancelTagRequest: RouteOptions<
             properties: { id: SNOWFLAKE_PARAM },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "30s",
-        },
-    },
+    config: { rateLimit: limit("write") },
     async handler(request, response) {
         const tag = await requireTag(request, request.params.id);
 

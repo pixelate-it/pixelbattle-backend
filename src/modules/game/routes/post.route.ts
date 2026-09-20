@@ -11,6 +11,7 @@ import { MAX_CANVAS_AREA } from "@modules/canvas";
 import { MAX_TIMESTAMP } from "../entity";
 import { checkSeasonSize, resolveModeConfigs } from "@modules/modes";
 import { serializeGame } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 interface Body {
     name?: string;
@@ -103,12 +104,7 @@ export const post: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 3,
-            timeWindow: "5s",
-        },
-    },
+    config: { rateLimit: limit("staff") },
     async handler(request, response) {
         const { startsAt, endsAt, modes, ...rest } = request.body;
 

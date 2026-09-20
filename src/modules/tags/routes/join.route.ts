@@ -2,6 +2,7 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { requireTag, SNOWFLAKE_PARAM } from "../types";
 import { join } from "../service";
+import { limit } from "@core/rate-limit";
 
 export const joinTag: RouteOptions<
     Server,
@@ -18,12 +19,7 @@ export const joinTag: RouteOptions<
             properties: { id: SNOWFLAKE_PARAM },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "30s",
-        },
-    },
+    config: { rateLimit: limit("write") },
     async handler(request, response) {
         const tag = await requireTag(request, request.params.id);
 

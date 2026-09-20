@@ -13,6 +13,7 @@ import {
 } from "@modules/canvas";
 import { GameStatus } from "../entity";
 import { serializeGame } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 interface Body {
     width: number;
@@ -44,12 +45,7 @@ export const expand: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 1,
-            timeWindow: "5s",
-        },
-    },
+    config: { rateLimit: limit("destructive") },
     async handler(request, response) {
         const { server } = request;
         const { width, height, anchor } = request.body;

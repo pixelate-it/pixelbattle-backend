@@ -3,6 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
 import { NotAuthorizedError } from "@modules/auth/errors";
 import { serializeProfile } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 export const get: RouteOptions<
     Server,
@@ -34,12 +35,7 @@ export const get: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("read") },
     async handler(request, response) {
         const isSelf = request.params.id === "me";
         if (isSelf && !request.user) throw new NotAuthorizedError();

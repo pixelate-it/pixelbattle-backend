@@ -1,4 +1,5 @@
 import type { FastifyInstance, RouteOptions } from "fastify";
+import { limit } from "@core/rate-limit";
 
 interface TagStanding {
     id: string;
@@ -104,12 +105,7 @@ export async function build(app: FastifyInstance): Promise<Leaderboard> {
 export const getTags: RouteOptions = {
     method: "GET",
     url: "/tag",
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: 2500,
-        },
-    },
+    config: { rateLimit: limit("cached") },
     async handler(request, response) {
         const now = Date.now();
 

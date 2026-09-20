@@ -8,6 +8,7 @@ import { Envelope } from "@proto";
 import { getIpAddress, translate, webhook } from "@utils";
 import { broadcast } from "@core/websocket";
 import { pack } from "../coordinates";
+import { limit } from "@core/rate-limit";
 
 const MAX_FILL_AREA = 4096;
 
@@ -46,12 +47,7 @@ export const fill: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 10,
-            timeWindow: "10s",
-        },
-    },
+    config: { rateLimit: limit("staff") },
     async handler(request, response) {
         const { startX, startY, endX, endY, color } = request.body;
         const canvas = request.server.canvas;

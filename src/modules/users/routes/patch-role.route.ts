@@ -6,6 +6,7 @@ import { EntityNotFoundError } from "@core/errors/api";
 import { UserRole } from "../entity";
 import { notifyRoleChange } from "../notify";
 import { serializeProfile } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 /** Every grantable role - the reserved gap between `User` and `Academy` excluded. */
 const GRANTABLE_ROLES = [
@@ -52,12 +53,7 @@ export const patchRole: RouteOptions<
             },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "10s",
-        },
-    },
+    config: { rateLimit: limit("staff") },
     async handler(request, response) {
         // Admin-only, not Moderator+: this is the route that decides who
         // else gets to be a Moderator or an Admin, so it can't be gated at a
@@ -71,7 +67,8 @@ export const patchRole: RouteOptions<
         // there is no rank above Admin for that to bite on. This is instead
         // the footgun those routes don't have: an Admin locking themselves
         // out of admin-only routes by demoting their own account.
-        if (id === request.user!.id) throw new NotAllowedError(request.params.id);
+        if (id === request.user!.id)
+            throw new NotAllowedError(request.params.id);
 
         const { role } = request.body;
 

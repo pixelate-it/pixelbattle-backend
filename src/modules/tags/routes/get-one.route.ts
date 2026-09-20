@@ -6,6 +6,7 @@ import { TagDisbandedError } from "../errors";
 import { TagJoinMode } from "../entity";
 import { reconcileMembers } from "../service";
 import { serializeTag } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 export const getOne: RouteOptions<
     Server,
@@ -22,12 +23,7 @@ export const getOne: RouteOptions<
             properties: { id: SNOWFLAKE_PARAM },
         },
     },
-    config: {
-        rateLimit: {
-            max: 5,
-            timeWindow: "1s",
-        },
-    },
+    config: { rateLimit: limit("read") },
     async handler(request, response) {
         /* Not `requireTag`: that collapses "never existed" and "disbanded"
          * into the same 404, which is right for every route that acts on a

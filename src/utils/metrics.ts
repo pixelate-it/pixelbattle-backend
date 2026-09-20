@@ -189,6 +189,13 @@ export const metrics = {
             "reason",
         ),
     },
+    http: {
+        rateLimited: labelled(
+            "http_rate_limited_total",
+            "HTTP requests refused with a 429, by rate-limit tier.",
+            "tier",
+        ),
+    },
     canvas: {
         pixelsPlaced: counter(
             "pixels_placed_total",

@@ -10,6 +10,7 @@ import { GameStatus } from "@modules/game";
 import { issueBan } from "@modules/bans";
 import { getIpAddress, webhook } from "@utils";
 import { revertPixels } from "../revert";
+import { limit } from "@core/rate-limit";
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -75,17 +76,7 @@ export const rollback: RouteOptions<
             },
         },
     },
-    config: {
-        /* Roomier than a destructive route would normally get, because most
-         * calls are previews: the ban form asks for a count whenever the
-         * window changes, and a rejected preview leaves the moderator staring
-         * at a number that never arrives. Each one is still a full replay, so
-         * the form debounces rather than leaning on this. */
-        rateLimit: {
-            max: 6,
-            timeWindow: "10s",
-        },
-    },
+    config: { rateLimit: limit("destructive") },
     async handler(request, response) {
         const {
             id,

@@ -12,6 +12,7 @@ import { UserRole } from "@modules/users";
 import { TagJoinMode } from "../entity";
 import { COLOR_SCHEMA, JOIN_MODE_SCHEMA, NAME_SCHEMA } from "../types";
 import { serializeTag } from "./serialize";
+import { limit } from "@core/rate-limit";
 
 interface Body {
     name: string;
@@ -39,18 +40,7 @@ export const post: RouteOptions<
             },
         },
     },
-    config: {
-        /* Name-squatting is already bounded by one tag per account; this only
-         * has to make scripting many accounts slow. Kept deliberately loose
-         * because the limiter keys on IP, and a large share of players sit
-         * behind carrier-grade NAT - at 1/60s a single founder would lock out
-         * everyone else on their network, and most of those rejections would
-         * be legitimate people rather than the abuse being targeted. */
-        rateLimit: {
-            max: 5,
-            timeWindow: "60s",
-        },
-    },
+    config: { rateLimit: limit("sensitive") },
     async handler(request, response) {
         const user = request.user!;
         const {

@@ -4,6 +4,7 @@ import { NotAllowedError } from "../errors";
 import { EntityNotFoundError } from "@core/errors/api";
 import { webhook } from "@utils";
 import { notifyBanChange } from "../notify";
+import { limit } from "@core/rate-limit";
 
 export const remove: RouteOptions<
     Server,
@@ -26,6 +27,7 @@ export const remove: RouteOptions<
             },
         },
     },
+    config: { rateLimit: limit("staff") },
     async handler(request, response) {
         const { id } = request.params;
 
