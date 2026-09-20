@@ -67,7 +67,8 @@ export class SessionRepository extends BaseRepository<
             { userId },
             { orderBy: ["lastUsed", "desc"], offset: limit },
         );
-        for (const session of overflow) await this.deleteOne({ id: session.id });
+        for (const session of overflow)
+            await this.deleteOne({ id: session.id });
 
         return inserted;
     }

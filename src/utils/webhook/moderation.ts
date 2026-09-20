@@ -162,7 +162,9 @@ class ModerationWebhook extends DiscordWebhook {
         viaModerator: boolean;
     }) {
         return this.send({
-            title: viaModerator ? "Тег изменён модератором" : "Тег переименован",
+            title: viaModerator
+                ? "Тег изменён модератором"
+                : "Тег переименован",
             fields: [
                 {
                     name: viaModerator ? "Модератор" : "Владелец",

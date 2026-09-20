@@ -238,16 +238,12 @@ export function stdDev(count: number, m2: number): number | null {
  * predicts position. Close to 1 is a raster-like scan; see the same caveat
  * as `colorEntropy` about where judgement belongs.
  */
-export function trajectoryCorrelation(
-    acc: BehaviorAccumulator,
-): number | null {
+export function trajectoryCorrelation(acc: BehaviorAccumulator): number | null {
     if (acc.trajectoryN < 2) return null;
     if (acc.m2I === 0) return null;
 
-    const corrX =
-        acc.m2X === 0 ? 0 : acc.cIX / Math.sqrt(acc.m2I * acc.m2X);
-    const corrY =
-        acc.m2Y === 0 ? 0 : acc.cIY / Math.sqrt(acc.m2I * acc.m2Y);
+    const corrX = acc.m2X === 0 ? 0 : acc.cIX / Math.sqrt(acc.m2I * acc.m2X);
+    const corrY = acc.m2Y === 0 ? 0 : acc.cIY / Math.sqrt(acc.m2I * acc.m2Y);
 
     return Math.max(Math.abs(corrX), Math.abs(corrY));
 }
@@ -287,8 +283,7 @@ export function sprtVerdict(
      * and summing those independently of their order is exactly what k and
      * n already capture - no per-observation state needed beyond what
      * BehaviorAccumulator already keeps. */
-    const llr =
-        k * Math.log(p1 / p0) + (n - k) * Math.log((1 - p1) / (1 - p0));
+    const llr = k * Math.log(p1 / p0) + (n - k) * Math.log((1 - p1) / (1 - p0));
 
     const upperBound = Math.log((1 - beta) / alpha);
     const lowerBound = Math.log(beta / (1 - alpha));

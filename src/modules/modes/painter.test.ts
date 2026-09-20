@@ -175,8 +175,7 @@ describe("Painter", () => {
      * recordSystemWrite call for the same reasoning on a different write path. */
     describe("system-write recording", () => {
         function stubRecorder() {
-            const calls: { author: bigint | null; x: number; y: number }[] =
-                [];
+            const calls: { author: bigint | null; x: number; y: number }[] = [];
 
             return {
                 calls,
@@ -213,9 +212,7 @@ describe("Painter", () => {
             const painter = new Painter(canvas, 10, stats);
             painter.bind(SYSTEM_AUTHORS.infection, new Set());
 
-            expect(painter.paint([{ x: 99, y: 99, color: 0x4b2d5e }])).toBe(
-                0,
-            );
+            expect(painter.paint([{ x: 99, y: 99, color: 0x4b2d5e }])).toBe(0);
             expect(painter.paint([px(0)])).toBe(0); // decay's pixel, not overridden
 
             expect(stats.calls).toEqual([]);

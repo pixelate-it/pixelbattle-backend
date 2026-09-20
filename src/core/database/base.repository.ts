@@ -50,8 +50,7 @@ export type WhereFilter<DB, TB extends keyof DB & string> =
  * look identical.
  */
 export type InvalidationHint<DB, TB extends keyof DB & string> =
-    | readonly Selectable<DB[TB]>[]
-    | "nothing-cached";
+    readonly Selectable<DB[TB]>[] | "nothing-cached";
 
 /**
  * Kysely's `where` is deliberately not typeable as one shared shape across

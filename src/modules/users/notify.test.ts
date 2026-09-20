@@ -70,8 +70,6 @@ describe("notifyRoleChange", () => {
     });
 
     it("says nothing about a player who is not connected", () => {
-        expect(() =>
-            notifyRoleChange(PLAYER, UserRole.Admin),
-        ).not.toThrow();
+        expect(() => notifyRoleChange(PLAYER, UserRole.Admin)).not.toThrow();
     });
 });

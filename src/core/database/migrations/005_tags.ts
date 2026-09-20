@@ -102,7 +102,10 @@ export async function up(db: Kysely<any>): Promise<void> {
 }
 
 export async function down(db: Kysely<any>): Promise<void> {
-    await db.schema.alterTable("users").dropConstraint("users_tag_fk").execute();
+    await db.schema
+        .alterTable("users")
+        .dropConstraint("users_tag_fk")
+        .execute();
     await db.schema.dropTable("tag_requests").execute();
     await db.schema.dropTable("tags").execute();
 }
