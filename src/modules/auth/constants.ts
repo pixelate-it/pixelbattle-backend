@@ -19,7 +19,9 @@ const baseOptions: CookieSerializeOptions = {
 
 export const accessTokenParameters: CookieSerializeOptions = {
     ...baseOptions,
-    maxAge: 60 * 15,
+    // Seconds here, milliseconds in config - see its own note on why the
+    // conversion lives at the call sites.
+    maxAge: config.security.jwt.accessTokenTtlMs / 1000,
 };
 
 export const refreshTokenParameters: CookieSerializeOptions = {

@@ -77,7 +77,8 @@ export abstract class BaseOAuthHandler<
 
         const accessToken = this.server.jwt.sign(
             { sub: userId.toString(), sid: sid.toString() },
-            { expiresIn: "15m" },
+            // The same constant the cookie's own maxAge comes from.
+            { expiresIn: config.security.jwt.accessTokenTtlMs / 1000 },
         );
 
         this.server.log.info(
