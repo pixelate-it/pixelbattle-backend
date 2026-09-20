@@ -8,7 +8,9 @@ import {
 } from "bun:test";
 import {
     appendFile,
+    chmod,
     mkdtemp,
+    readdir,
     readFile,
     rm,
     stat,
@@ -1528,5 +1530,258 @@ describe("RecordingService canvas corner", () => {
         expect(second.minY).toBe(4);
         expect(second.getColor(4, 4)).toBe(0x00ff00);
         expect(second.contains(0, 0)).toBe(false);
+    });
+});
+
+describe("RecordingService file handling", () => {
+    afterEach(() => setSystemTime());
+
+    /**
+     * Makes the recording's next write put half of itself on disk and then
+     * answer with `outcome` - which either throws, or returns what to report.
+     * Only that one write is torn; the file handle is otherwise untouched, so
+     * a retry goes through the real thing.
+     */
+    function tearNextWrite(
+        recording: RecordingService,
+        outcome: (written: number) => { bytesWritten: number } | never,
+    ) {
+        const file = (
+            recording as unknown as {
+                file: {
+                    write(
+                        buf: Buffer,
+                        offset: number,
+                        length: number,
+                        position: number,
+                    ): Promise<{ bytesWritten: number }>;
+                };
+            }
+        ).file;
+        const realWrite = file.write.bind(file);
+
+        /* `position` is passed on exactly as it came - absent when the writer
+         * leans on the handle's own offset, which is then advanced by the torn
+         * bytes the way a real partial write advances it. */
+        file.write = async (buf, offset, _length, position) => {
+            file.write = realWrite;
+
+            const half = buf.byteLength >> 1;
+            await realWrite(buf, offset ?? 0, half, position);
+
+            return outcome(half);
+        };
+    }
+
+    /* A name is the creation time in milliseconds, opened for append - so two
+     * rolls inside one of them used to write a second header, with another
+     * game's id, into the first one's recording. */
+    test("two rolls in one millisecond get two files, newest last", async () => {
+        setSystemTime(new Date("2026-07-26T12:00:00.000Z"));
+
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas, { gameId: 1n });
+        const first = recording.filename!;
+
+        await recording.roll(meta({ gameId: 2n }));
+        const second = recording.filename!;
+
+        expect(second).not.toBe(first);
+        // Still sorts as newest, which is what boot picks the file by.
+        expect(parseInt(second)).toBeGreaterThan(parseInt(first));
+
+        for (const name of [first, second])
+            expect(
+                (await chunks(dir, name)).filter((chunk) => chunk.header),
+            ).toHaveLength(1);
+    });
+
+    /* A write that fails can still have put part of itself on disk, and the
+     * retry appends behind it - into a chunk no reader can step over. */
+    test("a failed write is cut back, so the retry lands on a boundary", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+
+        canvas.setPixel({ x: 1, y: 1, color: 0xff0000, author: 7n, tag: null });
+        await canvas.flush();
+
+        // Half the chunk reaches the disk, then the disk gives up.
+        tearNextWrite(recording, () => {
+            throw new Error("no space left on device");
+        });
+
+        canvas.setPixel({ x: 2, y: 2, color: 0x00ff00, author: 7n, tag: null });
+        await expect(canvas.flush()).rejects.toThrow("no space left");
+
+        // The ids went back for the next tick, exactly as they always did.
+        await canvas.flush();
+
+        const filename = recording.filename!;
+        const length = recording.length;
+        await recording.close();
+
+        const buffer = await readFile(join(dir, filename));
+
+        /* Every byte is inside a whole chunk, and the file is exactly as long
+         * as the writer says: a hole where the torn bytes were cut away would
+         * make it longer, and read as a zero length prefix - corruption. */
+        expect(buffer.length).toBe(length);
+        expect(frameEnds(buffer).at(-1)).toBe(buffer.length);
+        expect(buffer.includes(Buffer.alloc(8))).toBe(false);
+
+        const changes = (await chunks(dir, filename))
+            .filter((chunk) => chunk.delta)
+            .flatMap((chunk) => chunk.delta!.changes ?? []);
+
+        expect(changes.map((change) => change.x)).toEqual([1, 2]);
+    });
+
+    test("a write that comes up short is a failure too", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+
+        // Reports success for half of what it was given.
+        tearNextWrite(recording, (written) => ({ bytesWritten: written }));
+
+        canvas.setPixel({ x: 1, y: 1, color: 0xff0000, author: 7n, tag: null });
+        await expect(canvas.flush()).rejects.toThrow("short write");
+        await canvas.flush();
+
+        const filename = recording.filename!;
+        const length = recording.length;
+        await recording.close();
+
+        const buffer = await readFile(join(dir, filename));
+
+        expect(buffer.length).toBe(length);
+        expect(frameEnds(buffer).at(-1)).toBe(buffer.length);
+        expect(buffer.includes(Buffer.alloc(8))).toBe(false);
+    });
+
+    /* A directory it cannot read is not a directory with nothing in it.
+     * Treated as the second, boot rolled a fresh file and the season's real
+     * recording became an orphan. */
+    test("refuses to boot when the recordings directory cannot be read", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+        await recording.close();
+
+        const before = await only(dir);
+
+        await chmod(dir, 0o300);
+
+        try {
+            await expect(
+                RecordingService.create(makeCanvas(4, 4), logger, meta()),
+            ).rejects.toThrow();
+        } finally {
+            await chmod(dir, 0o755);
+        }
+
+        expect(await only(dir)).toEqual(before);
+    });
+
+    test("boot removes what an interrupted snapshot or rewrite left behind", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+        const name = recording.filename!;
+        await recording.close();
+
+        const strays = [
+            `${name}.recover.1786000000000`,
+            `${name}.compacting.1786000000000-1`,
+        ];
+        const keep = [`${name}.pre-rollback-1786000000000-1`, "notes.txt"];
+
+        for (const file of [...strays, ...keep])
+            await writeFile(join(dir, file), "x");
+
+        await attach(makeCanvas(4, 4));
+
+        const left = await readdir(dir);
+
+        for (const file of strays) expect(left).not.toContain(file);
+        for (const file of keep) expect(left).toContain(file);
+    });
+
+    /* A chunk holds up to SNAPSHOT_PIXELS, and appending that many with a
+     * spread throws past the engine's argument limit - measured between
+     * 600,000 and 700,000 on Bun 1.4.2. The error was not one the reader turns
+     * into "no snapshot", so it stopped the boot. */
+    test("reads a snapshot chunk too large to spread", async () => {
+        const WIDTH = 1000;
+        const PIXELS = 700_000;
+
+        const previous = config.recording.snapshotMs;
+        config.recording.snapshotMs = 1;
+        setSystemTime(new Date("2026-07-26T15:00:00.000Z"));
+
+        try {
+            const first = makeCanvas(WIDTH, 1000);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 0,
+                y: 0,
+                color: 0xff0000,
+                author: 1n,
+                tag: null,
+            });
+            await first.flush();
+
+            setSystemTime(new Date("2026-07-26T15:01:00.000Z"));
+            first.setPixel({
+                x: 1,
+                y: 0,
+                color: 0x00ff00,
+                author: 1n,
+                tag: null,
+            });
+            await first.flush();
+
+            // Before close(), which forgets the name.
+            const path = join(dir, one.filename! + ".recover");
+            await one.close();
+
+            // Swap the snapshot's contents for one enormous chunk.
+            const buffer = await readFile(path);
+            const kept: Buffer[] = [];
+
+            let offset = 0;
+            while (offset + 4 <= buffer.length) {
+                const length = buffer.readUInt32BE(offset);
+                const chunk = RecoverChunk.decode(
+                    buffer.subarray(offset + 4, offset + 4 + length),
+                );
+
+                if (!chunk.contents)
+                    kept.push(
+                        Buffer.from(
+                            buffer.subarray(offset, offset + 4 + length),
+                        ),
+                    );
+
+                offset += 4 + length;
+            }
+
+            const pixels = Array.from({ length: PIXELS }, (_, i) => ({
+                x: i % WIDTH,
+                y: Math.floor(i / WIDTH),
+                color: 0x123456,
+            }));
+            const body = RecoverChunk.encode({ contents: { pixels } }).finish();
+            const frame = Buffer.allocUnsafe(4 + body.byteLength);
+            frame.writeUInt32BE(body.byteLength);
+            frame.set(body, 4);
+
+            await writeFile(path, Buffer.concat([...kept, frame]));
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.getColor(999, 699)).toBe(0x123456);
+        } finally {
+            config.recording.snapshotMs = previous;
+        }
     });
 });

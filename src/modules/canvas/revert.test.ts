@@ -91,9 +91,16 @@ const px = (x: number, y: number, color: number, author: bigint) => ({
  * test uses to land a "bystander" placement exactly between the plan being
  * computed and the write that acts on it.
  */
-function makeCanvas(onExclusive?: (call: number) => void) {
+function makeCanvas(
+    onExclusive?: (call: number) => void,
+    /* Fires once the task of the given `exclusive()` call has finished - for
+     * the first call, that is the moment the flush is done and the offset the
+     * plan is measured at is fixed. */
+    afterExclusive?: (call: number) => void,
+) {
     const colors = new Map<number, number>();
     const metas = new Map<number, PixelMeta>();
+    const watchers = new Set<Set<number>>();
     let exclusiveCalls = 0;
 
     const paint = (
@@ -124,11 +131,34 @@ function makeCanvas(onExclusive?: (call: number) => void) {
         }) => paint(pixel.x, pixel.y, pixel.color, pixel.author),
         flush: async () => {},
         exclusive: async <T>(task: () => Promise<T> | T) => {
-            exclusiveCalls++;
-            onExclusive?.(exclusiveCalls);
-            return task();
+            const call = ++exclusiveCalls;
+            onExclusive?.(call);
+
+            const result = await task();
+
+            afterExclusive?.(call);
+
+            return result;
         },
-        _paint: paint,
+        watchWrites: () => {
+            const keys = new Set<number>();
+            watchers.add(keys);
+
+            return { keys, stop: () => void watchers.delete(keys) };
+        },
+        /* A player placing a pixel, as opposed to the revert's own write:
+         * only this is something `watchWrites` reports. */
+        _paint: (
+            x: number,
+            y: number,
+            color: number,
+            author: bigint | null,
+        ) => {
+            paint(x, y, color, author);
+
+            for (const keys of watchers) keys.add(pack(x, y));
+        },
+        _watching: () => watchers.size,
         _colors: colors,
         _metas: metas,
     };
@@ -317,10 +347,10 @@ describe("revertPixels", () => {
      */
     describe("heat", () => {
         const withStats = (canvas: object) => {
-            const replaced: (readonly [number, number])[][] = [];
+            const subtracted: (readonly [number, number])[][] = [];
 
             return {
-                replaced,
+                subtracted,
                 app: {
                     canvas,
                     ...RUNNING,
@@ -328,32 +358,31 @@ describe("revertPixels", () => {
                         live: {
                             record: () => {},
                             recordSystemWrite: () => {},
-                            replaceWindows: (
+                            subtractWindows: (
                                 counts: Iterable<readonly [number, number]>,
-                            ) => replaced.push([...counts]),
+                            ) => subtracted.push([...counts]),
                         },
                     },
                 } as unknown as FastifyInstance,
             };
         };
 
-        test("cools the map to what the recording would have held without the reverted work", async () => {
+        /* Only a rewrite takes windows out of the file, so only a rewrite has
+         * anything to take off the map. This revert appends its repair and
+         * leaves the placements in the recording - and the next boot counts
+         * them again, so cooling the map here would have it warm back up. The
+         * compacting path is covered in compact.test.ts, which has a real
+         * recording to rewrite. */
+        test("leaves the map alone when the recording was not rewritten", async () => {
             const filename = await writeRecording("1.mltn", [
                 { at: NOW - 120_000, changes: [px(1, 1, 0x112233, HUMAN)] },
                 { at: NOW, changes: [px(1, 1, 0x000000, BOT)] },
-                { at: NOW, changes: [px(2, 2, 0x000000, BOT)] },
             ]);
-            const { replaced, app } = withStats(makeCanvas());
+            const { subtracted, app } = withStats(makeCanvas());
 
             await revertPixels(app, BOT, CUTOFF, filename, true);
 
-            expect(replaced).toHaveLength(1);
-
-            const counts = new Map(replaced[0]!);
-
-            // The human's own window survives; neither of the bot's does.
-            expect(counts.get(pack(1, 1))).toBe(1);
-            expect(counts.has(pack(2, 2))).toBe(false);
+            expect(subtracted).toHaveLength(0);
         });
 
         test("leaves the map alone when only counting", async () => {
@@ -361,11 +390,132 @@ describe("revertPixels", () => {
                 { at: NOW - 120_000, changes: [px(1, 1, 0x112233, HUMAN)] },
                 { at: NOW, changes: [px(1, 1, 0x000000, BOT)] },
             ]);
-            const { replaced, app } = withStats(makeCanvas());
+            const { subtracted, app } = withStats(makeCanvas());
 
             await revertPixels(app, BOT, CUTOFF, filename, false);
 
-            expect(replaced).toHaveLength(0);
+            expect(subtracted).toHaveLength(0);
+        });
+    });
+
+    /**
+     * The plan is a replay of the file up to the offset measured when the
+     * flush finished, and it ends - seconds later, on a real season - by
+     * comparing the live canvas against that replay. A placement made in
+     * between is on the canvas and in no file the plan read, so it looked like
+     * one more difference to undo; and since the plan records what the canvas
+     * showed when it compared, the write-side check found it unchanged and let
+     * the older state through over it.
+     */
+    describe("placements made while the plan was being built", () => {
+        const recordingWithBot = () =>
+            writeRecording("1.mltn", [
+                { at: NOW - 120_000, changes: [px(1, 1, 0x112233, HUMAN)] },
+                { at: NOW, changes: [px(1, 1, 0x000000, BOT)] },
+            ]);
+
+        test("a player's placement after the flush is left standing", async () => {
+            const filename = await recordingWithBot();
+
+            const canvas = makeCanvas(undefined, (call) => {
+                // The flush is done, `until` is fixed: from here on a
+                // placement is in no file the plan will read.
+                if (call === 1) canvas._paint(1, 1, 0xabcdef, 5n);
+            });
+            canvas._paint(1, 1, 0x000000, BOT);
+            const app = { canvas, ...RUNNING } as unknown as FastifyInstance;
+
+            const outcome = await revertPixels(
+                app,
+                BOT,
+                CUTOFF,
+                filename,
+                true,
+            );
+
+            expect(outcome).toEqual({
+                pixels: 0,
+                applied: true,
+                removed: null,
+            });
+            expect(canvas._colors.get(pack(1, 1))).toBe(0xabcdef);
+            expect(canvas._metas.get(pack(1, 1))?.author).toBe(5n);
+        });
+
+        test("is not counted in the plan either", async () => {
+            const filename = await recordingWithBot();
+
+            const canvas = makeCanvas(undefined, (call) => {
+                if (call === 1) canvas._paint(1, 1, 0xabcdef, 5n);
+            });
+            canvas._paint(1, 1, 0x000000, BOT);
+            const app = { canvas, ...RUNNING } as unknown as FastifyInstance;
+
+            // The count a moderator sees is what applying would do.
+            const outcome = await revertPixels(
+                app,
+                BOT,
+                CUTOFF,
+                filename,
+                false,
+            );
+
+            expect(outcome.pixels).toBe(0);
+        });
+
+        test("a placement before the revert began still counts as damage", async () => {
+            const filename = await recordingWithBot();
+
+            const canvas = makeCanvas();
+            canvas._paint(1, 1, 0x000000, BOT);
+            const app = { canvas, ...RUNNING } as unknown as FastifyInstance;
+
+            const outcome = await revertPixels(
+                app,
+                BOT,
+                CUTOFF,
+                filename,
+                true,
+            );
+
+            expect(outcome.pixels).toBe(1);
+            expect(canvas._colors.get(pack(1, 1))).toBe(0x112233);
+        });
+
+        test("stops watching once the revert is over, however it ends", async () => {
+            const filename = await recordingWithBot();
+
+            const canvas = makeCanvas();
+            canvas._paint(1, 1, 0x000000, BOT);
+
+            await revertPixels(
+                { canvas, ...RUNNING } as unknown as FastifyInstance,
+                BOT,
+                CUTOFF,
+                filename,
+                true,
+            );
+            expect(canvas._watching()).toBe(0);
+
+            // A refusal is an ending too.
+            const before = config.moderation.rollback.maxPixels;
+            config.moderation.rollback.maxPixels = -1;
+
+            try {
+                await expect(
+                    revertPixels(
+                        { canvas, ...RUNNING } as unknown as FastifyInstance,
+                        BOT,
+                        CUTOFF,
+                        filename,
+                        true,
+                    ),
+                ).rejects.toThrow();
+            } finally {
+                config.moderation.rollback.maxPixels = before;
+            }
+
+            expect(canvas._watching()).toBe(0);
         });
     });
 });

@@ -58,7 +58,15 @@ import { invalidateReplaySession } from "./replay";
  * does not check this lays out a whole season wrong and renders it without
  * complaint. `molten`'s ReadHeader refuses a version it does not know, and
  * v10 -> v11 is the same shape of break: an older file's absent offset decodes
- * as a valid 0, so every undated pixel would claim the flush as its own. */
+ * as a valid 0, so every undated pixel would claim the flush as its own.
+ *
+ * What a bump costs a season that is running when it deploys: `recover()`
+ * refuses the file before it has applied anything - the snapshot beside it is
+ * not consulted either - so the boot rolls a fresh recording, the canvas comes
+ * up blank, and the old file is left in the directory as an orphan that
+ * nothing reads. That is the right answer to a file this build cannot
+ * interpret, and the wrong one to learn about after the deploy: convert the
+ * running season (or wait for a season boundary) *before* shipping a bump. */
 const FORMAT_VERSION = 11;
 
 const EXTENSION = ".mltn";
@@ -83,7 +91,7 @@ const RECOVER_SUFFIX = ".recover";
  * them. */
 const PRE_ROLLBACK_SUFFIX = ".pre-rollback-";
 
-/* Pixels per keyframe chunk in a snapshot. A PixelData runs to ~34 bytes, so
+/* Pixels per contents chunk in a snapshot. A SnapshotPixel runs to ~34 bytes, so
  * this is a comfortable fraction of the 64 MiB every reader here caps a chunk
  * at - the point being that a canvas is split rather than refused, so the
  * ceiling never becomes a bound on how large a canvas may be. */
@@ -265,6 +273,7 @@ export class RecordingService {
 
     private async init(meta: RecordingMeta) {
         await mkdir(config.recording.dir, { recursive: true });
+        await this.sweepStrays();
 
         const lastFile = await this.findLastRecording(EXTENSION);
 
@@ -304,6 +313,27 @@ export class RecordingService {
     }
 
     /**
+     * Removes what an interrupted snapshot or compaction left behind.
+     *
+     * Both write to a temporary name and rename it into place, so a process
+     * that dies in between leaves the temporary file behind - and nothing ever
+     * looks at it again, since each attempt mints its own name. At boot
+     * nothing is writing, so anything of that shape is safe to delete: it is a
+     * cache that was never finished, or a rewrite that never replaced the
+     * original (which is untouched, by design).
+     */
+    private async sweepStrays() {
+        const stray = /^\d+\.mltn\.(recover\.\d+|compacting\.\d+-\d+)$/;
+
+        for await (const entry of await opendir(config.recording.dir)) {
+            if (!stray.test(entry.name)) continue;
+
+            this.logger.warn({ file: entry.name }, "recording.stray_removed");
+            await rm(join(config.recording.dir, entry.name), { force: true });
+        }
+    }
+
+    /**
      * Drops a partially-written trailing chunk, so the file ends on a record
      * boundary and can be appended to.
      */
@@ -326,10 +356,9 @@ export class RecordingService {
     public async roll(meta: RecordingMeta): Promise<string> {
         await this.close();
 
-        const filename = `${Date.now()}${EXTENSION}`;
-        const filepath = join(config.recording.dir, filename);
+        const { handle, filename } = await this.createFile();
 
-        this.file = await open(filepath, "a");
+        this.file = handle;
         this.filename = filename;
 
         // Per file, not per process - this one starts empty.
@@ -378,6 +407,36 @@ export class RecordingService {
         return filename;
     }
 
+    /**
+     * Creates the file a new recording is written to, under a name nothing else
+     * has.
+     *
+     * The name is the creation time in milliseconds, which is what
+     * `findLastRecording` orders by - so it has to be unique *and* still sort
+     * as newest. It used to be opened with `"a"`, which happily adopts a file
+     * that is already there: two rolls inside one millisecond (a frozen test
+     * clock, or a boot that rejects a file and a season that starts straight
+     * after) wrote a second header, with a second game's id, into the first
+     * one's recording. `"wx"` refuses an existing name instead, and the loop
+     * moves on to the next millisecond, which keeps the ordering honest.
+     */
+    private async createFile() {
+        let stamp = Date.now();
+
+        for (;;) {
+            const filename = `${stamp}${EXTENSION}`;
+            const filepath = join(config.recording.dir, filename);
+
+            try {
+                return { handle: await open(filepath, "wx"), filename };
+            } catch (err) {
+                if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+
+                stamp++;
+            }
+        }
+    }
+
     private async findLastRecording(extension: string): Promise<string | null> {
         try {
             const dir = await opendir(config.recording.dir);
@@ -404,24 +463,33 @@ export class RecordingService {
             }
 
             return last;
-        } catch {
-            return null;
+        } catch (err) {
+            /* Only "there is no directory" means "there is no recording".
+             * Every other failure - permissions, a descriptor limit, an error
+             * halfway through the listing - used to read the same way, and the
+             * caller's answer to "no recording" is to roll a fresh one: the
+             * season's real file became an orphan and the empty one the newest
+             * thing in the directory. A boot that cannot tell what is on disk
+             * should stop, not guess. */
+            if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+
+            throw err;
         }
     }
 
     /**
      * Streams the file and applies every chunk to the canvas in order.
      *
-     * With periodic keyframes gone a recording is one header, one sizing
-     * keyframe, one keyframe per resize, and deltas for everything else - so
-     * there is nothing to skip ahead to and replaying the whole log *is* the
-     * cheapest correct recovery. Applying as we read also means no
-     * accumulator: the previous implementation buffered every delta in memory
-     * so it could drop them if a later keyframe showed up.
+     * A recording is one header, one opening `Resize`, a `Resize` per change of
+     * window, and deltas for everything else - so the log itself has nothing
+     * to skip ahead to, and replaying it is the cheapest correct recovery
+     * unless a snapshot beside it says where to pick up. Applying as we read
+     * also means no accumulator: nothing later in the file can take back what
+     * an earlier chunk said, so nothing has to be held in case it does.
      *
-     * The recording is authoritative for canvas size here. A season may have
+     * The recording is authoritative for the window here. A season may have
      * been expanded since it started, so the size in the database is only a
-     * starting point; the last resize keyframe in the file is the truth.
+     * starting point; the last `Resize` in the file is the truth.
      */
     private async recover(
         filepath: string,
@@ -514,7 +582,20 @@ export class RecordingService {
                 if (!consulted) {
                     consulted = true;
 
-                    const snapshot = await this.applySnapshot(filepath);
+                    /* Every failure is a cache miss, including the ones nobody
+                     * thought of: the design is that a snapshot can make a boot
+                     * faster and cannot make one fail, so an exception out of
+                     * reading one is answered with the full replay below. */
+                    const snapshot = await this.applySnapshot(filepath).catch(
+                        (err) => {
+                            this.logger.warn(
+                                { err, file: basename(filepath) },
+                                "recording.snapshot_unreadable",
+                            );
+
+                            return null;
+                        },
+                    );
 
                     if (snapshot) {
                         resumeAt = snapshot.offset;
@@ -619,18 +700,20 @@ export class RecordingService {
         }
 
         if (!sized) {
-            /* molten's format.ReadHeader refuses such a file too, so nothing
-             * may be appended to it - roll a fresh recording instead of
-             * extending one no renderer will ever read.
+            /* No `Resize` ever established a window, so molten's
+             * format.ReadHeader refuses this file too, and nothing may be
+             * appended to it - roll a fresh recording instead of extending one
+             * no renderer will ever read.
              *
              * Unlike the game_id rejection above, this one is decided at the
-             * *end* of the replay, so the canvas is already holding whatever
-             * the file described. That is deliberate and it is what carries a
-             * pre-v5 season across: the fresh recording opens with a keyframe
-             * of the canvas as it stands, so the artwork survives even though
-             * its history does not. Resetting here instead would blank a
-             * running season on the first boot after this file became
-             * unreadable. */
+             * *end* of the replay, so the canvas may already hold whatever
+             * deltas the file carried. The fresh recording does not restate
+             * them - a recording has no chunk that could, since keyframes went
+             * at v9 - so they live in memory until the next snapshot writes
+             * them beside the new file. With the version gate in front, a file
+             * that reaches this is one that lost everything after its header,
+             * so there is nothing of value in the canvas to lose. The log key
+             * keeps its old name so an alert written against it still fires. */
             this.logger.error(
                 { file: basename(filepath) },
                 "recording.recover_missing_initial_keyframe",
@@ -960,6 +1043,8 @@ export class RecordingService {
 
         this.snapshotAt = timestamp;
 
+        const temporary = `${this.recoverPath(path)}.${timestamp}`;
+
         try {
             const chunks: Uint8Array[] = [
                 RecoverChunk.encode({
@@ -1035,8 +1120,6 @@ export class RecordingService {
                 return buf;
             });
 
-            const temporary = `${this.recoverPath(path)}.${timestamp}`;
-
             await Bun.write(temporary, new Blob(framed));
             await rename(temporary, this.recoverPath(path));
 
@@ -1049,6 +1132,9 @@ export class RecordingService {
                 { err, file: this.filename },
                 "recording.snapshot_failed",
             );
+
+            // Whatever got as far as being written is of no use to anyone.
+            await rm(temporary, { force: true }).catch(() => {});
         }
     }
 
@@ -1145,7 +1231,16 @@ export class RecordingService {
                     minY: chunk.resize.minY ?? 0,
                 };
 
-            if (chunk.contents) pixels.push(...(chunk.contents.pixels ?? []));
+            /* A loop, not `push(...pixels)`: a chunk carries up to
+             * `SNAPSHOT_PIXELS` of them, and spreading that many arguments
+             * works only until the engine's argument limit - measured on Bun
+             * 1.4.2 it throws somewhere between 600,000 and 700,000, against a
+             * chunk of 500,000. The `RangeError` is not one of the failures
+             * this reader turns into "no snapshot", so it took the boot down
+             * with it. */
+            if (chunk.contents)
+                for (const pixel of chunk.contents.pixels ?? [])
+                    pixels.push(pixel);
         }
 
         if (
@@ -1365,11 +1460,12 @@ export class RecordingService {
      * plan never saw and the live canvas still shows - filtering it would put
      * the file and the canvas into disagreement that only a restart reveals.
      *
-     * Two phases, so a moderation action does not freeze the game for as long
-     * as it takes to rewrite a season. The filtered prefix is written to a
-     * temporary file with nothing locked, since the bytes it reads can no
-     * longer change; only the tail copy and the swap need the caller to be
-     * holding the canvas, and those are a copy and two renames.
+     * One pass over the file into a temporary one, then a swap. Placements are
+     * not held up for it - `setPixel` never takes the canvas lock - but the
+     * caller is holding the canvas' queue throughout, so a flush waits for the
+     * rewrite and a long one is a late flush rather than a stalled game.
+     * Everything past `until` is copied through as it is, so nothing has to be
+     * read a second time.
      *
      * Throws rather than half-applying. Every failure path leaves the original
      * file in place and untouched, which is what makes it safe to call before
@@ -1506,6 +1602,21 @@ export class RecordingService {
 
         await handle.close();
 
+        /* The snapshot describes byte offsets in the file that is about to be
+         * replaced, and it goes *first*.
+         *
+         * It used to be deleted after the swap, which left a window - a crash
+         * between the rename and the delete - where the new file sat beside a
+         * snapshot naming offsets that only ever meant something in the old
+         * one. `isChunkBoundary` would probe the new file at the old offset,
+         * and an offset that happens to land on a boundary there passes:
+         * restoring a canvas from before the rollback and replaying only what
+         * came after it. Deleted rather than rewritten, because a cache is
+         * allowed to simply not be there - so deleting it too early costs
+         * nothing if the swap then fails, and deleting it too late can cost a
+         * rolled-back canvas. */
+        await rm(this.recoverPath(filepath), { force: true }).catch(() => {});
+
         /* A hard link, not a rename, for the archive copy: it adds a second
          * name for the same content without ever touching `filepath` itself,
          * so a concurrent reader elsewhere - a mode being switched off, a
@@ -1559,14 +1670,6 @@ export class RecordingService {
          * the rename, closes that window instead of leaving it to whatever
          * the caller happens to do once this promise settles. */
         invalidateReplaySession(this.filename);
-
-        /* The snapshot describes byte offsets in a file that no longer exists.
-         * Left in place it is worse than useless: `isChunkBoundary` would
-         * probe the *new* file at the old offset, and an offset that happens to
-         * land on a boundary there passes - restoring a canvas from before the
-         * rollback and replaying only what came after it. Deleted rather than
-         * rewritten, because a cache is allowed to simply not be there. */
-        await rm(this.recoverPath(filepath), { force: true }).catch(() => {});
 
         /* Reopened because the handle still points at the file that was
          * renamed away - an append through it would land in the archive copy
@@ -1622,13 +1725,72 @@ export class RecordingService {
         buf.writeUInt32BE(data.byteLength);
         buf.set(data, 4);
 
-        await this.file.write(buf);
+        try {
+            /* At an explicit position, `writtenBytes`, and not wherever the
+             * handle thinks it is. Cutting a torn write back with `truncate`
+             * moves the end of the file but not the handle's own offset, and
+             * Bun's append handle does not lean on `O_APPEND` to make up the
+             * difference: the next write landed past the cut, leaving a hole of
+             * zeros - a length prefix of 0, which every reader treats as
+             * corruption - in front of the retried chunk. `writtenBytes` is
+             * exactly where the file ends, which is the one place a chunk is
+             * allowed to go. */
+            const { bytesWritten } = await this.file.write(
+                buf,
+                0,
+                buf.byteLength,
+                this.writtenBytes,
+            );
+
+            /* `write` is allowed to take less than it was given, and a full
+             * disk is exactly when it does. Treated as the failure it is,
+             * because a chunk that is short on disk is a length prefix promising
+             * bytes that are not there. */
+            if (bytesWritten !== buf.byteLength)
+                throw new Error(
+                    `short write: ${bytesWritten} of ${buf.byteLength} bytes`,
+                );
+        } catch (err) {
+            await this.discardPartialWrite();
+            throw err;
+        }
 
         /* Counted here and nowhere else: a snapshot names a byte offset, and
          * it has to be a chunk boundary. The framing is self-delimiting
          * forwards only, so an offset landing mid-chunk decodes garbage rather
          * than failing. */
         this.writtenBytes += buf.byteLength;
+    }
+
+    /**
+     * Cuts the file back to the last chunk that was written whole.
+     *
+     * A write that fails - or comes up short - can still have put some of its
+     * bytes on disk. The caller's answer to the failure is to try again on the
+     * next tick, and the retry appends: behind those bytes, which no reader can
+     * step over. The framing is self-delimiting forwards only, so a torn chunk
+     * is a wall, and `init()` cuts a file back to wherever the replay stopped -
+     * so one full disk cost the whole season *after* the tear, at the next
+     * boot, with everything in between looking fine.
+     *
+     * `writtenBytes` is exact - it is how a snapshot names a chunk boundary -
+     * so it is also where the file has to end. If even this fails there is no
+     * safe place to append to any more, and the handle is dropped: writes then
+     * refuse loudly (`chunk_dropped_no_file_handle`) instead of burying the
+     * tail.
+     */
+    private async discardPartialWrite() {
+        try {
+            await this.file?.truncate(this.writtenBytes);
+        } catch (err) {
+            this.logger.error(
+                { err, file: this.filename, keep: this.writtenBytes },
+                "recording.truncate_after_failed_write_failed",
+            );
+
+            await this.file?.close().catch(() => {});
+            this.file = null;
+        }
     }
 
     /**

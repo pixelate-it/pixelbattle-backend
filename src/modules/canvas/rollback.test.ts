@@ -397,23 +397,19 @@ describe("planRollback", () => {
         expect((await plan(events, BOT)).restore).toEqual([]);
     });
 
-    describe("heat", () => {
-        /* The counts the heat map is rebuilt from - one per delta chunk that
-         * mentioned the coordinate, which is what LiveStats.recordWindow
-         * counts live and what seed() reproduces from the file. */
-        test("counts a window per delta, and none for what is being reverted", async () => {
+    describe("omittedWindows", () => {
+        /* What the heat map has to give back: one flush window per delta chunk
+         * that mentioned the coordinate *because of* a placement being
+         * reverted, which is what LiveStats.recordWindow added live and what a
+         * replay of the rewritten file will no longer count. */
+        test("counts a window per reverted placement, and none for anyone else's", async () => {
             const events: RecordingEvent[] = [
                 {
                     type: "delta",
                     at: CUTOFF - 60_000,
                     changes: [px(1, 1, 0xff0000, HUMAN)],
                 },
-                {
-                    type: "delta",
-                    at: CUTOFF - 30_000,
-                    changes: [px(1, 1, 0x00ff00, HUMAN)],
-                },
-                // Both inside the window, so neither counts.
+                // Inside the window: two chunks on one coordinate, one on another.
                 {
                     type: "delta",
                     at: CUTOFF + 10_000,
@@ -422,45 +418,64 @@ describe("planRollback", () => {
                 {
                     type: "delta",
                     at: CUTOFF + 20_000,
-                    changes: [px(2, 2, 0x000000, BOT)],
+                    changes: [px(1, 1, 0x111111, BOT), px(2, 2, 0x000000, BOT)],
+                },
+                // Somebody else on the same coordinate is not the offender's.
+                {
+                    type: "delta",
+                    at: CUTOFF + 30_000,
+                    changes: [px(1, 1, 0x00ff00, HUMAN)],
                 },
             ];
 
-            const heat = new Map((await plan(events, BOT)).heat());
+            const omitted = new Map((await plan(events, BOT)).omittedWindows());
 
-            expect(heat.get(pack(1, 1))).toBe(2);
-            // Only the offender ever touched it, and only inside the window.
-            expect(heat.has(pack(2, 2))).toBe(false);
+            expect(omitted.get(pack(1, 1))).toBe(2);
+            expect(omitted.get(pack(2, 2))).toBe(1);
+            expect(omitted.size).toBe(2);
         });
 
-        /* Same rule the map itself follows: a cut destroys the pixel, so it
-         * destroys what was counted against it. */
-        test("drops what a cut put outside the canvas", async () => {
+        test("names nothing for an offender with no placements in the window", async () => {
             const events: RecordingEvent[] = [
                 {
                     type: "delta",
                     at: CUTOFF - 60_000,
-                    changes: [px(1, 1, 0xff0000, HUMAN)],
+                    changes: [px(1, 1, 0xff0000, BOT)],
+                },
+            ];
+
+            expect([...(await plan(events, BOT)).omittedWindows()]).toEqual([]);
+        });
+
+        /* Same rule the map itself follows: a cut destroys the pixel, so it
+         * destroys what was counted against it - and there is nothing left
+         * for a rewrite to take back. */
+        test("drops what a cut put outside the canvas", async () => {
+            const events: RecordingEvent[] = [
+                {
+                    type: "delta",
+                    at: CUTOFF + 10_000,
+                    changes: [px(1, 1, 0x000000, BOT)],
                 },
                 {
                     type: "delta",
-                    at: CUTOFF - 50_000,
-                    changes: [px(3, 3, 0xff0000, HUMAN)],
+                    at: CUTOFF + 20_000,
+                    changes: [px(3, 3, 0x000000, BOT)],
                 },
                 {
                     type: "resize",
                     minX: 2,
                     minY: 2,
-                    at: CUTOFF - 40_000,
+                    at: CUTOFF + 30_000,
                     width: 2,
                     height: 2,
                 },
             ];
 
-            const heat = new Map((await plan(events, BOT)).heat());
+            const omitted = new Map((await plan(events, BOT)).omittedWindows());
 
-            expect(heat.has(pack(1, 1))).toBe(false);
-            expect(heat.get(pack(3, 3))).toBe(1);
+            expect(omitted.has(pack(1, 1))).toBe(false);
+            expect(omitted.get(pack(3, 3))).toBe(1);
         });
     });
 
@@ -521,5 +536,60 @@ describe("planRollback", () => {
         // Stopped partway through the offender's own placements rather than
         // consuming every event in the stream first.
         expect(yielded).toBeLessThan(full.length);
+    });
+
+    /* The count that bails out early has to be one the finished plan cannot
+     * come in under. `touched.size` was not: a coordinate the offender painted
+     * and somebody else painted over afterwards needs nothing restored, so five
+     * of them refused a plan that had nothing to do. Only a coordinate still
+     * showing the offender's pixel is certain to be in it. */
+    test("does not count what other players have since painted over towards maxPixels", async () => {
+        const events: RecordingEvent[] = [
+            ...Array.from({ length: 5 }, (_, i) => ({
+                type: "delta" as const,
+                at: CUTOFF + i * 1000,
+                changes: [px(i, 0, 0x000000, BOT)],
+            })),
+            // Every one of them painted over, so the live canvas is clean.
+            ...Array.from({ length: 5 }, (_, i) => ({
+                type: "delta" as const,
+                at: CUTOFF + 10_000 + i * 1000,
+                changes: [px(i, 0, 0x00ff00, HUMAN)],
+            })),
+        ];
+
+        const { restore } = await plan(events, BOT, undefined);
+
+        // (`plan` builds the live canvas by playing every event, so it holds
+        // the players' work, not the offender's.)
+        const capped = await planRollback(
+            stream([OPENING, ...events]),
+            BOT,
+            CUTOFF,
+            liveFrom([OPENING, ...events]),
+            2,
+        );
+
+        expect(restore).toEqual([]);
+        expect(capped.restore).toEqual([]);
+    });
+
+    test("counts the coordinates still showing the offender's pixel, and says how many", async () => {
+        const events: RecordingEvent[] = Array.from({ length: 5 }, (_, i) => ({
+            type: "delta" as const,
+            at: CUTOFF + i * 1000,
+            changes: [px(i, 0, 0x000000, BOT)],
+        }));
+
+        const error = await planRollback(
+            stream([OPENING, ...events]),
+            BOT,
+            CUTOFF,
+            liveFrom([OPENING, ...events]),
+            2,
+        ).catch((err) => err);
+
+        // Bailed on the first coordinate past the cap, not on the last.
+        expect(error.data).toEqual({ matched: 3, max: 2 });
     });
 });

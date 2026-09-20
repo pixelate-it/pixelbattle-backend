@@ -298,3 +298,105 @@ describe("readRecording with an end bound", () => {
         expect(defects).toEqual([]);
     });
 });
+
+/* A block is READ_BLOCK_SIZE (1 MiB) and a chunk is not bounded by it - a
+ * whole-canvas fill is one delta of tens of megabytes. Every one of these has
+ * a chunk that spans several blocks, and several have a length prefix or a
+ * chunk boundary that falls inside a block boundary. */
+describe("readRecording across block boundaries", () => {
+    /** A delta of roughly `bytes`, however many pixels that takes. */
+    const bulk = (at: number, bytes: number, seed: number) =>
+        delta(
+            at,
+            Array.from({ length: Math.ceil(bytes / 12) }, (_, i) => ({
+                x: (i + seed) % 1000,
+                y: Math.floor(i / 1000),
+                color: 0x123456 + seed,
+            })),
+        );
+
+    test("reads chunks much larger than a block, and the small ones between", async () => {
+        const chunks = [
+            header(),
+            resize({ width: 1000, height: 1000 }),
+            bulk(AT + 1, 3_500_000, 1),
+            delta(AT + 2, [{ x: 1, y: 1, color: 0x0000ff }]),
+            bulk(AT + 3, 2_200_000, 2),
+            delta(AT + 4, [{ x: 2, y: 2, color: 0x00ff00 }]),
+        ];
+        const buffer = frame(chunks);
+
+        expect(buffer.byteLength).toBeGreaterThan(5 * (1 << 20));
+
+        const path = await write("big.mltn", buffer);
+        const defects: RecordingDefect[] = [];
+        const entries = await Array.fromAsync(
+            readRecording(path, {
+                onDefect: (defect) => defects.push(defect),
+            }),
+        );
+
+        expect(defects).toEqual([]);
+        expect(entries).toHaveLength(chunks.length);
+
+        // Every chunk arrives whole, at the offset the writer put it at.
+        let offset = 0;
+        entries.forEach((entry, index) => {
+            const expected = RecordingChunk.encode(chunks[index]!).finish();
+
+            expect(entry.offset).toBe(offset);
+            expect(entry.size).toBe(4 + expected.byteLength);
+            expect(Buffer.compare(entry.body, expected)).toBe(0);
+
+            offset += entry.size;
+        });
+
+        expect(offset).toBe(buffer.byteLength);
+    });
+
+    test("a chunk cut off partway through a later block is a trailing defect", async () => {
+        const whole = frame([header(), resize({ width: 1000, height: 1000 })]);
+        const big = frame([bulk(AT + 1, 3_000_000, 1)]);
+
+        // Everything but the last kilobyte of the big chunk.
+        const path = await write(
+            "cut.mltn",
+            Buffer.concat([whole, big.subarray(0, big.byteLength - 1000)]),
+        );
+
+        const defects: { defect: RecordingDefect; trailing?: unknown }[] = [];
+        const entries = await Array.fromAsync(
+            readRecording(path, {
+                onDefect: (defect, detail) =>
+                    defects.push({ defect, trailing: detail.trailing }),
+            }),
+        );
+
+        expect(entries).toHaveLength(2);
+        expect(defects).toEqual([
+            { defect: "trailing", trailing: big.byteLength - 1000 },
+        ]);
+    });
+
+    test("resumes at a boundary that falls inside a block", async () => {
+        const prefix = frame([
+            header(),
+            resize({ width: 1000, height: 1000 }),
+            bulk(AT + 1, 1_500_000, 1),
+        ]);
+        const path = await write(
+            "resume.mltn",
+            Buffer.concat([prefix, frame([bulk(AT + 2, 2_500_000, 2)])]),
+        );
+
+        const entries = await Array.fromAsync(
+            readRecording(path, { start: prefix.byteLength }),
+        );
+
+        expect(entries).toHaveLength(1);
+        expect(entries[0]!.offset).toBe(prefix.byteLength);
+        expect(entries[0]!.chunk.delta!.changes!.length).toBe(
+            Math.ceil(2_500_000 / 12),
+        );
+    });
+});
