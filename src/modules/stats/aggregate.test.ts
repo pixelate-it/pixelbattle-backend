@@ -189,10 +189,7 @@ describe("aggregateSeason", () => {
 
             const tally = result.authors.get(ALICE)!;
             expect(tally.behavior.sameColorRuns).toBe(4);
-            expect(colorEntropy(tally.behavior.colorCounts)).toBeCloseTo(
-                0,
-                10,
-            );
+            expect(colorEntropy(tally.behavior.colorCounts)).toBeCloseTo(0, 10);
         });
 
         test("five different colours: entropy is log2(5), no runs", async () => {
@@ -232,10 +229,9 @@ describe("aggregateSeason", () => {
             const tally = result.authors.get(ALICE)!;
             // Three placements -> two intervals, both exactly 1000ms.
             expect(tally.behavior.intervalCount).toBe(2);
-            expect(stdDev(tally.behavior.intervalCount, tally.behavior.intervalM2)).toBeCloseTo(
-                0,
-                10,
-            );
+            expect(
+                stdDev(tally.behavior.intervalCount, tally.behavior.intervalM2),
+            ).toBeCloseTo(0, 10);
         });
 
         test("reflects irregular spacing", async () => {
@@ -250,10 +246,9 @@ describe("aggregateSeason", () => {
 
             const tally = result.authors.get(ALICE)!;
             // Intervals 1000 and 4000 -> mean 2500, population stddev 1500.
-            expect(stdDev(tally.behavior.intervalCount, tally.behavior.intervalM2)).toBeCloseTo(
-                1500,
-                6,
-            );
+            expect(
+                stdDev(tally.behavior.intervalCount, tally.behavior.intervalM2),
+            ).toBeCloseTo(1500, 6);
         });
 
         test("a placement with no timestamp doesn't count toward it", async () => {

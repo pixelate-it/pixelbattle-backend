@@ -42,7 +42,8 @@ export class TagDisbandCooldownError extends ApiError {
  */
 export class TagRenameCooldownError extends ApiError {
     public statusCode = 429;
-    public message = "You renamed this tag recently - wait before renaming again";
+    public message =
+        "You renamed this tag recently - wait before renaming again";
 
     constructor(until: number) {
         super();

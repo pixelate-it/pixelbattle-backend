@@ -1,5 +1,9 @@
 import { randomInt } from "crypto";
-import { BaseRepository, escapeLike, isDuplicateKeyError } from "@core/database";
+import {
+    BaseRepository,
+    escapeLike,
+    isDuplicateKeyError,
+} from "@core/database";
 import type { Database } from "@core/database/schema";
 import { sql, type Kysely } from "kysely";
 import {
@@ -227,11 +231,13 @@ export class UserRepository extends BaseRepository<
                                 visible: true,
                             })
                             .onConflict((oc) =>
-                                oc.columns(["user_id", "provider"]).doUpdateSet({
-                                    external_id: data.id,
-                                    username: data.username,
-                                    visible: true,
-                                }),
+                                oc
+                                    .columns(["user_id", "provider"])
+                                    .doUpdateSet({
+                                        external_id: data.id,
+                                        username: data.username,
+                                        visible: true,
+                                    }),
                             )
                             .execute();
                     } catch (err) {

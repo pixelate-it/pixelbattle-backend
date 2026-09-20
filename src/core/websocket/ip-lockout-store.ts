@@ -31,10 +31,7 @@ const KEY_PREFIX = "ws:lockout:";
  */
 export interface RedisLike {
     connect(): Promise<void>;
-    hset(
-        key: string,
-        fields: Record<string, string>,
-    ): Promise<number>;
+    hset(key: string, fields: Record<string, string>): Promise<number>;
     pexpire(key: string, ms: number): Promise<number>;
     keys(pattern: string): Promise<string[]>;
     hgetall(key: string): Promise<Record<string, string>>;
