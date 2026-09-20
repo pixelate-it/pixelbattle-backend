@@ -1,4 +1,5 @@
 import fp from "fastify-plugin";
+import { getIpAddress } from "@utils";
 
 type jwt = {
     sub: string;
@@ -30,12 +31,53 @@ export const bindUser = fp(
         app.decorateRequest("user", null);
 
         app.addHook("preHandler", async (request) => {
+            /**
+             * Why an unauthenticated request stayed that way, logged only when
+             * a token was actually presented.
+             *
+             * An anonymous visitor has no cookie and is not interesting - the
+             * canvas is public and most traffic here is exactly that, so
+             * logging it would be one line per request for no information. A
+             * request that *carried* an `access_token` and still resolved to
+             * nobody is the opposite: something was wrong with a credential
+             * somebody's browser thought was good, and there was previously no
+             * way to tell which of six reasons it was.
+             *
+             * Absence is still readable, precisely because this stays quiet for
+             * it: a 401 from an authenticated route with no line here means the
+             * cookie never arrived. That is the distinction this exists to
+             * draw - see the note on `/auth/refresh`'s own two refusals.
+             */
+            const reject = (reason: string, extra: object = {}) => {
+                if (!request.cookies.access_token) return;
+
+                request.log.warn(
+                    {
+                        reason,
+                        ...extra,
+                        url: request.url,
+                        ip: getIpAddress(request),
+                        ua: request.headers["user-agent"] ?? null,
+                    },
+                    "auth.token_rejected",
+                );
+            };
+
             let payload: jwt;
             try {
                 payload = await request.jwtVerify<jwt>();
             } catch (e) {
                 // Missing, expired or forged token: not an error, just an
                 // unauthenticated request.
+                //
+                // The code, never the message or the token: @fastify/jwt's
+                // codes (FAST_JWT_EXPIRED and friends) say which of those it
+                // was, which is the whole question, and carry nothing of the
+                // credential with them.
+                reject("verify_failed", {
+                    code: (e as { code?: string })?.code ?? null,
+                });
+
                 return;
             }
 
@@ -47,7 +89,10 @@ export const bindUser = fp(
              * of a preHandler hook, which is the exact TypeError-from-a-
              * typed-non-null-field bug `request.auth.sid` already had once
              * in pixel.op.ts (see the doc comment on `auth` above). */
-            if (!payload.sub || !payload.sid) return;
+            if (!payload.sub || !payload.sid) {
+                reject("payload_incomplete");
+                return;
+            }
 
             /* Deliberately not inside the try above: a DB failure looking up
              * this token's session/user is a real infrastructure problem and
@@ -56,7 +101,9 @@ export const bindUser = fp(
              * route mass-logging-out instead of the outage it actually is. */
             const id = BigInt(payload.sub);
             const [session, user] = await Promise.all([
-                request.server.repository.sessions.findById(BigInt(payload.sid)),
+                request.server.repository.sessions.findById(
+                    BigInt(payload.sid),
+                ),
                 request.server.repository.users.findById(id),
             ]);
 
@@ -67,8 +114,29 @@ export const bindUser = fp(
              * here instead of only at the WS boundary. A token naming a
              * session that no longer exists, or one belonging to someone
              * else, is treated the same as no token at all. */
-            if (!session || session.userId !== id) return;
-            if (!user || user.banned) return;
+            if (!session) {
+                /* The session behind a validly-signed token is gone: a logout,
+                 * `SessionCleanupService`'s reaper, or `createWithLimit`'s
+                 * per-user cap pruning it. Indistinguishable from an expired
+                 * token to the client, very much not to us. */
+                reject("session_missing");
+                return;
+            }
+
+            if (session.userId !== id) {
+                reject("session_mismatch");
+                return;
+            }
+
+            if (!user) {
+                reject("user_missing");
+                return;
+            }
+
+            if (user.banned) {
+                reject("user_banned");
+                return;
+            }
 
             request.user = user;
         });

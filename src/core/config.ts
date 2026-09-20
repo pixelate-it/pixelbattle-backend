@@ -301,6 +301,31 @@ export const config = {
             privateKey: import.meta.env.JWT_PRIVATE_KEY!,
             publicKey: import.meta.env.JWT_PUBLIC_KEY!,
             algorithm: import.meta.env.JWT_ALGORITHM as Algorithm,
+            /**
+             * How long an access token is good for.
+             *
+             * One number, because it was three: the cookie's own `maxAge` in
+             * `modules/auth/constants.ts`, and an `expiresIn: "15m"` written out
+             * by hand in both `refresh.route.ts` and `login/base-callback.ts`.
+             * Nothing tied them together, so a cookie outliving its own token -
+             * or the reverse, which is the quiet one, since the browser keeps
+             * sending a JWT the server has already stopped accepting - was one
+             * careless edit away.
+             *
+             * Milliseconds: what `Date.now()` arithmetic and the `expiresAt` on
+             * the refresh response want. The cookie wants seconds and the signer
+             * takes either, so that conversion happens at those call sites.
+             *
+             * Short on purpose. The refresh token (30 days, `path=/auth`) is
+             * what keeps a session alive; this one only bounds how long a
+             * revocation takes to bite on the HTTP side, and `bindUser` re-reads
+             * the session row per request anyway.
+             */
+            accessTokenTtlMs: intEnv(
+                "ACCESS_TOKEN_TTL_MS",
+                import.meta.env.ACCESS_TOKEN_TTL_MS,
+                15 * 60 * 1000,
+            ),
         },
         websocket: {
             /* How far a connection's clock may sit from ours before the skew
