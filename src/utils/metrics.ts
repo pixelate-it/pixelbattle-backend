@@ -183,6 +183,14 @@ export const metrics = {
             "ws_backpressure_drops_total",
             "Sockets closed for falling too far behind to catch up.",
         ),
+        ipRateCloses: counter(
+            "ws_ip_rate_closes_total",
+            "Sockets closed for tipping their address' aggregate message rate.",
+        ),
+        connectRefused: counter(
+            "ws_connect_refused_total",
+            "Upgrade attempts refused for arriving faster than an address may open them.",
+        ),
         violations: labelled(
             "ws_violations_total",
             "Anti-abuse strikes recorded, by reason.",

@@ -16,6 +16,7 @@ import { pixel } from "@modules/canvas/operations";
 import { clients, onlineCount } from "./clients";
 import {
     acquireIpSlot,
+    admitAttempt,
     attachLockoutStore,
     createSocketState,
     disposeLifecycleTimers,
@@ -260,6 +261,21 @@ export const websocket = fp(
                     else app.log.warn({ ip, origin }, "ws.origin_mismatch");
 
                     return new Response(null, { status: 403 });
+                }
+
+                /* Before anything that costs: a locked-out address is still
+                 * upgraded (it needs the close code), and a signed-in one pays
+                 * for a JWT verify below, so the rate at which an address may
+                 * try at all is the first thing to bound. Refused at HTTP, so
+                 * the browser sees a bare 1006 and retries on its own backoff -
+                 * the same as the slot cap's 503 just under it. */
+                if (!admitAttempt(ip)) {
+                    metrics.ws.connectRefused.inc();
+
+                    return new Response(null, {
+                        status: 429,
+                        headers: { "retry-after": "10" },
+                    });
                 }
 
                 /* Nothing is resolved for an address that is already locked

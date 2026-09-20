@@ -113,11 +113,40 @@ class SlidingRate {
 interface IpState {
     connections: number;
     messageRate: SlidingRate;
+    /** Upgrade attempts, whether or not they went on to hold a slot. */
+    attemptRate: SlidingRate;
     /** Last time this address touched its slot - see `IP_STATE_IDLE_MS`. */
     lastSeen: number;
 }
 
 const ipState = new Map<string, IpState>();
+
+/**
+ * The window connection attempts are counted over.
+ *
+ * Ten seconds rather than the one second the message rates use, because what
+ * this bounds is a reconnect storm, which is spread over seconds by the
+ * clients' own backoff and by how long each spends solving its proof of work.
+ * A one-second window would call the front half of one abuse.
+ */
+const ATTEMPT_WINDOW_MS = 10_000;
+
+/** This address' state, created on first touch. */
+function ipStateFor(ip: string): IpState {
+    let state = ipState.get(ip);
+
+    if (!state) {
+        state = {
+            connections: 0,
+            messageRate: new SlidingRate(RATE_WINDOW_MS),
+            attemptRate: new SlidingRate(ATTEMPT_WINDOW_MS),
+            lastSeen: Date.now(),
+        };
+        ipState.set(ip, state);
+    }
+
+    return state;
+}
 
 /**
  * How long an address' state survives after its last connection closes.
@@ -307,23 +336,40 @@ function observeClock({
 }
 
 export function acquireIpSlot(ip: string): boolean {
-    const current = ipState.get(ip);
-    if (
-        (current?.connections ?? 0) >=
-        config.security.websocket.maxConnectionsPerIp
-    )
+    const current = ipStateFor(ip);
+    if (current.connections >= config.security.websocket.maxConnectionsPerIp)
         return false;
 
-    if (current) {
-        current.connections++;
-        current.lastSeen = Date.now();
-    } else
-        ipState.set(ip, {
-            connections: 1,
-            messageRate: new SlidingRate(RATE_WINDOW_MS),
-            lastSeen: Date.now(),
-        });
+    current.connections++;
+    current.lastSeen = Date.now();
     return true;
+}
+
+/**
+ * Whether this address may make another upgrade attempt right now.
+ *
+ * `maxConnectionsPerIp` bounds sockets held *at once*, and nothing bounded how
+ * often an address could open one: open, close, open again releases the slot
+ * each time, so the cap never bites. Every attempt with a cookie pays for an
+ * ES256 verify and a repository read in `fetch` before anything else can
+ * refuse it, so the rate of attempts is the rate that cost is bought at.
+ *
+ * Not a strike, for the reason the origin mismatch and the clock are not: a
+ * reconnect storm - a redeploy, a network coming back for a whole office - is
+ * made of honest clients, all retrying at once with no jitter to spread them.
+ * It is a refusal the client retries on its own backoff, and it is sized
+ * (`maxConnectAttemptsPerIp`) to sit above the whole connection cap, so the
+ * only address that reaches it is one opening sockets faster than a full house
+ * of players could.
+ */
+export function admitAttempt(ip: string): boolean {
+    const state = ipStateFor(ip);
+    state.lastSeen = Date.now();
+
+    return (
+        state.attemptRate.hit() <=
+        config.security.websocket.maxConnectAttemptsPerIp
+    );
 }
 
 /**
@@ -352,28 +398,37 @@ export function ipConnectionCount(ip: string) {
 /** This address' aggregate message-rate tracker, created on first use. */
 function ipMessageRate(ip: string): SlidingRate {
     /* A socket cannot send before `acquireIpSlot` has run for its IP, so this
-     * entry always exists in practice - the fallback just keeps this correct
-     * rather than throwing if that ever stops being true, and lifecycle.test.ts
+     * entry always exists in practice - `ipStateFor` keeps this correct rather
+     * than throwing if that ever stops being true, and lifecycle.test.ts
      * relies on exactly this path to drive the aggregate-rate tests without
-     * driving the whole fetch()/open() admission handshake first.
-     *
-     * `connections: 0` here is not the orphan it looks like: `acquireIpSlot`
-     * reuses an existing entry by incrementing `connections` rather than ever
-     * replacing it (`if (current) current.connections++`), so a slot taken
-     * for this address afterwards folds into this same entry instead of
-     * leaving it behind - and `releaseIpSlot` no longer deletes the entry at
-     * zero either, so this path only fires for an address this file has
-     * genuinely never seen. */
-    let state = ipState.get(ip);
-    if (!state) {
-        state = {
-            connections: 0,
-            messageRate: new SlidingRate(RATE_WINDOW_MS),
-            lastSeen: Date.now(),
-        };
-        ipState.set(ip, state);
-    }
-    return state.messageRate;
+     * driving the whole fetch()/open() admission handshake first. */
+    return ipStateFor(ip).messageRate;
+}
+
+/**
+ * How many messages a second this address may send across every socket.
+ *
+ * A floor that grows with the sockets it holds. A flat figure contradicted
+ * `maxConnectionsPerIp`: 200 sockets are allowed, but at the default 500ms
+ * cooldown a player who is painting sends about two messages a second (their
+ * placements and a ping), so a flat 100 was the budget of some 45 of them - and
+ * a school or a mobile carrier's NAT holds more than that. The address-wide
+ * limit exists for the abuser who opens many sockets to multiply what one is
+ * allowed; it was never meant to be a ceiling on how many players may share an
+ * address.
+ *
+ * Read off the connection count at the moment of the check, which is what a
+ * reconnect storm needs too: every socket that has sent anything already holds
+ * a slot, so the allowance is there before the burst of first pings is.
+ */
+function ipMessageLimit(ip: string): number {
+    const { maxMessagesPerSecondPerIp, ipRatePerConnection } =
+        config.security.websocket;
+
+    return Math.max(
+        maxMessagesPerSecondPerIp,
+        (ipState.get(ip)?.connections ?? 0) * ipRatePerConnection,
+    );
 }
 
 /**
@@ -564,7 +619,7 @@ export function handleHandshake(
  * closing the socket on the first violation. Returns whether one fired, so
  * the caller stops there.
  *
- * Takes a list rather than one `(rate, limit)` pair so the per-connection and
+ * Takes a list rather than one `(rate, limit, strike)` triple so the per-connection and
  * per-IP checks in `handleEnvelope` - and any future per-something check -
  * are one call site instead of one copy-pasted `if` block each, which is how
  * they'd drift apart on the next edit to any of them.
@@ -573,13 +628,24 @@ function enforceRate(
     socket: AppSocket,
     ip: string,
     log: FastifyBaseLogger,
-    checks: { rate: SlidingRate; limit: number }[],
+    checks: { rate: SlidingRate; limit: number; strike: boolean }[],
     now: number,
 ): boolean {
-    for (const { rate, limit } of checks) {
+    for (const { rate, limit, strike } of checks) {
         if (rate.hit(now) <= limit) continue;
 
-        violation(ip, "rate_limit", log);
+        /* A strike only for what one connection can be blamed for. The
+         * address-wide total is a sum over sockets that may belong to any
+         * number of people, and the socket that happens to tip it is not the
+         * one that caused it - so it is closed and counted, and left off the
+         * lockout counter, which would otherwise arm against a whole shared
+         * address for what a crowd did between them. */
+        if (strike) violation(ip, "rate_limit", log);
+        else {
+            metrics.ws.ipRateCloses.inc();
+            log.warn({ ip, limit }, "ws.ip_rate_limited");
+        }
+
         socket.close(1008, "rate limit");
         return true;
     }
@@ -618,13 +684,14 @@ export function handleEnvelope(
                     {
                         rate: state.messageRate,
                         limit: config.security.websocket.maxMessagesPerSecond,
+                        strike: true,
                     },
                     // Aggregate across every socket this address holds, not
                     // just this one - see IpState's own doc comment.
                     {
                         rate: ipMessageRate(ip),
-                        limit: config.security.websocket
-                            .maxMessagesPerSecondPerIp,
+                        limit: ipMessageLimit(ip),
+                        strike: false,
                     },
                 ],
                 now,

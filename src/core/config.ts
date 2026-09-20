@@ -368,6 +368,26 @@ export const config = {
                 import.meta.env.WEBSOCKET_MAX_MESSAGE_RATE_PER_IP,
                 100,
             ),
+            /* What each socket an address holds adds to that address' message
+             * budget, above the `maxMessagesPerSecondPerIp` floor. About two
+             * messages a second is a player painting at the default 500ms
+             * cooldown, so 3 leaves headroom for one who is also reconnecting
+             * or fiddling with the timeline, and a full 200-socket house sits
+             * at 600 - still an order of magnitude under what 200 sockets
+             * could send if each spent its own 20. */
+            ipRatePerConnection: intEnv(
+                "WEBSOCKET_IP_RATE_PER_CONNECTION",
+                import.meta.env.WEBSOCKET_IP_RATE_PER_CONNECTION,
+                3,
+            ),
+            /* Upgrade attempts per address per ten seconds, held or not.
+             * Deliberately double `maxConnectionsPerIp`: a whole full house
+             * reconnecting at once, and then once more, is honest. */
+            maxConnectAttemptsPerIp: intEnv(
+                "WEBSOCKET_MAX_CONNECT_ATTEMPTS_PER_IP",
+                import.meta.env.WEBSOCKET_MAX_CONNECT_ATTEMPTS_PER_IP,
+                400,
+            ),
             maxConnectionsPerIp: intEnv(
                 "WEBSOCKET_MAX_CONNECTIONS_PER_IP",
                 import.meta.env.WEBSOCKET_MAX_CONNECTIONS_PER_IP,

@@ -3,10 +3,12 @@ import { config } from "@core/config";
 import { Envelope } from "@proto";
 import {
     acquireIpSlot,
+    admitAttempt,
     computeDifficulty,
     handleEnvelope,
     createSocketState,
     ipConnectionCount,
+    ipLockout,
     releaseIpSlot,
     type SocketState,
 } from "./lifecycle";
@@ -380,6 +382,140 @@ describe("handleEnvelope", () => {
         // would have had the whole per-IP budget to itself and never hit
         // the limit within its own (smaller) per-connection cap.
         expect(closedForRate).toBe(true);
+    });
+});
+
+describe("the address-wide message rate", () => {
+    const ping = (ws: ReturnType<typeof socket>, one: SocketState) =>
+        handleEnvelope(
+            ws,
+            one,
+            operations,
+            frame({
+                id: 1,
+                timestamp: Date.now(),
+                client: { ping: { senderSendTime: Date.now() } },
+            }),
+            true,
+        );
+
+    /* The flat 100 it used to be was the budget of some 45 painting players,
+     * against a connection cap of 200: a school's NAT struck itself out. The
+     * allowance grows with the sockets an address actually holds. */
+    it("grows with the sockets an address holds", () => {
+        const ip = "198.51.100.21";
+        const websocket = config.security.websocket;
+        const saved = { ...websocket };
+
+        /* Pinned rather than read: a developer's `.env` sets its own cap (25 in
+         * this repo's), and the scaled allowance only exceeds the floor once an
+         * address holds more sockets than that. */
+        Object.assign(websocket, {
+            maxMessagesPerSecondPerIp: 100,
+            ipRatePerConnection: 3,
+            maxConnectionsPerIp: 200,
+            maxMessagesPerSecond: 20,
+        });
+
+        try {
+            const held = 68;
+            for (let i = 0; i < held; i++) expect(acquireIpSlot(ip)).toBe(true);
+
+            const senders = Array.from({ length: held }, () => ({
+                ws: socket(),
+                state: state(ip),
+            }));
+
+            // Twice the old flat figure, from sockets far under their own cap,
+            // and still inside what 68 sockets are now allowed (204).
+            for (let i = 0; i < 200; i++) {
+                const c = senders[i % held]!;
+                ping(c.ws, c.state);
+            }
+
+            expect(senders.every((c) => c.ws.closed.length === 0)).toBe(true);
+
+            for (let i = 0; i < held; i++) releaseIpSlot(ip);
+        } finally {
+            Object.assign(websocket, saved);
+        }
+    });
+
+    /* The socket that tips a sum over many sockets is not the one that caused
+     * it, so this closes and counts and does not arm the lockout. */
+    it("closes the socket that tips it without striking the address", () => {
+        const ip = "198.51.100.22";
+        const floor = config.security.websocket.maxMessagesPerSecondPerIp;
+        const perSocketCap = config.security.websocket.maxMessagesPerSecond;
+
+        // No slots held, so the allowance is the floor.
+        const senders = Array.from({ length: 10 }, () => ({
+            ws: socket(),
+            state: state(ip),
+        }));
+
+        let sent = 0;
+        while (
+            sent < floor * 2 &&
+            senders.every((c) => c.ws.closed.length === 0)
+        ) {
+            ping(
+                senders[sent % senders.length]!.ws,
+                senders[sent % senders.length]!.state,
+            );
+            sent++;
+        }
+
+        const closed = senders.find((c) => c.ws.closed.length);
+        expect(closed?.ws.closed.at(-1)).toEqual({
+            code: 1008,
+            reason: "rate limit",
+        });
+        // The aggregate limit, not the per-socket one.
+        expect(Math.ceil(sent / senders.length)).toBeLessThanOrEqual(
+            perSocketCap,
+        );
+        expect(ipLockout.activeViolationCount(ip)).toBe(0);
+    });
+
+    it("still strikes for one socket's own rate", () => {
+        const ip = "198.51.100.23";
+        const one = { ws: socket(), state: state(ip) };
+
+        for (
+            let i = 0;
+            i < config.security.websocket.maxMessagesPerSecond * 2;
+            i++
+        ) {
+            ping(one.ws, one.state);
+            if (one.ws.closed.length) break;
+        }
+
+        expect(one.ws.closed.length).toBeGreaterThan(0);
+        expect(ipLockout.activeViolationCount(ip)).toBe(1);
+    });
+});
+
+describe("admitAttempt", () => {
+    /* `maxConnectionsPerIp` counts sockets held at once, so open-close-open
+     * never reaches it. This is the count of how often an address may try. */
+    it("refuses an address opening sockets faster than a full house could", () => {
+        const ip = "198.51.100.31";
+        const limit = config.security.websocket.maxConnectAttemptsPerIp;
+
+        for (let i = 0; i < limit; i++) expect(admitAttempt(ip)).toBe(true);
+
+        expect(admitAttempt(ip)).toBe(false);
+        // Not a strike: a reconnect storm is honest clients.
+        expect(ipLockout.activeViolationCount(ip)).toBe(0);
+        // Nor does it spill onto a neighbour.
+        expect(admitAttempt("198.51.100.32")).toBe(true);
+    });
+
+    it("sits above the connection cap, so a full house reconnecting is admitted", () => {
+        expect(
+            config.security.websocket.maxConnectAttemptsPerIp,
+        ).toBeGreaterThan(config.security.websocket.maxConnectionsPerIp);
     });
 });
 
