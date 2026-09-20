@@ -305,3 +305,77 @@ describe("ReplaySession", () => {
         ).toEqual([0, 0, 255]);
     });
 });
+
+/* A running season's file keeps growing, so a frame for a moment at or past its
+ * end is only what the file knows so far. Cached for the life of the session it
+ * kept answering with that, however much was flushed afterwards. */
+describe("ReplaySession frame cache", () => {
+    const head = () => [header(), sized(2, 2)];
+
+    test("does not keep a frame from the unflushed tail of a growing file", async () => {
+        const name = await write("live.mltn", [
+            ...head(),
+            delta(NOW + MINUTE, [px(0, 0, 0xff0000)]),
+        ]);
+        const session = ReplaySession.open(name);
+
+        // Past the last flush: red, as far as the file can tell yet.
+        const target = NOW + 2 * MINUTE;
+        expect(await pixelAt(await session.render(target), 0, 0, 2)).toEqual([
+            255, 0, 0,
+        ]);
+
+        // The tail is flushed: a pixel placed a moment before `target`, and a
+        // later flush that puts the file past it.
+        await write("live.mltn", [
+            ...head(),
+            delta(NOW + MINUTE, [px(0, 0, 0xff0000)]),
+            delta(NOW + 2 * MINUTE + 10_000, [
+                timed(0, 0, 0x0000ff, 10_000 + 1_000),
+            ]),
+        ]);
+
+        expect(await pixelAt(await session.render(target), 0, 0, 2)).toEqual([
+            0, 0, 255,
+        ]);
+    });
+
+    test("keeps a frame the file has gone past, which nothing can change", async () => {
+        const session = ReplaySession.open(await threeSteps());
+
+        const first = await session.render(NOW + MINUTE + 30_000);
+        const second = await session.render(NOW + MINUTE + 30_000);
+
+        // The very same buffer, not a re-encode of an equal one.
+        expect(second).toBe(first);
+    });
+
+    test("keeps a frame at the end of a sealed recording", async () => {
+        const name = await write("sealed.mltn", [
+            ...head(),
+            delta(NOW + MINUTE, [px(0, 0, 0xff0000)]),
+            RecordingChunk.create({
+                timestamp: Long.fromNumber(NOW + 2 * MINUTE),
+                footer: {
+                    totalPixelsPlaced: Long.fromNumber(1),
+                    canvasChecksum: Long.fromNumber(0),
+                },
+            }),
+        ]);
+        const session = ReplaySession.open(name);
+
+        const first = await session.render(NOW + 99 * MINUTE);
+
+        expect(await session.render(NOW + 99 * MINUTE)).toBe(first);
+    });
+
+    // Written out once so the tests above and this one read the same file.
+    const threeSteps = () =>
+        write("a.mltn", [
+            header(),
+            sized(2, 2),
+            delta(NOW + MINUTE, [px(0, 0, 0xff0000)]),
+            delta(NOW + 2 * MINUTE, [px(0, 0, 0x00ff00)]),
+            delta(NOW + 3 * MINUTE, [px(0, 0, 0x0000ff)]),
+        ]);
+});

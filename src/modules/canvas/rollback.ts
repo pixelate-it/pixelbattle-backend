@@ -50,23 +50,23 @@ export interface RestoredPixel {
 export interface RollbackPlan {
     restore: RestoredPixel[];
     /**
-     * How many delta chunks mentioned each coordinate once the offender's
-     * reverted placements are left out, keyed by `pack(x, y)`.
+     * How many delta chunks mentioned each coordinate *because of* the
+     * offender's reverted placements, keyed by `pack(x, y)` - the flush
+     * windows a rewrite of the recording takes out.
      *
      * The heat map counts flush windows, not placements (see
      * `LiveStats.recordWindow`), and it only ever goes up - so a reverted
      * pixel stayed as hot as the vandalism that put it there, and the artwork
      * a moderator had just erased was still legible on `heatmap.png`. This is
-     * the same number `LiveStats.seed()` derives from the recording, counted
-     * against the canvas the revert is about to produce rather than the one
-     * that is on screen.
+     * what to take back off it.
      *
-     * A generator over the replay's own map rather than a second copy of it:
-     * one entry per coordinate the file mentions is the largest structure in
-     * here, and duplicating it to hand it over would double the peak for no
-     * reason. Consume it once, before the plan goes out of scope.
+     * A difference, not the counts a replay would end with. Those were used
+     * once, and they were only as good as the replay: it stops at the offset
+     * the plan was measured at, so every window the live map had gone on to
+     * count since - seconds of play, on a busy canvas - was overwritten with
+     * nothing. Subtracting what the plan omitted leaves those alone.
      */
-    heat: () => Iterable<readonly [number, number]>;
+    omittedWindows: () => Iterable<readonly [number, number]>;
 }
 
 /** What the rollback compares its replay against. `CanvasService` satisfies it. */
@@ -133,8 +133,6 @@ interface Cell {
      * blank - the same answer, arrived at by having no answer.
      */
     foreign: Recorded | null;
-    /** Delta chunks that mentioned this coordinate, the omitted ones aside. */
-    windows: number;
 }
 
 /**
@@ -187,7 +185,8 @@ export async function planRollback(
     let frame: Frame | null = null;
 
     /**
-     * Coordinates the offender painted inside the window.
+     * Coordinates the offender painted inside the window, and in how many
+     * delta chunks each one turned up.
      *
      * Kept because the frame is sparse, and a pixel they painted onto blank
      * canvas is left out of it entirely - so walking the frame alone would
@@ -195,8 +194,26 @@ export async function planRollback(
      * which on a fresh canvas is most of the damage. The old implementation
      * had no such gap only because it held an entry per addressable pixel,
      * blank ones included, and paid a canvas-sized allocation for it.
+     *
+     * The count is the flush windows their placements added to the heat map,
+     * which is what `omittedWindows` reports.
      */
-    const touched = new Set<number>();
+    const touched = new Map<number, number>();
+
+    /**
+     * The touched coordinates that are certain to need restoring, which is
+     * what the size limit can honestly be measured against before the replay
+     * has finished.
+     *
+     * `touched.size` is not that number. A coordinate the offender painted and
+     * somebody else has since painted over needs nothing - the replay will
+     * find it already showing what it should - so a plan could be refused as
+     * too large on a count that most of its coordinates never contribute to.
+     * A coordinate whose live pixel is *still* the offender's is different:
+     * what it falls back to is never theirs (`Cell.foreign` leaves them out),
+     * so it differs from what is there whatever the rest of the file says.
+     */
+    const definite = new Set<number>();
 
     const apply = (pixel: PixelData, at: number | null) => {
         if (!frame || pixel.x == null || pixel.y == null) return;
@@ -209,25 +226,35 @@ export async function planRollback(
          * rollback can cover, since the window is bounded in hours, so it
          * stays.
          *
-         * Left out of the heat count too: the coordinate is about to stop
+         * Counted, too, for the heat map: the coordinate is about to stop
          * showing what this placement put there, and a heat map still lit
          * where the canvas has been cleared is the artwork surviving its own
          * removal. */
         if (mine && at !== null && at >= since) {
-            touched.add(key);
+            touched.set(key, (touched.get(key) ?? 0) + 1);
 
             /* Bails out of the replay itself rather than waiting for the
-             * final walk to reject an oversized plan: every touched
-             * coordinate is a pixel the offender placed inside the window,
-             * which is as close to a floor on the eventual restore count as
-             * this loop can cheaply know without finishing it. Without this,
-             * an offender whose own work alone already exceeds the cap still
+             * final walk to reject an oversized plan. Without this, an
+             * offender whose own work alone already exceeds the cap still
              * paid for a full replay of the rest of the season only to be
              * refused at the end - the exact cost a moderator's own preview
              * slider (up to 6 calls/10s, most of them previews) would keep
-             * paying on every drag. */
-            if (maxPixels !== undefined && touched.size > maxPixels)
-                throw new RollbackTooLargeError(touched.size, maxPixels);
+             * paying on every drag.
+             *
+             * Measured against `definite`, not everything they touched: only
+             * a coordinate still showing their pixel is certain to end up in
+             * the plan, so this is a floor on the final count and can never
+             * refuse a plan the walk below would have accepted. */
+            if (
+                maxPixels !== undefined &&
+                !definite.has(key) &&
+                live.getPixel(pixel.x, pixel.y)?.author === offender
+            ) {
+                definite.add(key);
+
+                if (definite.size > maxPixels)
+                    throw new RollbackTooLargeError(definite.size, maxPixels);
+            }
 
             return;
         }
@@ -245,14 +272,12 @@ export async function planRollback(
             frame.set(key, {
                 current: record,
                 foreign: mine ? null : record,
-                windows: 1,
             });
 
             return;
         }
 
         cell.current = record;
-        cell.windows++;
 
         // The offender's own older work is not what a coordinate they are
         // being reverted on should fall back to - see `Cell`.
@@ -274,18 +299,28 @@ export async function planRollback(
              * it out a second time on the way past - correct, but only by an
              * argument nobody should have to reconstruct. There is nothing to
              * filter now because there is nothing to restate. */
-            for (const key of frame.keys()) {
+            const outside = (key: number) => {
                 const x = unpackX(key);
                 const y = unpackY(key);
 
-                if (
+                return (
                     x < event.minX ||
                     y < event.minY ||
                     x >= event.minX + event.width ||
                     y >= event.minY + event.height
-                )
-                    frame.delete(key);
-            }
+                );
+            };
+
+            for (const key of frame.keys()) if (outside(key)) frame.delete(key);
+
+            /* What the offender touched out there is gone with it - and so is
+             * the heat it added, which `Heatmap.resize` dropped along with the
+             * pixel. Left in, `omittedWindows` would take those windows off a
+             * count that never held them, once the canvas grew back over the
+             * spot and started counting again. */
+            for (const key of touched.keys())
+                if (outside(key)) touched.delete(key);
+            for (const key of definite) if (outside(key)) definite.delete(key);
 
             continue;
         }
@@ -296,13 +331,11 @@ export async function planRollback(
             apply(pixel, pixelPlacedAt(event.at, pixel));
     }
 
-    const heat = function* (): Iterable<readonly [number, number]> {
-        if (!frame) return;
-
-        for (const [key, cell] of frame) yield [key, cell.windows] as const;
+    const omittedWindows = function* (): Iterable<readonly [number, number]> {
+        for (const entry of touched) yield entry;
     };
 
-    if (!frame) return { restore: [], heat };
+    if (!frame) return { restore: [], omittedWindows };
 
     const restore: RestoredPixel[] = [];
 
@@ -320,7 +353,7 @@ export async function planRollback(
      * offender's own coordinates are walked alongside it because the replay
      * deliberately holds nothing for them - blank is the answer there, and it
      * is an answer, not an absence. */
-    for (const key of new Set([...frame.keys(), ...touched])) {
+    for (const key of new Set([...frame.keys(), ...touched.keys()])) {
         const cell = frame.get(key);
 
         /* A coordinate being reverted falls back past the offender's own
@@ -363,5 +396,5 @@ export async function planRollback(
         });
     }
 
-    return { restore, heat };
+    return { restore, omittedWindows };
 }

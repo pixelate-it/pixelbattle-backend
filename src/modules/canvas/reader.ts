@@ -114,11 +114,34 @@ export async function* readRecording(
     // Absolute position of `buffered[0]` within the file.
     let base = start;
 
+    /* Blocks that have arrived but are not yet joined to `buffered`, and how
+     * many bytes they add up to.
+     *
+     * A block is `READ_BLOCK_SIZE` (1 MiB) and a chunk is not bounded by it: a
+     * moderator's fill over a whole canvas is one delta of some 40 MB. Joining
+     * each block to what was already held copies everything held so far, every
+     * time, so a chunk of `n` blocks cost `n * (n + 1) / 2` blocks of copying -
+     * measured at about 0.8 GB moved to read that one chunk. Holding the blocks
+     * apart until the chunk is complete copies each byte once. */
+    const arrived: Buffer[] = [];
+    let arrivedBytes = 0;
+
+    /* How many bytes `buffered` has to hold before there is anything to decode:
+     * the length prefix, and then, once that has been read, the whole chunk it
+     * announces. Nothing is joined or looked at until then. */
+    let need = 4;
+
     try {
         for await (const block of stream) {
-            buffered = buffered.length
-                ? Buffer.concat([buffered, block as Buffer])
-                : Buffer.from(block as Buffer);
+            arrived.push(block as Buffer);
+            arrivedBytes += (block as Buffer).length;
+
+            if (buffered.length + arrivedBytes < need) continue;
+
+            buffered = Buffer.concat([buffered, ...arrived]);
+            arrived.length = 0;
+            arrivedBytes = 0;
+            need = 4;
 
             let offset = 0;
 
@@ -134,7 +157,10 @@ export async function* readRecording(
                     return;
                 }
 
-                if (buffered.length - offset - 4 < length) break;
+                if (buffered.length - offset - 4 < length) {
+                    need = 4 + length;
+                    break;
+                }
 
                 const body = buffered.subarray(offset + 4, offset + 4 + length);
 
@@ -159,10 +185,10 @@ export async function* readRecording(
          * straddles it, or the caller's own cut through the file. Reporting
          * that as damage would have `revertPixels` refuse a rollback over a
          * recording that is perfectly intact. */
-        if (buffered.length && end === undefined) {
+        if (buffered.length + arrivedBytes && end === undefined) {
             options.onDefect?.("trailing", {
                 file: filepath,
-                trailing: buffered.length,
+                trailing: buffered.length + arrivedBytes,
             });
         }
     } finally {

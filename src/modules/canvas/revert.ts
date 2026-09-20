@@ -79,7 +79,13 @@ export async function revertPixels(
     const recording =
         canvas.recording?.filename === filename ? canvas.recording : null;
 
-    const run = async (): Promise<RevertOutcome> => {
+    /**
+     * `written` is every coordinate a player has placed on since this revert
+     * began - see `run` below for why the plan cannot see those itself.
+     */
+    const execute = async (
+        written: ReadonlySet<number>,
+    ): Promise<RevertOutcome> => {
         /* The replay reads the file, so everything placed since the last
          * flush has to be in it - otherwise the last few seconds of ordinary
          * play read as differences to undo. Taken under the lock the writes
@@ -123,16 +129,34 @@ export async function revertPixels(
             config.moderation.rollback.maxPixels,
         );
 
-        if (plan.restore.length > config.moderation.rollback.maxPixels) {
+        /* Without the coordinates somebody has placed on since this began.
+         *
+         * The plan is a replay of the file up to `until`, and it ends - after
+         * seconds, on a real season - by comparing the live canvas with what
+         * that replay says should be there. A placement made in between is in
+         * the live canvas and nowhere in the replay, so it reads as one more
+         * difference to undo; and because the plan records what the canvas
+         * showed when the comparison was made, the write-side check
+         * (`observed`) finds it unchanged and lets the old state through over
+         * it. Which coordinates that hits is not random: while a moderator
+         * rolls a vandal back, players are repainting the vandalised pixels.
+         *
+         * Skipped rather than reconciled - the player's placement is newer
+         * than anything the plan knows, so it is the one that stands. */
+        const restore = plan.restore.filter(
+            (pixel) => !written.has(pack(pixel.x, pixel.y)),
+        );
+
+        if (restore.length > config.moderation.rollback.maxPixels) {
             throw new RollbackTooLargeError(
-                plan.restore.length,
+                restore.length,
                 config.moderation.rollback.maxPixels,
             );
         }
 
         if (!apply)
             return {
-                pixels: plan.restore.length,
+                pixels: restore.length,
                 applied: false,
                 removed: null,
             };
@@ -148,7 +172,7 @@ export async function revertPixels(
          * runs; writing over that would silently erase a legitimate placement in
          * the offender's name, which is the opposite of what a rollback is for.
          */
-        const applied: typeof plan.restore = [];
+        const applied: typeof restore = [];
         let removed: number | null = null;
 
         await canvas.exclusive(async () => {
@@ -212,7 +236,7 @@ export async function revertPixels(
                 ));
             }
 
-            for (const pixel of plan.restore) {
+            for (const pixel of restore) {
                 /* The plan is a replay of the whole recording and can be seconds
                  * stale by the time it gets here - long enough for a concurrent
                  * contract() to have cut the canvas. `getColor`/`setPixel` trust
@@ -221,6 +245,9 @@ export async function revertPixels(
                  * rather than read or written through a stale offset into the
                  * now-smaller buffer. */
                 if (!canvas.contains(pixel.x, pixel.y)) continue;
+
+                // Placed on since the check above, while this waited its turn.
+                if (written.has(pack(pixel.x, pixel.y))) continue;
 
                 const meta = canvas.getPixel(pixel.x, pixel.y);
 
@@ -301,19 +328,23 @@ export async function revertPixels(
         /* The heat map is cumulative and has no way down of its own, so
          * without this the artwork stays legible on heatmap.png until the
          * next restart - reverted pixels reading exactly as hot as the
-         * vandalism that put them there. The replay above already knows what
-         * the counts would have been without the placements it just undid,
-         * so this costs nothing but the walk, and after a compaction it is
-         * the same number a replay of the rewritten file now produces rather
-         * than a figure only this process holds. Done after the writes
-         * rather than before: a plan that threw on the way to applying must
-         * not have cooled the map on its own.
+         * vandalism that put them there. The plan knows how many flush
+         * windows each coordinate owes to the placements the rewrite just
+         * took out of the file, and taking exactly those off leaves the map
+         * agreeing with what a replay of the rewritten recording counts.
+         * Done after the writes rather than before: a plan that threw on the
+         * way to applying must not have cooled the map on its own.
          *
-         * Whole-map rather than per-reverted-pixel because a count is per
-         * flush window, not per placement: subtracting one from each
-         * coordinate would be right only for an offender who painted it
-         * exactly once. */
-        app.stats?.live.replaceWindows(plan.heat());
+         * Only when the file was rewritten. A revert that appended its repair
+         * left the placements in the recording, so the next boot counts them
+         * again - cooling the map here would have it warm back up on a
+         * restart, and disagree with the log in the meantime.
+         *
+         * Per window, not per reverted pixel, because a count is per flush
+         * window and not per placement: subtracting one from each coordinate
+         * would be right only for an offender who painted it exactly once. */
+        if (removed !== null)
+            app.stats?.live.subtractWindows(plan.omittedWindows());
 
         for (const pixels of chunk(applied, BROADCAST_CHUNK)) {
             broadcast(
@@ -334,6 +365,22 @@ export async function revertPixels(
         }
 
         return { pixels: applied.length, applied: true, removed };
+    };
+
+    /* Watches the canvas for the whole of the revert, from before the flush
+     * that fixes `until` to after the last write. Not just the interval
+     * between two locks: the plan is computed unlocked, from a file that stops
+     * at `until`, and anything a player places from the moment that offset is
+     * measured is invisible to it - see `execute`. Set up here, before either
+     * lock is asked for, so nothing can fall between the two. */
+    const run = async (): Promise<RevertOutcome> => {
+        const watch = canvas.watchWrites();
+
+        try {
+            return await execute(watch.keys);
+        } finally {
+            watch.stop();
+        }
     };
 
     /* Only a rollback that will actually compact needs this: `compact()`

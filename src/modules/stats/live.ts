@@ -305,15 +305,15 @@ export class LiveStats {
     }
 
     /**
-     * Swaps the heat map for the one a rollback's replay just derived.
+     * Takes back the flush windows a rewritten recording no longer holds.
      *
      * Takes packed coordinates, like `recordWindow`, because that is what the
      * canvas side of a revert already holds - `Heatmap` itself stays free of
      * the packing, since a rectangle is indexed by row and column and nothing
-     * else (see the coordinates note in CLAUDE.md).
+     * else (see the coordinates note in AGENTS.md).
      */
-    public replaceWindows(counts: Iterable<readonly [number, number]>) {
-        this.heat.replace(
+    public subtractWindows(counts: Iterable<readonly [number, number]>) {
+        this.heat.subtract(
             (function* () {
                 for (const [id, count] of counts)
                     yield [unpackX(id), unpackY(id), count] as const;

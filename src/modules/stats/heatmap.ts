@@ -115,34 +115,32 @@ export class Heatmap {
     }
 
     /**
-     * Replaces every count with the ones `cells` names, dropping the rest.
+     * Takes `count` windows off each cell `cells` names, never below zero.
      *
      * The one thing that ever lowers a count. Heat is otherwise cumulative on
      * purpose - a pixel that was fought over stays as hot as the fight - but a
      * rollback declares a stretch of placements void, and a map still lit
      * where the canvas has been cleared is the vandalism surviving its own
-     * removal. The counts come from the same replay the revert itself is
-     * planned from (`planRollback`'s `heat`), so what is left is exactly what
-     * the recording would have produced had the reverted placements never
-     * happened.
+     * removal. What is subtracted is the number of flush windows the rewritten
+     * recording no longer contains (`planRollback`'s `omittedWindows`), so what
+     * is left is what a replay of that recording produces.
      *
-     * Coordinates outside the current window are dropped rather than kept for
-     * a canvas that might grow back onto them, which is what `record` does
-     * with them too.
+     * A difference and not a replacement. This used to overwrite the whole map
+     * with what a replay of the recording counted, and that replay only reaches
+     * as far as the offset the rollback was planned at - so every window the
+     * live map had counted since was thrown away with the rest.
      *
-     * Not durable: `LiveStats.seed()` rebuilds the heat from the raw
-     * recording on the next boot, and the recording still holds the reverted
-     * placements - the map warms back up to what it was. Making that survive a
-     * restart means the replay learning which rollbacks were applied, which
-     * nothing persists yet.
+     * Coordinates outside the current window are ignored, which is what
+     * `record` does with them too.
+     *
+     * Only for a rollback that rewrote the recording. One that appended its
+     * repair left the reverted placements in the file, and the map has to keep
+     * agreeing with what `LiveStats.seed()` will count from it at the next
+     * boot.
      */
-    public replace(
+    public subtract(
         cells: Iterable<readonly [x: number, y: number, count: number]>,
     ) {
-        this.counts = new Uint32Array(this.width * this.height);
-        this.peak = 0;
-        this.version++;
-
         for (const [x, y, count] of cells) {
             if (count <= 0) continue;
 
@@ -157,10 +155,17 @@ export class Heatmap {
             )
                 continue;
 
-            this.counts[row * this.width + column] = count;
+            const cell = row * this.width + column;
 
-            if (count > this.peak) this.peak = count;
+            this.counts[cell] = Math.max(0, (this.counts[cell] ?? 0) - count);
         }
+
+        // Whatever held the peak may have just gone.
+        this.peak = 0;
+        for (const count of this.counts)
+            if (count > this.peak) this.peak = count;
+
+        this.version++;
     }
 
     public get total() {

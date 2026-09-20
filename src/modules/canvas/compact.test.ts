@@ -16,6 +16,7 @@ import { CanvasService } from "./service";
 import { RecordingService, type RecordingMeta } from "./record";
 import { revertPixels } from "./revert";
 import { RollbackRecordingChangedError } from "./errors";
+import { pack } from "./coordinates";
 import { GameStatus } from "@modules/game/entity";
 
 /* See revert.test.ts: a revert only writes to a running season. */
@@ -187,6 +188,61 @@ describe("rollback compaction", () => {
         expect(
             (await placements(archived[0]!)).filter((p) => p.author === BOT),
         ).toHaveLength(2);
+    });
+
+    /**
+     * What the rewrite takes out of the file is what the heat map gives back:
+     * one flush window per placement removed, and nothing else. Overwriting the
+     * whole map with a replay's counts used to drop every window counted after
+     * the replay's own end along with the rest.
+     */
+    test("takes exactly the removed windows off the heat map", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+        canvas.recording = recording;
+
+        await paint(canvas, NOW - 3 * HOUR, [
+            { x: 1, y: 1, color: 0xff0000, author: HUMAN },
+        ]);
+        await paint(canvas, NOW - 30 * 60_000, [
+            { x: 1, y: 1, color: 0x000000, author: BOT },
+            { x: 2, y: 2, color: 0x000000, author: BOT },
+        ]);
+        await paint(canvas, NOW - 20 * 60_000, [
+            { x: 1, y: 1, color: 0x111111, author: BOT },
+        ]);
+
+        const filename = recording.filename!;
+        setSystemTime(new Date(NOW));
+
+        const subtracted: (readonly [number, number])[][] = [];
+        const app = {
+            canvas,
+            ...RUNNING,
+            stats: {
+                live: {
+                    record: () => {},
+                    recordSystemWrite: () => {},
+                    subtractWindows: (
+                        counts: Iterable<readonly [number, number]>,
+                    ) => subtracted.push([...counts]),
+                },
+            },
+        } as unknown as FastifyInstance;
+
+        await revertPixels(app, BOT, NOW - HOUR, filename, true, {
+            compact: true,
+        });
+
+        expect(subtracted).toHaveLength(1);
+
+        const windows = new Map(subtracted[0]!);
+
+        // The bot put two windows on (1, 1) and one on (2, 2); the human's
+        // own window on (1, 1) is not the rewrite's to take.
+        expect(windows.get(pack(1, 1))).toBe(2);
+        expect(windows.get(pack(2, 2))).toBe(1);
+        expect(windows.size).toBe(2);
     });
 
     /**

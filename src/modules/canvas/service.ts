@@ -22,6 +22,11 @@ const PNG_COMPRESSION = 6;
 export class CanvasService {
     private changes: Set<number> = new Set();
 
+    /* Sets `watchWrites()` has handed out, each collecting the coordinate of
+     * every `setPixel` while it is registered. Almost always empty, so the
+     * loop on the hot path costs nothing worth naming. */
+    private writeWatchers = new Set<Set<number>>();
+
     /**
      * Who painted what, for the pixels somebody actually painted.
      *
@@ -695,6 +700,30 @@ export class CanvasService {
         this.setColor(pixel.x, pixel.y, color);
         this.pixels.set(key, { ...data, placedAt: at });
         this.changes.add(key);
+
+        for (const watcher of this.writeWatchers) watcher.add(key);
+    }
+
+    /**
+     * Collects the coordinate of every pixel *placed* from now until `stop()`.
+     *
+     * For a caller that reads the canvas in one place and decides about it in
+     * another, with an unlocked stretch between: whatever was placed in that
+     * stretch is newer than anything it read, and this is how it finds out
+     * which coordinates those are. A revert is the one that needs it - see
+     * `revertPixels`.
+     *
+     * Placements only: `restore` puts back what a recording already holds and
+     * is not a player's move, so it is not reported. Keys are packed, like
+     * `changes` - `pack(x, y)` names one. Every watch has to be stopped, or it
+     * grows for as long as the process runs.
+     */
+    public watchWrites(): { keys: ReadonlySet<number>; stop: () => void } {
+        const keys = new Set<number>();
+
+        this.writeWatchers.add(keys);
+
+        return { keys, stop: () => void this.writeWatchers.delete(keys) };
     }
 
     public fillRegion(

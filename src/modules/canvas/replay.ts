@@ -86,6 +86,11 @@ export class ReplaySession {
      * boundary and silently renders the wrong moment. */
     private invalidated = false;
 
+    /* Set once the file's `Footer` has been read: the season is over and the
+     * file will never grow. What lets a frame at or past the end be cached -
+     * see `renderExclusive`. */
+    private sealed = false;
+
     private constructor(private readonly filepath: string) {}
 
     /** Called by invalidateReplaySession - see its own doc comment. */
@@ -128,7 +133,7 @@ export class ReplaySession {
         const cached = this.frames.get(target);
         if (cached) return cached;
 
-        await this.seek(target);
+        const settled = await this.seek(target);
 
         /* No canvas at all. The opening keyframe is applied whatever the target
          * (see seek), so reaching here means the recording never had one - an
@@ -151,17 +156,37 @@ export class ReplaySession {
             })
             .toBuffer();
 
-        this.frames.set(target, png);
+        /* Cached only once nothing can change it. A frame for a moment inside
+         * the not-yet-flushed tail of a running season is the canvas as the
+         * file knows it *now* - up to a flush interval short of what a request
+         * for the same moment will find once the tail has been written - and a
+         * frame held for the life of the session would keep answering with the
+         * old one. It is safe once the file goes on past the target (every
+         * placement at or before it has been flushed, since flushes are in
+         * order) or the recording is sealed. Anything else is simply rendered
+         * again, which from a cursor already at the end costs an encode and no
+         * replay. */
+        if (settled || this.sealed) {
+            this.frames.set(target, png);
 
-        // Oldest-inserted out first; Map preserves insertion order.
-        if (this.frames.size > MAX_FRAMES) {
-            this.frames.delete(this.frames.keys().next().value!);
+            // Oldest-inserted out first; Map preserves insertion order.
+            if (this.frames.size > MAX_FRAMES) {
+                this.frames.delete(this.frames.keys().next().value!);
+            }
         }
 
         return png;
     }
 
-    private async seek(target: number) {
+    /**
+     * Moves the cursor to `target`.
+     *
+     * Resolves to whether the file carries on past that moment - that a chunk
+     * stamped after it was met - which is what makes what was rendered final.
+     */
+    private async seek(target: number): Promise<boolean> {
+        let settled = false;
+
         /* Backwards means the deltas already applied cannot be undone - the
          * format records what a pixel became, never what it was. Rewind to a
          * checkpoint at or before the target and go forward from there. */
@@ -211,6 +236,7 @@ export class ReplaySession {
                 event.at > target &&
                 this.width !== 0
             ) {
+                settled = true;
                 break;
             }
 
@@ -245,6 +271,7 @@ export class ReplaySession {
              * reachable when the target moves on. */
             if (partial) {
                 this.at = target;
+                settled = true;
                 break;
             }
 
@@ -259,6 +286,8 @@ export class ReplaySession {
                 }
             }
         }
+
+        return settled;
     }
 
     /** Restores the newest checkpoint at or before `target`. */
@@ -410,6 +439,9 @@ export class ReplaySession {
             this.filepath,
             { start },
         )) {
+            // A footer is no event, but it says the file will not grow.
+            if (chunk.footer) this.sealed = true;
+
             for (const event of toRecordingEvents(chunk)) {
                 yield { event, offset, size };
             }

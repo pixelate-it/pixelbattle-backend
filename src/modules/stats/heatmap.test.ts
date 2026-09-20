@@ -198,29 +198,58 @@ describe("Heatmap", () => {
         expect(heat.counts[0]).toBe(0);
     });
 
-    describe("replace", () => {
+    describe("subtract", () => {
         /* The only thing that ever lowers a count, and why: a rollback clears
          * the canvas but the map used to stay lit exactly where the erased
          * artwork had been, so it went on being legible after its removal. */
-        test("takes counts down as well as up, and drops what is not named", () => {
+        test("takes the named windows off, and leaves the rest alone", () => {
             const heat = new Heatmap();
             heat.reset(2, 2);
 
-            heat.record(0, 0);
-            heat.record(0, 0);
-            heat.record(0, 0);
+            for (let i = 0; i < 3; i++) heat.record(0, 0);
             heat.record(1, 1);
+            heat.record(1, 0);
+            heat.record(1, 0);
 
-            heat.replace([
-                [0, 0, 1],
-                // (1, 1) is left out entirely - it cools to nothing.
+            heat.subtract([
+                [0, 0, 2],
+                // (1, 1) is named for all it has - it cools to nothing.
+                [1, 1, 1],
             ]);
 
             expect(heat.counts[0]).toBe(1);
             expect(heat.counts[3]).toBe(0);
+            // Not named, so not touched: a difference, not a replacement.
+            expect(heat.counts[1]).toBe(2);
             // Rescaled, or every remaining pixel renders against a peak that
             // belongs to a placement that no longer counts.
-            expect(heat.peak).toBe(1);
+            expect(heat.peak).toBe(2);
+        });
+
+        /* The reason it is a difference. Replacing the map with what a replay
+         * counted threw away every window recorded after the replay's own end,
+         * which on a busy canvas is seconds of play. */
+        test("keeps windows that were counted after what is being removed", () => {
+            const heat = new Heatmap();
+            heat.reset(2, 2);
+
+            // Two windows the rewrite takes out, and three that came after.
+            for (let i = 0; i < 5; i++) heat.record(0, 0);
+
+            heat.subtract([[0, 0, 2]]);
+
+            expect(heat.counts[0]).toBe(3);
+        });
+
+        test("never goes below zero", () => {
+            const heat = new Heatmap();
+            heat.reset(2, 2);
+            heat.record(0, 0);
+
+            heat.subtract([[0, 0, 5]]);
+
+            expect(heat.counts[0]).toBe(0);
+            expect(heat.peak).toBe(0);
         });
 
         test("bumps the version so the render cache re-renders", () => {
@@ -228,7 +257,7 @@ describe("Heatmap", () => {
             heat.reset(2, 2);
             const before = heat.version;
 
-            heat.replace([[0, 0, 2]]);
+            heat.subtract([[0, 0, 2]]);
 
             expect(heat.version).toBeGreaterThan(before);
         });
@@ -240,13 +269,20 @@ describe("Heatmap", () => {
             const heat = new Heatmap();
             heat.reset(2, 2, -1, -1);
 
-            heat.replace([
-                [-1, -1, 4],
+            heat.record(-1, -1);
+            heat.record(-1, -1);
+            heat.record(-1, -1);
+            heat.record(-1, -1);
+            // One row down and one column in, were (1, -1) not checked per axis.
+            heat.record(-1, 0);
+
+            heat.subtract([
                 [1, -1, 9],
                 [5, -1, 7],
             ]);
 
             expect(heat.counts[0]).toBe(4);
+            expect(heat.counts[2]).toBe(1);
             expect(heat.peak).toBe(4);
         });
     });
