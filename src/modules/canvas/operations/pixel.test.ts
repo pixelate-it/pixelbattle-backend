@@ -6,8 +6,10 @@ import { GameNotRunningError } from "@modules/game/errors.ws";
 import type { BoundMode, GameMode } from "@modules/modes";
 import { UserRole, type MongoUser } from "@modules/users";
 import { UserNotFoundError } from "@modules/users/errors.ws";
+import { Envelope } from "@proto";
 import { TemporaryId } from "@utils";
 import { pack } from "../coordinates";
+import { placementCooldown } from "../cooldown";
 import { CanvasService } from "../service";
 import { pixel } from "./pixel.op";
 
@@ -427,5 +429,35 @@ describe("pixel handler", () => {
             expect(acks).toBe(1);
             expect(painted).toBe(1);
         });
+    });
+
+    /* Regression: staff skipped only the *charge*, so a deadline armed while
+     * they were still a player held them back for up to one more window
+     * after a promotion, and the ack handed that deadline back to show. */
+    test("a player promoted mid-cooldown places at once, and is told of none", async () => {
+        const user = makeUser();
+        placementCooldown.set(user.id, 60_000);
+        user.role = UserRole.Academy;
+
+        const canvas = makeCanvas(4, 4);
+        const { connection } = makeConnection(canvas, undefined, user);
+
+        const sent: (string | Uint8Array)[] = [];
+        const message = {
+            id: 1,
+            client: { pixel: { x: 1, y: 1, color: 0xff0000 } },
+        } as unknown as Parameters<typeof pixel.handler>[0]["message"];
+
+        await pixel.handler({
+            message,
+            socket: { ...socket, send: (frame) => void sent.push(frame) },
+            connection,
+            tid: new TemporaryId(),
+        });
+
+        expect(canvas.pixels.size).toBe(1);
+        expect(
+            Envelope.decode(sent[0] as Uint8Array).server?.cooldown,
+        ).toBeFalsy();
     });
 });

@@ -104,15 +104,17 @@ function charge(
     connection: SocketConnection,
     base: number,
 ): number | undefined {
-    if (user.role < UserRole.Academy) {
-        const penalty = timingPenalty(user, connection);
-        const effective = base + penalty;
+    /* Nothing to hand back for staff - not even a deadline left over from
+     * before a promotion, which the client would show as a cooldown. */
+    if (user.role >= UserRole.Academy) return undefined;
 
-        cooldown.set(user.id, effective);
+    const penalty = timingPenalty(user, connection);
+    const effective = base + penalty;
 
-        // What the next interval is measured against - see TimingState.expected.
-        expectCooldown(user.id, effective);
-    }
+    cooldown.set(user.id, effective);
+
+    // What the next interval is measured against - see TimingState.expected.
+    expectCooldown(user.id, effective);
 
     return cooldown.get(user.id);
 }
@@ -246,7 +248,11 @@ export const pixel: WebSocketOperation = {
          * those per click. */
         if (user.banned) throw new UserBannedError();
 
-        if (cooldown.has(user.id))
+        /* Staff only skip the charge in `charge()`, so a deadline armed while
+         * they were still a player would otherwise hold them back for up to
+         * one more window after a promotion - the role is re-read on every
+         * placement, the map entry is not. */
+        if (user.role < UserRole.Academy && cooldown.has(user.id))
             throw new UserCooldownError(cooldown.get(user.id)!);
 
         /* This one and the three below it stay bare Errors on purpose, unlike
