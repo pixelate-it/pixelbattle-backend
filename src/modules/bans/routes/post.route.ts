@@ -6,7 +6,7 @@ import {
     NotAllowedError,
 } from "../errors";
 import { EntityNotFoundError } from "@core/errors/api";
-import { issueBan } from "../issue";
+import { issueBan, liveBan } from "../issue";
 import { limit } from "@core/rate-limit";
 
 export const post: RouteOptions<
@@ -55,16 +55,9 @@ export const post: RouteOptions<
 
         if (!player) throw new EntityNotFoundError("user");
         if (player.role >= request.user!.role) throw new NotAllowedError(id);
-        if (player.banned) {
-            const ban = await request.server.repository.bans.findById(
-                player.banned,
-            );
-
-            if (ban) {
-                if (ban.until === null || ban.until > new Date())
-                    throw new AlreadyBannedError(id, ban.until?.getTime() ?? 0);
-            }
-        }
+        const current = await liveBan(request.server, player);
+        if (current)
+            throw new AlreadyBannedError(id, current.until?.getTime() ?? 0);
 
         const ban = await issueBan(request.server, {
             player,

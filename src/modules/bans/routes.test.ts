@@ -3,6 +3,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { UserRole, type MongoUser } from "@modules/users";
 import { webhook } from "@utils";
 import { BanChangedError } from "./errors";
+import { liveBan } from "./issue";
 import { remove } from "./routes/delete.route";
 
 /* The route posts the unban to the moderation webhook, whose URL comes from
@@ -155,5 +156,64 @@ describe("DELETE /bans/:id", () => {
         expect(bans.get(NEW_BAN)!.revokedAt).toBeNull();
         // Not the one this request meant to lift either - it did nothing.
         expect(bans.get(OLD_BAN)!.revokedAt).toBeNull();
+    });
+});
+
+/* Regression: a rollback's `ban: true` skipped issuing a ban whenever
+ * `player.banned` was set - including in the minute after that ban expired and
+ * before the sweep cleared it, after which the sweep freed the player. */
+describe("liveBan", () => {
+    const at = (offset: number) => new Date(Date.now() + offset);
+
+    function appWith(ban: { until: Date | null; revokedAt: Date | null }) {
+        return {
+            repository: {
+                bans: {
+                    findById: async (id: bigint) => ({ id, ...ban }),
+                },
+            },
+        } as never;
+    }
+
+    test("is the ban while it is still running", async () => {
+        const ban = await liveBan(
+            appWith({ until: at(60_000), revokedAt: null }),
+            makePlayer(OLD_BAN),
+        );
+
+        expect(ban?.id).toBe(OLD_BAN);
+    });
+
+    test("is nothing once the ban has expired, swept or not", async () => {
+        expect(
+            await liveBan(
+                appWith({ until: at(-1_000), revokedAt: null }),
+                makePlayer(OLD_BAN),
+            ),
+        ).toBeNull();
+    });
+
+    test("is nothing for a revoked ban, and a permanent one counts", async () => {
+        expect(
+            await liveBan(
+                appWith({ until: null, revokedAt: at(-1_000) }),
+                makePlayer(OLD_BAN),
+            ),
+        ).toBeNull();
+        expect(
+            await liveBan(
+                appWith({ until: null, revokedAt: null }),
+                makePlayer(OLD_BAN),
+            ),
+        ).not.toBeNull();
+    });
+
+    test("is nothing for a player with no ban pointer", async () => {
+        expect(
+            await liveBan(
+                appWith({ until: null, revokedAt: null }),
+                makePlayer(null),
+            ),
+        ).toBeNull();
     });
 });
