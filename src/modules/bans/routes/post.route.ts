@@ -6,6 +6,7 @@ import {
     NotAllowedError,
 } from "../errors";
 import { EntityNotFoundError } from "@core/errors/api";
+import { MAX_TIMESTAMP } from "@modules/game/entity";
 import { issueBan, liveBan } from "../issue";
 import { limit } from "@core/rate-limit";
 
@@ -37,6 +38,9 @@ export const post: RouteOptions<
                 until: {
                     type: "integer",
                     nullable: true,
+                    /* Past this a `Date` is invalid, and Postgres refuses the
+                     * NaN it serialises to - a typo'd digit was a 500. */
+                    maximum: MAX_TIMESTAMP,
                 },
             },
         },

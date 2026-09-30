@@ -7,6 +7,7 @@ import { InvalidDateError, NotAllowedError } from "@modules/bans/errors";
 import { EndedError } from "@modules/game/errors";
 // Leaf import - see the note in operations/pixel.op.ts.
 import { GameStatus } from "@modules/game";
+import { MAX_TIMESTAMP } from "@modules/game/entity";
 import { issueBan, liveBan } from "@modules/bans";
 import { getIpAddress, webhook } from "@utils";
 import { revertPixels } from "../revert";
@@ -67,7 +68,14 @@ export const rollback: RouteOptions<
                     maxLength: 255,
                     nullable: true,
                 },
-                until: { type: "integer", nullable: true },
+                /* Bounded like every other timestamp: past it the ban's
+                 * `Date` is invalid and the insert fails - after the revert
+                 * has already rewritten the recording. */
+                until: {
+                    type: "integer",
+                    nullable: true,
+                    maximum: MAX_TIMESTAMP,
+                },
                 /* False answers "what would this touch?" without touching it.
                  * The count is the only way a moderator can tell a targeted
                  * revert from one that would erase half the canvas, so the UI
