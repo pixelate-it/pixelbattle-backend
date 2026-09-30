@@ -791,11 +791,12 @@ export class GameService {
         );
 
         this.broadcastState();
-
-        // See where it was caught: the resize stands, the file lacks its chunk.
-        if (writeFailure) throw writeFailure;
-
         await this.events.update(updated);
+
+        /* See where it was caught: the resize stands, the file lacks its chunk.
+         * After the Discord mirror, which the tick does not retry for an edit -
+         * thrown before it, a failed write skipped that too. */
+        if (writeFailure) throw writeFailure;
 
         return updated;
     }
