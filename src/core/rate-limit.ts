@@ -149,7 +149,7 @@ const userKey = (request: FastifyRequest) =>
 export function limit(tier: RateLimitTier): RateLimitOptions {
     const { max, timeWindow, key } = TIERS[tier];
 
-    return {
+    const options: RateLimitOptions = {
         max,
         timeWindow,
         ...(key === "user"
@@ -160,4 +160,44 @@ export function limit(tier: RateLimitTier): RateLimitOptions {
          * traffic it is watching. */
         onExceeded: () => metrics.http.rateLimited.inc(tier),
     };
+
+    tiers.set(options, tier);
+    return options;
+}
+
+/* Which tier a route's `config.rateLimit` came from, for `addressLimit`. By
+ * identity rather than a marker on the object: the object is handed to
+ * `@fastify/rate-limit` as it is, and a field it does not know would travel
+ * into its options with it. */
+const tiers = new WeakMap<object, RateLimitTier>();
+
+/**
+ * The second, per-address budget a `user`-keyed tier carries, or null for a
+ * tier already keyed by address.
+ *
+ * A per-account limit alone scales with accounts, and an account costs a
+ * login: ten of them from one address got ten budgets on every write route,
+ * held back only by the address-wide ceiling - which is sized for a crowd
+ * behind carrier-grade NAT, and so is no brake on one route at all. This
+ * holds one address to `factor` times what one account may spend on the
+ * route. Several times, not once: an address is a household or a school, and
+ * a few people behind it using the same feature in the same half-minute is
+ * ordinary. The tier's own per-account limit still applies to each of them.
+ *
+ * Takes the route's `config.rateLimit` as it was declared - anything not made
+ * by `limit()` gets nothing, since this cannot know what it was meant as.
+ */
+export function addressLimit(
+    rateLimit: unknown,
+    factor: number,
+): { tier: RateLimitTier; max: number; timeWindow: string } | null {
+    if (typeof rateLimit !== "object" || rateLimit === null) return null;
+
+    const tier = tiers.get(rateLimit);
+    if (!tier) return null;
+
+    const { max, timeWindow, key } = TIERS[tier];
+    if (key !== "user") return null;
+
+    return { tier, max: Math.max(max, Math.ceil(max * factor)), timeWindow };
 }

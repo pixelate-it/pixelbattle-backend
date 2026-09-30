@@ -110,6 +110,30 @@ describe("a user-keyed tier", () => {
         await app.close();
     });
 
+    /* Regression: an account was the only key, so every extra account behind
+     * one address was another full budget - held back only by the ceiling,
+     * which is sized for a whole NAT. */
+    test("holds one address to a few accounts' worth, however many it has", async () => {
+        config.security.rateLimit.userAddressFactor = 2;
+
+        const app = await build();
+
+        // `sensitive` is 5 per account; twice that for the address.
+        for (let i = 0; i < 10; i++)
+            expect((await guarded(app, `acct${i}`)).statusCode).toBe(200);
+
+        const refused = await guarded(app, "fresh-account");
+        expect(refused.statusCode).toBe(429);
+        expect(Number(refused.headers["retry-after"])).toBeGreaterThan(0);
+
+        // The same account from elsewhere is its own business.
+        expect(
+            (await guarded(app, "fresh-account", "2.2.2.2")).statusCode,
+        ).toBe(200);
+
+        await app.close();
+    });
+
     test("is not spent by a request the auth hook refuses", async () => {
         const app = await build();
 

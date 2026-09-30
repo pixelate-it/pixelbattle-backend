@@ -515,6 +515,19 @@ export const config = {
                 import.meta.env.RATE_LIMIT_WINDOW_MS,
                 60_000,
             ),
+            /* How many accounts' worth of a per-account route one address may
+             * spend (`addressLimit` in `core/rate-limit.ts`). Without it,
+             * every extra account behind one address was another full budget
+             * on every write route. Several rather than one, since an address
+             * is often a household or a whole school. */
+            userAddressFactor: Math.max(
+                1,
+                intEnv(
+                    "RATE_LIMIT_USER_ADDRESS_FACTOR",
+                    import.meta.env.RATE_LIMIT_USER_ADDRESS_FACTOR,
+                    4,
+                ),
+            ),
         },
         tokenEntropyBytes: 32,
     },
