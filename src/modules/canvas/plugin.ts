@@ -66,6 +66,10 @@ export const canvas = fp(
             disposeTimingSweeper();
             placementCooldown.dispose();
 
+            /* Before the final sync below, so no interval tick can run a
+             * second one against the recording once it has been closed. */
+            service.destroy();
+
             /* Nothing to send to: the sockets are going away with us, and the
              * pixels themselves are already on the canvas for sync() to
              * record. This is only here so a queued flush cannot fire into a

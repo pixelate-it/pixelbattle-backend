@@ -66,6 +66,43 @@ const BOOT_ORDER = [
     routes,
 ];
 
+/* How long a shutdown may take before the process gives up on it. Under
+ * Docker's default 10s stop grace period, so it is our exit rather than
+ * SIGKILL that ends a hung close - and above the canvas plugin's own 7.5s
+ * bound on its final sync, which is the part worth waiting for. */
+const SHUTDOWN_TIMEOUT_MS = 9000;
+
+let shuttingDown = false;
+
+/* Bun installs no handler for SIGTERM, so without one the signal's default
+ * disposition killed the process outright and `app.close()` never ran: no
+ * `onClose` hook, so no final `sync()`, and every pixel placed since the last
+ * 15s flush was lost on every deploy - a clean stop behaved exactly like a
+ * crash. Once, not on: a second signal while closing is ignored rather than
+ * racing a second close, and the timeout below is what bounds a stuck one. */
+function shutdown(signal: NodeJS.Signals) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+
+    app.log.info({ signal }, "shutdown.started");
+
+    setTimeout(() => {
+        app.log.error({ signal }, "shutdown.timed_out");
+        process.exit(1);
+    }, SHUTDOWN_TIMEOUT_MS).unref();
+
+    app.close().then(
+        () => process.exit(0),
+        (err) => {
+            app.log.error(err, "shutdown.failed");
+            process.exit(1);
+        },
+    );
+}
+
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+
 (async () => {
     try {
         await boot();
