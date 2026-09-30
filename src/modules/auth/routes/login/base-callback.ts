@@ -125,9 +125,19 @@ export abstract class BaseOAuthHandler<
         return this.server.repository.users.upsert(this.providerName, id, data);
     }
 
+    /**
+     * The default for a provider that does not override this: refuse only an
+     * account the provider itself says is unverified.
+     *
+     * It used to require `extractUserData(...).email`, which the GitHub and
+     * Twitch handlers never return - so every login through either was
+     * refused with `NotVerifiedEmailError` from the day they were added.
+     * Both declare `verified: true` instead, which is the provider's own
+     * word this reads. Discord and Google override it with their stricter
+     * checks.
+     */
     protected checkEmailVerification = (userInfo: T): void => {
-        const email = this.extractUserData(userInfo).email;
-        if (!email) {
+        if (this.extractUserData(userInfo).verified === false) {
             throw new NotVerifiedEmailError();
         }
     };
