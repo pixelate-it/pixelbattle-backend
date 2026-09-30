@@ -331,6 +331,23 @@ export const config = {
                 import.meta.env.ACCESS_TOKEN_TTL_MS,
                 15 * 60 * 1000,
             ),
+            /**
+             * The oldest a session may be, counted from the login that made
+             * it (`createdAt(session.id)`), however recently it was used.
+             *
+             * Everything else about a session's life is idle time: the
+             * refresh cookie's 30 days and `SessionCleanupService`'s sweep
+             * both run from the last use, and each refresh restarts them. So a
+             * session kept in use never ended - and neither did a copy of its
+             * refresh token, for as long as whoever held it kept refreshing.
+             * Past this, the next refresh is refused and the player signs in
+             * again.
+             */
+            sessionMaxAgeMs: intEnv(
+                "SESSION_MAX_AGE_MS",
+                import.meta.env.SESSION_MAX_AGE_MS,
+                90 * 24 * 60 * 60 * 1000,
+            ),
         },
         websocket: {
             /* How far a connection's clock may sit from ours before the skew
