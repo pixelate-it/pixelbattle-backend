@@ -194,17 +194,18 @@ export async function transfer(
     // Otherwise a tag could be handed to a stranger, or to nobody at all.
     if (!member || member.tag !== tag.id) throw new TagTransferTargetError();
 
-    // Conditional on the tag still being live: the ownership check above and
-    // this write are not atomic, so a disband racing this call must not be
-    // able to resurrect ownership on the now-dead tag.
-    const updated = await app.repository.tags.updateOne(
-        { id: tag.id, disbandedAt: null },
-        { owner: target },
-    );
+    /* The check above answers early with the right error; this write is what
+     * makes it hold. It is conditional on the tag still being live and the
+     * target still being a member, both in one statement - the target can
+     * leave, or be kicked, between that read and here. */
+    const updated = await app.repository.tags.transferOwnership(tag.id, target);
 
-    if (!updated) throw new TagDisbandedError(tag.name);
+    if (updated) return updated;
 
-    return updated;
+    const live = await app.repository.tags.findLive(tag.id);
+    if (!live) throw new TagDisbandedError(tag.name);
+
+    throw new TagTransferTargetError();
 }
 
 /**

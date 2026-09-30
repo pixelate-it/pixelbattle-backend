@@ -158,6 +158,40 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
         return this.swapCache(result);
     }
 
+    /**
+     * Hands a live tag to `target`, but only while `target` is a member of it.
+     *
+     * One statement, for the reason `UserRepository.claimTagMembership` is
+     * one: reading the target's membership and then writing the owner left a
+     * window in which the target could leave (or be kicked), and the write
+     * then made a non-member the owner - a tag administered by somebody the
+     * member list does not contain, free to join another tag while keeping
+     * this one. What it conditions on lives on `users`, which the flat filter
+     * `updateOne` takes cannot reach.
+     */
+    async transferOwnership(id: bigint, target: bigint) {
+        const result = await this.db
+            .updateTable("tags")
+            .set({ owner: target })
+            .where("id", "=", id)
+            .where("disbandedAt", "is", null)
+            .where((eb) =>
+                eb.exists(
+                    eb
+                        .selectFrom("users")
+                        .select("id")
+                        .where("id", "=", target)
+                        .where("tag", "=", id),
+                ),
+            )
+            .returningAll()
+            .executeTakeFirst();
+
+        if (!result) return null;
+
+        return this.swapCache(result);
+    }
+
     /** Overwrites the cached count with a freshly measured one. */
     async syncMembers(id: bigint, memberCount: number) {
         return this.updateOne({ id }, { memberCount });
