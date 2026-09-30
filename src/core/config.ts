@@ -139,9 +139,14 @@ export const config = {
         // Defaults applied to a newly created game when the admin omits them,
         // and to the bootstrap game seeded into an empty database.
         name: import.meta.env.GAME_DEFAULT_NAME ?? "Pixelate It!",
-        cooldown: import.meta.env.GAME_DEFAULT_COOLDOWN
-            ? parseInt(import.meta.env.GAME_DEFAULT_COOLDOWN)
-            : 500,
+        /* Through intEnv so a malformed value is logged rather than silently
+         * NaN. Its range is enforced where it is spent - see
+         * `composePlacement` - since `1_000` parses cleanly, as 1. */
+        cooldown: intEnv(
+            "GAME_DEFAULT_COOLDOWN",
+            import.meta.env.GAME_DEFAULT_COOLDOWN,
+            500,
+        ),
         width: import.meta.env.GAME_DEFAULT_WIDTH
             ? parseInt(import.meta.env.GAME_DEFAULT_WIDTH)
             : 100,

@@ -96,6 +96,23 @@ describe("composePlacement", () => {
         );
     });
 
+    /* Regression: only the modes branch clamped. A defaulted cooldown is not
+     * checked by any schema - `GAME_DEFAULT_COOLDOWN=1_000` parses as 1 - and
+     * a season with no modes then ran on it as given. */
+    test("the range holds without modes too", () => {
+        expect(composePlacement([], 1, placement).cooldown).toBe(MIN_COOLDOWN);
+        expect(composePlacement([], 10_000_000, placement).cooldown).toBe(
+            MAX_COOLDOWN,
+        );
+    });
+
+    // Closed: a NaN deadline is never later than now, so it meant no cooldown.
+    test("a cooldown that is not a number is the longest, not none", () => {
+        expect(composePlacement([], NaN, placement).cooldown).toBe(
+            MAX_COOLDOWN,
+        );
+    });
+
     /* Colour filters compose by function composition, which is *not*
      * commutative - pinned here so that the day it matters it is a decision
      * somebody made and not an accident of declaration order. */
