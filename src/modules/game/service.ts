@@ -641,95 +641,107 @@ export class GameService {
 
         const shrinking = width < previous.width || height < previous.height;
 
-        const { offset, destroyed } = await canvas.exclusive(async () => {
-            /* `end()` runs its own flush+finalize inside this same
-             * `exclusive()` queue, strictly before it marks the game Ended in
-             * the database. If that task got here first, the recording's file
-             * handle is already gone and the game this call captured is no
-             * longer the live one - resizing the canvas and persisting a new
-             * size onto it now would write a chunk-less phantom resize onto
-             * an already-sealed season. Re-checked here, right where the
-             * queue hands this task control, rather than only at the top of
-             * the method. */
-            if (
-                this.current.id !== game.id ||
-                this.current.status !== GameStatus.Running
-            )
-                throw new InvalidGameStateError(
-                    "Game ended while the expansion was in flight",
+        const { offset, destroyed, writeFailure } = await canvas.exclusive(
+            async () => {
+                /* `end()` runs its own flush+finalize inside this same
+                 * `exclusive()` queue, strictly before it marks the game Ended in
+                 * the database. If that task got here first, the recording's file
+                 * handle is already gone and the game this call captured is no
+                 * longer the live one - resizing the canvas and persisting a new
+                 * size onto it now would write a chunk-less phantom resize onto
+                 * an already-sealed season. Re-checked here, right where the
+                 * queue hands this task control, rather than only at the top of
+                 * the method. */
+                if (
+                    this.current.id !== game.id ||
+                    this.current.status !== GameStatus.Running
+                )
+                    throw new InvalidGameStateError(
+                        "Game ended while the expansion was in flight",
+                    );
+
+                await canvas.flush();
+
+                /* One axis can grow while the other is cut - a season that was
+                 * rectangular before a mode took charge of the size does exactly
+                 * that on its first move. Neither canvas method handles a mixed
+                 * change, and neither should: `resize` refuses to lose artwork and
+                 * `contract` refuses to invent it, which is what makes calling the
+                 * wrong one an exception instead of a quiet loss.
+                 *
+                 * So it is done as the two operations it actually is - grow every
+                 * axis that grows, then cut every axis that shrinks. Only one
+                 * keyframe either way, since it is written after both and carries
+                 * the canvas as it finally is. */
+                const grown = canvas.resize(
+                    Math.max(width, canvas.width),
+                    Math.max(height, canvas.height),
+                    anchor,
                 );
 
-            await canvas.flush();
+                const cut =
+                    width < canvas.width || height < canvas.height
+                        ? canvas.contract(width, height, anchor)
+                        : { offset: { x: 0, y: 0 }, destroyed: 0 };
 
-            /* One axis can grow while the other is cut - a season that was
-             * rectangular before a mode took charge of the size does exactly
-             * that on its first move. Neither canvas method handles a mixed
-             * change, and neither should: `resize` refuses to lose artwork and
-             * `contract` refuses to invent it, which is what makes calling the
-             * wrong one an exception instead of a quiet loss.
-             *
-             * So it is done as the two operations it actually is - grow every
-             * axis that grows, then cut every axis that shrinks. Only one
-             * keyframe either way, since it is written after both and carries
-             * the canvas as it finally is. */
-            const grown = canvas.resize(
-                Math.max(width, canvas.width),
-                Math.max(height, canvas.height),
-                anchor,
-            );
+                /* A cut can leave the publisher's queue naming a pixel the canvas
+                 * no longer covers - `reframe()` drops it from `pixels`/`changes`,
+                 * but the publisher is a separate object with a separate queue,
+                 * and `flush()` reads a queued id's colour with no bounds check
+                 * of its own. Still inside `exclusive()`, so nothing can queue a
+                 * pixel against the old window after this and before the canvas
+                 * catches up. */
+                if (cut.destroyed) this.app.publisher?.prune();
 
-            const cut =
-                width < canvas.width || height < canvas.height
-                    ? canvas.contract(width, height, anchor)
-                    : { offset: { x: 0, y: 0 }, destroyed: 0 };
+                /* Everything after this runs whether or not the write lands - the
+                 * heat map, the modes, and the game document below. The canvas is
+                 * already resized and nothing undoes that, so a failed write that
+                 * skipped them left all three describing the old window beside a
+                 * canvas on the new one, until a restart reconciled it. The error
+                 * still reaches the caller, once they have caught up. */
+                let writeFailure: unknown = null;
+                await canvas.recording!.writeResize().catch((err: unknown) => {
+                    writeFailure = err ?? new Error("writeResize failed");
+                });
 
-            /* A cut can leave the publisher's queue naming a pixel the canvas
-             * no longer covers - `reframe()` drops it from `pixels`/`changes`,
-             * but the publisher is a separate object with a separate queue,
-             * and `flush()` reads a queued id's colour with no bounds check
-             * of its own. Still inside `exclusive()`, so nothing can queue a
-             * pixel against the old window after this and before the canvas
-             * catches up. */
-            if (cut.destroyed) this.app.publisher?.prune();
+                /* Both inside the lock, and both synchronous.
+                 *
+                 * These used to run out past the block, after an awaited
+                 * `buildImage()` - a full PNG re-encode, hundreds of milliseconds.
+                 * The mode sweep runs on its own 1s timer and takes this same lock,
+                 * which was free for all of that, so a tick could land in between
+                 * and read its own census against the *old* canvas while computing
+                 * against the new width and height: `infection.budget()` divides a
+                 * stale infected count by a fresh canvas area, `inflation.share()`
+                 * likewise, and the grow-or-shrink decision for that tick comes out
+                 * of numbers from two different canvases. Nothing corrupts - every
+                 * write still goes through `Painter.paint()`'s own `contains()` - but
+                 * the season plays by arithmetic that describes no canvas that ever
+                 * existed. Held together with the resize, there is no such window.
+                 *
+                 * The heat map has to be drawn as a rectangle, so it holds a flat
+                 * array and a resize moves every slot in it. Re-laid-out rather than
+                 * reset, or an expansion would erase the record of exactly the area
+                 * that got busy enough to need expanding around. */
+                this.app.stats?.onCanvasResize(canvas);
 
-            await canvas.recording!.writeResize();
+                /* Not because anything a mode holds needs re-addressing - a
+                 * coordinate survives a resize, which is the point of it - but
+                 * because a cut destroys pixels, and a mode counting its own is now
+                 * wrong. */
+                this.app.modes?.expand();
 
-            /* Both inside the lock, and both synchronous.
-             *
-             * These used to run out past the block, after an awaited
-             * `buildImage()` - a full PNG re-encode, hundreds of milliseconds.
-             * The mode sweep runs on its own 1s timer and takes this same lock,
-             * which was free for all of that, so a tick could land in between
-             * and read its own census against the *old* canvas while computing
-             * against the new width and height: `infection.budget()` divides a
-             * stale infected count by a fresh canvas area, `inflation.share()`
-             * likewise, and the grow-or-shrink decision for that tick comes out
-             * of numbers from two different canvases. Nothing corrupts - every
-             * write still goes through `Painter.paint()`'s own `contains()` - but
-             * the season plays by arithmetic that describes no canvas that ever
-             * existed. Held together with the resize, there is no such window.
-             *
-             * The heat map has to be drawn as a rectangle, so it holds a flat
-             * array and a resize moves every slot in it. Re-laid-out rather than
-             * reset, or an expansion would erase the record of exactly the area
-             * that got busy enough to need expanding around. */
-            this.app.stats?.onCanvasResize(canvas);
-
-            /* Not because anything a mode holds needs re-addressing - a
-             * coordinate survives a resize, which is the point of it - but
-             * because a cut destroys pixels, and a mode counting its own is now
-             * wrong. */
-            this.app.modes?.expand();
-
-            return {
-                // Where the old top-left ended up, across both halves.
-                offset: {
-                    x: grown.x + cut.offset.x,
-                    y: grown.y + cut.offset.y,
-                },
-                destroyed: cut.destroyed,
-            };
-        });
+                return {
+                    // Where the old top-left ended up, across both halves.
+                    offset: {
+                        x: grown.x + cut.offset.x,
+                        y: grown.y + cut.offset.y,
+                    },
+                    destroyed: cut.destroyed,
+                    writeFailure,
+                };
+            },
+        );
 
         await canvas.buildImage();
 
@@ -780,6 +792,11 @@ export class GameService {
 
         this.broadcastState();
         await this.events.update(updated);
+
+        /* See where it was caught: the resize stands, the file lacks its chunk.
+         * After the Discord mirror, which the tick does not retry for an edit -
+         * thrown before it, a failed write skipped that too. */
+        if (writeFailure) throw writeFailure;
 
         return updated;
     }

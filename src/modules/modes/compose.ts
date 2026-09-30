@@ -33,8 +33,13 @@ export function composePlacement(
     base: number,
     placement: Placement,
 ): ComposedPlacement {
+    /* Clamped here too. An admin's cooldown is held to the range by the
+     * route's schema, but a *defaulted* one is not: `config.game.cooldown`
+     * reaches a new season's document unchecked, and `GAME_DEFAULT_COOLDOWN=
+     * 1_000` parses as 1. Only the modes branch clamped, so a season with no
+     * modes - the usual one - ran on a one-millisecond cooldown. */
     if (!modes.length) {
-        return { color: placement.color, extra: [], cooldown: base };
+        return { color: placement.color, extra: [], cooldown: clamp(base) };
     }
 
     for (const mode of modes) {
@@ -193,5 +198,9 @@ function safeCall<T>(
  * against.
  */
 function clamp(cooldown: number) {
+    /* Closed, not open: `Math.max(NaN, ...)` is NaN, and a NaN deadline is
+     * never later than now, so it would have meant no cooldown at all. */
+    if (!Number.isFinite(cooldown)) return MAX_COOLDOWN;
+
     return Math.min(Math.max(Math.round(cooldown), MIN_COOLDOWN), MAX_COOLDOWN);
 }

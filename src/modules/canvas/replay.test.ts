@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+    afterEach,
+    beforeEach,
+    describe,
+    expect,
+    mock,
+    spyOn,
+    test,
+} from "bun:test";
 import { mkdtemp, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -6,7 +14,8 @@ import Long from "long";
 import sharp from "sharp";
 import { RecordingChunk } from "@proto";
 import { config } from "@core/config";
-import { ReplaySession } from "./replay";
+import { RateLimitError } from "@core/errors/api";
+import { getReplaySession, ReplaySession, resetRenderBudget } from "./replay";
 
 const NOW = 1_700_000_000_000;
 const MINUTE = 60_000;
@@ -378,4 +387,108 @@ describe("ReplaySession frame cache", () => {
             delta(NOW + 2 * MINUTE, [px(0, 0, 0x00ff00)]),
             delta(NOW + 3 * MINUTE, [px(0, 0, 0x0000ff)]),
         ]);
+});
+
+/* Regression: a caller cycling through three finished seasons made every
+ * request a fresh cursor and a replay from byte 0, twenty times a window,
+ * with the whole thread to spend on it. Renders are budgeted by what they
+ * cost now, per address and over everybody. */
+describe("render budget", () => {
+    /* Every render made to cost exactly RENDER_COST of wall time, on a clock
+     * the test owns - a real replay of a test file costs a millisecond, and
+     * the budget is measured in seconds. */
+    const RENDER_COST = 2_000;
+    let clock = NOW;
+
+    beforeEach(() => {
+        clock = NOW;
+        resetRenderBudget();
+        spyOn(Date, "now").mockImplementation(() => clock);
+
+        const proto = ReplaySession.prototype as unknown as {
+            draw(target: number): Promise<Buffer>;
+        };
+        const draw = proto.draw;
+        spyOn(proto, "draw").mockImplementation(async function (
+            this: unknown,
+            target: number,
+        ) {
+            clock += RENDER_COST;
+            return draw.call(this, target);
+        });
+    });
+
+    afterEach(() => {
+        mock.restore();
+        resetRenderBudget();
+    });
+
+    const season = (name: string) =>
+        write(name, [
+            header(),
+            sized(2, 2),
+            delta(NOW + MINUTE, [px(0, 0, 0xff0000)]),
+        ]);
+
+    test("refuses an address past its own budget, not the next one", async () => {
+        const name = await season("a.mltn");
+        const session = getReplaySession(name, "attacker");
+
+        // Distinct targets, so no render is a cached frame.
+        await session.render(NOW + 1, "attacker");
+        await session.render(NOW + 2, "attacker");
+        await session.render(NOW + 3, "attacker");
+
+        await expect(
+            session.render(NOW + 4, "attacker"),
+        ).rejects.toBeInstanceOf(RateLimitError);
+        // Opening a cursor is refused too, so it cannot evict anybody's.
+        expect(() => getReplaySession("other.mltn", "attacker")).toThrow(
+            RateLimitError,
+        );
+
+        // Somebody else is untouched by it.
+        expect(await session.render(NOW + 5, "visitor")).toBeInstanceOf(Buffer);
+    });
+
+    test("frees the budget again once the window has moved on", async () => {
+        const name = await season("b.mltn");
+        const session = getReplaySession(name, "caller");
+
+        for (let at = 1; at <= 3; at++)
+            await session.render(NOW + at, "caller");
+        await expect(session.render(NOW + 4, "caller")).rejects.toBeInstanceOf(
+            RateLimitError,
+        );
+
+        clock += MINUTE;
+
+        expect(await session.render(NOW + 4, "caller")).toBeInstanceOf(Buffer);
+    });
+
+    test("still serves a frame it already has, budget or not", async () => {
+        const name = await season("c.mltn");
+        const session = getReplaySession(name, "caller");
+
+        const first = await session.render(NOW + 30_000, "caller");
+        for (let at = 1; at <= 2; at++)
+            await session.render(NOW + at, "caller");
+        await expect(session.render(NOW + 3, "caller")).rejects.toBeInstanceOf(
+            RateLimitError,
+        );
+
+        expect(await session.render(NOW + 30_000, "caller")).toBe(first);
+    });
+
+    test("holds everybody to a total, however many addresses", async () => {
+        const name = await season("d.mltn");
+        const session = getReplaySession(name, "a0");
+
+        // 15 addresses at 2s each is the 30s total; none is past its own 5s.
+        for (let i = 0; i < 15; i++) await session.render(NOW + i, `a${i}`);
+
+        await expect(
+            session.render(NOW + 100, "fresh-address"),
+        ).rejects.toBeInstanceOf(RateLimitError);
+    });
 });

@@ -7,7 +7,7 @@ import {
     toRecordingEvents,
 } from "./reader";
 import { SerialQueue, translate } from "@utils";
-import { EntityNotFoundError } from "@core/errors/api";
+import { EntityNotFoundError, RateLimitError } from "@core/errors/api";
 import { ReplaySessionInvalidatedError } from "./errors";
 
 /**
@@ -30,6 +30,112 @@ const CHECKPOINT_SPACING_MS = 60_000;
 const MAX_FRAMES = 24;
 
 const PNG_COMPRESSION = 6;
+
+/**
+ * How long history renders may take, per window - per caller, and over all of
+ * them.
+ *
+ * A render is a replay, and a replay from byte 0 is seconds of the one JS
+ * thread the game runs on (BENCHMARKS.md §1). Keeping a cursor per recording
+ * is what makes a scrubber cheap, but only two are kept - so a caller cycling
+ * through three finished seasons had every request open a fresh cursor and
+ * replay a whole season, evicting everybody else's cursor on the way. The
+ * route's per-address tier counts requests, not what they cost, and allowed
+ * that at twenty a window.
+ *
+ * So the budget is time, not requests: a warm scrubber step costs a
+ * millisecond and barely touches it, and what it bounds is exactly the cold
+ * replays. Once one is spent, renders and new cursors are refused - which also
+ * means nothing can be evicted - until the window moves on.
+ *
+ * **Per caller first**, so one address running out of budget is refused
+ * without costing anybody else theirs. The caller is an address, not an
+ * account: the route is public and an account is optional there, so keying
+ * on one would only move the abuse to signed-out requests. **And a total
+ * over everybody**, because a per-address budget alone bounds nothing about
+ * the thread - an IPv6 prefix is as many addresses as anybody wants.
+ */
+const CALLER_BUDGET_MS = 5_000;
+const TOTAL_BUDGET_MS = 30_000;
+const RENDER_WINDOW_MS = 60_000;
+
+/** Callers tracked before the idle ones are swept, so the map stays small. */
+const CALLER_SWEEP_AT = 1024;
+
+/** Durations of the renders one budget was charged, oldest first. */
+class RenderCosts {
+    private costs: { at: number; ms: number }[] = [];
+
+    /** What is still inside the window, after dropping what has left it. */
+    spent(now: number) {
+        while (this.costs[0] && this.costs[0].at <= now - RENDER_WINDOW_MS)
+            this.costs.shift();
+
+        let total = 0;
+        for (const cost of this.costs) total += cost.ms;
+        return total;
+    }
+
+    /** When the oldest charge leaves the window, freeing budget up again. */
+    freesAt(now: number) {
+        return (this.costs[0]?.at ?? now) + RENDER_WINDOW_MS;
+    }
+
+    charge(at: number, ms: number) {
+        this.costs.push({ at, ms });
+    }
+}
+
+const totalCosts = new RenderCosts();
+const callerCosts = new Map<string, RenderCosts>();
+
+function refuse(freesAt: number, now: number): never {
+    const seconds = Math.max(1, Math.ceil((freesAt - now) / 1000));
+    throw new RateLimitError(
+        `${seconds} ${seconds === 1 ? "second" : "seconds"}`,
+    );
+}
+
+/**
+ * Refuses a render when this caller's budget, or everybody's, is spent.
+ *
+ * `caller` is optional so a render with no request behind it (a test, a
+ * future internal use) is held to the total alone.
+ */
+function assertRenderBudget(caller?: string, now = Date.now()) {
+    const own = caller === undefined ? undefined : callerCosts.get(caller);
+    if (own && own.spent(now) >= CALLER_BUDGET_MS)
+        refuse(own.freesAt(now), now);
+
+    if (totalCosts.spent(now) >= TOTAL_BUDGET_MS)
+        refuse(totalCosts.freesAt(now), now);
+}
+
+function chargeRender(caller: string | undefined, at: number, ms: number) {
+    totalCosts.charge(at, ms);
+    if (caller === undefined) return;
+
+    let own = callerCosts.get(caller);
+    if (!own) {
+        /* Swept on growth rather than on a timer: an entry only appears for
+         * a render that actually ran, and the total budget bounds how many of
+         * those there can be in a window. */
+        if (callerCosts.size >= CALLER_SWEEP_AT)
+            for (const [key, costs] of callerCosts)
+                if (costs.spent(at) === 0) callerCosts.delete(key);
+
+        own = new RenderCosts();
+        callerCosts.set(caller, own);
+    }
+
+    own.charge(at, ms);
+}
+
+/** Test seam: forgets what every budget has been charged. */
+export function resetRenderBudget() {
+    callerCosts.clear();
+    totalCosts.spent(Number.POSITIVE_INFINITY);
+}
 
 interface Checkpoint {
     at: number;
@@ -111,19 +217,32 @@ export class ReplaySession {
      * Renders the canvas as of `target`, as a PNG.
      *
      * Results are cached per timestamp, so a scrubber that returns to a moment
-     * it has already shown costs nothing.
+     * it has already shown costs nothing - and a cached frame is served
+     * whatever the budget says, since it costs nothing either.
+     *
+     * `caller` is whose render budget this is charged to: the requesting
+     * address (see `CALLER_BUDGET_MS`).
      */
-    public render(target: number): Promise<Buffer> {
+    public render(target: number, caller?: string): Promise<Buffer> {
         if (this.invalidated)
             return Promise.reject(new ReplaySessionInvalidatedError());
 
         const cached = this.frames.get(target);
         if (cached) return Promise.resolve(cached);
 
-        return this.queue.run(() => this.renderExclusive(target));
+        try {
+            assertRenderBudget(caller);
+        } catch (err) {
+            return Promise.reject(err);
+        }
+
+        return this.queue.run(() => this.renderExclusive(target, caller));
     }
 
-    private async renderExclusive(target: number): Promise<Buffer> {
+    private async renderExclusive(
+        target: number,
+        caller?: string,
+    ): Promise<Buffer> {
         /* Checked again here, not just in render(): this call may have sat
          * behind another one in the queue, and a compaction can have swapped
          * the file out from under it while it waited. */
@@ -133,6 +252,20 @@ export class ReplaySession {
         const cached = this.frames.get(target);
         if (cached) return cached;
 
+        /* Again, not only in render(): a call can have queued while the
+         * budget still had room and reached the front after it ran out. */
+        assertRenderBudget(caller);
+
+        const startedAt = Date.now();
+        try {
+            return await this.draw(target);
+        } finally {
+            const now = Date.now();
+            chargeRender(caller, now, now - startedAt);
+        }
+    }
+
+    private async draw(target: number): Promise<Buffer> {
         const settled = await this.seek(target);
 
         /* No canvas at all. The opening keyframe is applied whatever the target
@@ -459,11 +592,21 @@ export class ReplaySession {
 const MAX_SESSIONS = 2;
 const sessions = new Map<string, ReplaySession>();
 
-/** The cursor for one recording, opening it if nothing is holding it yet. */
-export function getReplaySession(filename: string) {
+/**
+ * The cursor for one recording, opening it if nothing is holding it yet.
+ *
+ * `caller` is the requesting address, whose render budget has to have room
+ * before a cursor is opened on its behalf.
+ */
+export function getReplaySession(filename: string, caller?: string) {
     let session = sessions.get(filename);
 
     if (!session) {
+        /* Before opening, not only before rendering: opening evicts somebody
+         * else's cursor, and a cursor that cannot be used yet should not cost
+         * anybody theirs. */
+        assertRenderBudget(caller);
+
         session = ReplaySession.open(filename);
         sessions.set(filename, session);
 

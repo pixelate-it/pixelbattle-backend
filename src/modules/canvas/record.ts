@@ -201,6 +201,25 @@ export class RecordingService {
      */
     private sealed = false;
 
+    /* Set synchronously on entry to `finalize()`, before the checksum is taken
+     * and before the footer's write awaits. `sealed` only turns true once
+     * that write has landed, and a placement accepted in between would reach
+     * the canvas after the checksum and then have no file to be recorded in. */
+    private finalizing = false;
+
+    /**
+     * Whether a pixel written to the canvas now can still reach this file.
+     *
+     * False once the season's footer is on its way in, and for a file
+     * `recover()` found already sealed. Read synchronously right before a
+     * placement's `setPixel` - the one writer that never takes the canvas lock,
+     * so the status flip `GameService.end()` does inside that lock cannot stop
+     * it on its own: the flip awaits a database write after the seal.
+     */
+    public get writable() {
+        return this.file !== null && !this.sealed && !this.finalizing;
+    }
+
     /* Backs exclusiveCompaction() - see SerialQueue. */
     private compactionQueue = new SerialQueue();
 
@@ -365,6 +384,7 @@ export class RecordingService {
         this.totalPixelsPlaced = 0;
         // A fresh file has no footer, whatever the last one ended up with.
         this.sealed = false;
+        this.finalizing = false;
 
         /* Before the first chunk goes in, not after: a snapshot names a byte
          * offset, and a counter reset once the header and the opening window
@@ -1427,7 +1447,17 @@ export class RecordingService {
             }).finish(),
         );
 
-        await this.file.datasync();
+        /* Logged and swallowed, like the delta's: the chunk is already written
+         * and cannot be taken back, and the canvas has already been resized
+         * in memory by the time this runs. Thrown, it left `resizeCanvas`
+         * half-done - the heat map, the modes and the game's own document
+         * all still describing the old window - for a failure whose only
+         * real cost is a wider crash-loss window on this one chunk. */
+        try {
+            await this.file.datasync();
+        } catch (err) {
+            this.logger.error({ err }, "recording.datasync_failed");
+        }
     }
 
     /**
@@ -1834,20 +1864,33 @@ export class RecordingService {
             return;
         }
 
+        // Before the checksum - see `writable`.
+        this.finalizing = true;
+
         const timestamp = Date.now();
         const checksum = this.canvas.checksum();
 
-        await this.writeChunk(
-            RecordingChunk.encode({
-                timestamp: Long.fromNumber(timestamp),
-                footer: {
-                    totalPixelsPlaced: Long.fromNumber(this.totalPixelsPlaced),
-                    /* Unsigned: xxHash64 fills all 64 bits, and a signed Long
-                     * would round-trip half of them as a negative. */
-                    canvasChecksum: Long.fromBigInt(checksum, true),
-                },
-            }).finish(),
-        );
+        try {
+            await this.writeChunk(
+                RecordingChunk.encode({
+                    timestamp: Long.fromNumber(timestamp),
+                    footer: {
+                        totalPixelsPlaced: Long.fromNumber(
+                            this.totalPixelsPlaced,
+                        ),
+                        /* Unsigned: xxHash64 fills all 64 bits, and a signed
+                         * Long would round-trip half of them as a negative. */
+                        canvasChecksum: Long.fromBigInt(checksum, true),
+                    },
+                }).finish(),
+            );
+        } catch (err) {
+            /* No footer went in, so the season is still running as far as
+             * anyone can tell - `end()` leaves the status alone and the tick
+             * retries. Placements have to be accepted again meanwhile. */
+            this.finalizing = false;
+            throw err;
+        }
 
         /* Immediately, and before the close that can fail: from here on the file
          * holds a footer, and that is true whether or not the rest of this

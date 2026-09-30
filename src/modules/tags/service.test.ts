@@ -110,6 +110,18 @@ function makeApp(
                 },
                 syncMembers: async (id: bigint, memberCount: number) =>
                     update(tagStore, { id }, { memberCount }),
+                // Mirrors the real repository's one-statement guard: the tag
+                // must be live *and* the target must still be its member at
+                // the moment of the write, not at some earlier read.
+                transferOwnership: async (id: bigint, target: bigint) => {
+                    if (userStore.get(target)?.tag !== id) return null;
+
+                    return update(
+                        tagStore,
+                        { id, disbandedAt: null },
+                        { owner: target },
+                    );
+                },
             },
             users: {
                 findById: async (id: bigint) => userStore.get(id) ?? null,
@@ -428,6 +440,38 @@ describe("tag transfer", () => {
         expect(transfer(app, tag, OUTSIDER)).rejects.toThrow(
             "only transfer a tag to one of its members",
         );
+    });
+
+    /* Regression: the membership was only read, then the owner written with
+     * nothing but `disbandedAt` in the filter - so a target who left between
+     * the two became the owner of a tag they were no longer in. */
+    test("refuses a target who leaves while the transfer is in flight", async () => {
+        const tag = makeTag();
+        const { app, tagStore, userStore } = makeApp(
+            [tag],
+            [makeUser(OWNER, 10n), makeUser(MEMBER, 10n)],
+        );
+
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const findById = app.repository.users.findById;
+        app.repository.users.findById = async (id: bigint) => {
+            const user = await findById(id);
+            await gate;
+            return user;
+        };
+
+        const transferring = transfer(app, tag, MEMBER);
+
+        app.repository.users.findById = findById;
+        await removeMember(app, tag, MEMBER);
+        release();
+
+        await expect(transferring).rejects.toThrow(
+            "only transfer a tag to one of its members",
+        );
+        expect(tagStore.get(10n)!.owner).toBe(OWNER);
+        expect(userStore.get(MEMBER)!.tag).toBeNull();
     });
 });
 

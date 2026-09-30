@@ -11,6 +11,7 @@ import type { ServerWebSocket } from "bun";
 
 import { ping } from "@modules/root/operations";
 import { cooldownUntil } from "@modules/canvas";
+import { UserRole } from "@modules/users/entity";
 import { pixel } from "@modules/canvas/operations";
 
 import { clients, onlineCount } from "./clients";
@@ -609,7 +610,11 @@ function register(socket: Socket, state: SocketState) {
          * `timestamp` rides along for the same reason the ack's does: the
          * deadline is in our clock, and the client re-anchors it against ours
          * rather than trusting the two to agree. */
-        const until = cooldownUntil(user.id);
+        /* Not for staff, who owe nothing: a deadline left over from before a
+         * promotion would otherwise put a countdown on screen right after the
+         * reconnect the promotion forces. */
+        const until =
+            user.role >= UserRole.Academy ? undefined : cooldownUntil(user.id);
         if (until !== undefined)
             socket.send(
                 Envelope.encode({

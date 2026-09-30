@@ -5,6 +5,27 @@ import type { MongoBan } from "./entity";
 import { notifyBanChange } from "./notify";
 
 /**
+ * The ban `player` is actually under right now, if any.
+ *
+ * `player.banned` alone does not answer that: it keeps pointing at a ban for
+ * up to a minute after that ban's `until` has passed, until `BanService`'s
+ * sweep clears it. Treating the pointer as "already banned" in that window
+ * skipped issuing a fresh ban - and the sweep then lifted the stale one,
+ * leaving the player free.
+ */
+export async function liveBan(
+    app: FastifyInstance,
+    player: MongoUser,
+): Promise<MongoBan | null> {
+    if (!player.banned) return null;
+
+    const ban = await app.repository.bans.findById(player.banned);
+    if (!ban || ban.revokedAt) return null;
+
+    return ban.until === null || ban.until > new Date() ? ban : null;
+}
+
+/**
  * Records a ban, marks the player, tells them if they are connected, and posts
  * the webhook.
  *

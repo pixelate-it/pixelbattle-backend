@@ -723,6 +723,47 @@ describe("GameService.expand", () => {
         service.destroy();
     });
 
+    /* Regression: a failed Resize write threw straight out of the locked
+     * block, after the canvas was already resized - the heat map, the modes
+     * and the game document were all left on the old window. */
+    test("a failed resize write still brings everything onto the new window", async () => {
+        const { app, store } = makeApp([
+            makeGame({ id: 1n, status: GameStatus.Running }),
+        ]);
+        const resized: unknown[] = [];
+        let modesExpanded = 0;
+        const withMirrors = app as unknown as {
+            stats?: unknown;
+            modes?: unknown;
+        };
+        withMirrors.stats = {
+            onCanvasResize: (canvas: unknown) => resized.push(canvas),
+        };
+        withMirrors.modes = {
+            ...(withMirrors.modes as object),
+            expand: () => void modesExpanded++,
+            relocating: () => false,
+        };
+
+        const service = await GameService.create(app);
+        const canvas = makeCanvas();
+        await service.attach(canvas);
+        (
+            canvas.recording as unknown as { writeResize(): Promise<void> }
+        ).writeResize = async () => {
+            throw new Error("ENOSPC");
+        };
+
+        await expect(service.expand(200, 150, "center")).rejects.toThrow(
+            "ENOSPC",
+        );
+
+        expect(resized).toHaveLength(1);
+        expect(modesExpanded).toBe(1);
+        expect(store.get(1n)!.width).toBe(200);
+        expect(service.current.height).toBe(150);
+    });
+
     test("mirrors the canvas' corner onto the document", async () => {
         const { app, store } = makeApp([
             makeGame({ id: 1n, status: GameStatus.Running }),

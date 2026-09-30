@@ -2,7 +2,7 @@
     description = "Development environment for Pixel Battle";
 
     inputs = {
-        nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
+        nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     };
 
     outputs = { self, nixpkgs }:
@@ -11,13 +11,6 @@
             pkgs = import nixpkgs {
                 inherit system;
             };
-            bun = pkgs.bun.overrideAttrs(oldAttrs: rec {
-                version = "1.4.2";
-                src = pkgs.fetchurl {
-                    url = "https://github.com/oven-sh/bun/releases/download/bun-v${version}/bun-linux-x64.zip";
-                    hash = "sha256-NjaPrvdSeHXV/6UuU81IAhdB8qg+tiCKjdZAaNQiqRM=";
-                };
-            });
 
             libs = with pkgs; [
                 stdenv.cc.cc.lib
@@ -25,7 +18,7 @@
         in
         {
             devShells.${system}.default = pkgs.mkShell {
-                packages = [ bun ];
+                packages = [ pkgs.bun ];
 
                 buildInputs = libs;
 

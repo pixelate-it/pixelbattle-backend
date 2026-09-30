@@ -1,6 +1,6 @@
 import { NotAuthorizedError } from "../errors";
 import type { RouteOptions } from "fastify";
-import { getIpAddress } from "@utils";
+import { createdAt, getIpAddress } from "@utils";
 import { config } from "@core/config";
 import { accessTokenParameters, refreshTokenParameters } from "../constants";
 import { limit } from "@core/rate-limit";
@@ -48,6 +48,30 @@ export const refreshToken: RouteOptions = {
                     ua: request.headers["user-agent"] ?? null,
                 },
                 "auth.refresh_no_session",
+            );
+
+            throw new NotAuthorizedError();
+        }
+
+        /* A ceiling on the session's whole life, counted from the login.
+         * Everything else here measures idle time - the cookie's 30 days and
+         * the sweep both restart on every refresh - so a session in use, or a
+         * copy of its refresh token in use by somebody else, never ended.
+         * Deleted rather than only refused, so the sweep has nothing left to
+         * find and a replay of the same cookie is `no_session` from now on. */
+        const age = Date.now() - createdAt(session.id).getTime();
+        if (age > config.security.jwt.sessionMaxAgeMs) {
+            await request.server.repository.sessions.deleteOne({
+                id: session.id,
+            });
+
+            request.log.info(
+                {
+                    session: session.id.toString(),
+                    user: session.userId.toString(),
+                    ip: getIpAddress(request),
+                },
+                "auth.refresh_session_too_old",
             );
 
             throw new NotAuthorizedError();

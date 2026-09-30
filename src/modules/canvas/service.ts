@@ -149,6 +149,22 @@ export class CanvasService {
     }
 
     /**
+     * Disarms both intervals `create()` and `init()` armed.
+     *
+     * Neither is unref'd, so without this `app.close()` resolved into a
+     * process the event loop still held open - and a sync tick firing after
+     * the recording was closed would hand its changes to a null file handle,
+     * which drops them rather than throwing. Called by the canvas plugin's
+     * `onClose` before its own final sync.
+     */
+    public destroy() {
+        clearInterval(this.syncInterval);
+        clearInterval(this.buildInterval);
+        this.syncInterval = undefined;
+        this.buildInterval = undefined;
+    }
+
+    /**
      * Swallows and logs a rejection from an interval callback. Without this an
      * ENOSPC from the recording, or a sharp failure, surfaces as an unhandled
      * rejection - which Bun treats as fatal.

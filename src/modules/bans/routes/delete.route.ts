@@ -1,6 +1,6 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { NotAllowedError } from "../errors";
+import { BanChangedError, NotAllowedError } from "../errors";
 import { EntityNotFoundError } from "@core/errors/api";
 import { webhook } from "@utils";
 import { notifyBanChange } from "../notify";
@@ -43,10 +43,18 @@ export const remove: RouteOptions<
 
         if (player.role >= request.user!.role) throw new NotAllowedError(id);
 
-        await request.server.repository.users.updateOne(
-            { id: player.id },
+        /* Conditional on the ban read above still being the one the player
+         * points at, the same way `BanService.expire()` clears it. Between that
+         * read and this write another moderator can issue a fresh ban - which
+         * `POST /bans` allows once the old one's `until` has passed - and an
+         * unconditional clear then nulls the pointer to the *live* ban,
+         * unbanning the player while that ban's row still reads as active. */
+        const cleared = await request.server.repository.users.updateOne(
+            { id: player.id, banned: player.banned },
             { banned: null },
         );
+
+        if (!cleared) throw new BanChangedError(id);
 
         await request.server.repository.bans.updateOne(
             { id: player.banned },

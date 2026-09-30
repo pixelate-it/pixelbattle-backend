@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test";
 import type { FastifyInstance } from "fastify";
 import type { AppSocket, SocketConnection } from "@core/websocket";
 import { GameStatus } from "@modules/game/entity";
+import { GameNotRunningError } from "@modules/game/errors.ws";
 import type { BoundMode, GameMode } from "@modules/modes";
 import { UserRole, type MongoUser } from "@modules/users";
 import { UserNotFoundError } from "@modules/users/errors.ws";
+import { Envelope } from "@proto";
 import { TemporaryId } from "@utils";
 import { pack } from "../coordinates";
+import { placementCooldown } from "../cooldown";
 import { CanvasService } from "../service";
 import { pixel } from "./pixel.op";
 
@@ -340,5 +343,121 @@ describe("pixel handler", () => {
                 tid: new TemporaryId(),
             }),
         ).rejects.toBeInstanceOf(UserNotFoundError);
+    });
+
+    /* Regression: the status was read once, before authorize()'s database
+     * round trip, and a season ending inside that round trip let the
+     * placement onto the canvas anyway - acked and broadcast, but after the
+     * recording was sealed, so the next flush dropped it. */
+    describe("a season ending while authorize() is awaiting", () => {
+        async function placeWhile(
+            during: (
+                game: { status: GameStatus },
+                recording: { writable: boolean },
+            ) => void,
+        ) {
+            const canvas = makeCanvas(4, 4);
+            const recording = { writable: true };
+            canvas.recording =
+                recording as unknown as CanvasService["recording"];
+
+            const { connection } = makeConnection(canvas, undefined);
+            const game = connection.app.game as { status: GameStatus };
+
+            let release!: () => void;
+            const gate = new Promise<void>((resolve) => (release = resolve));
+            const user = connection.user!;
+            (
+                connection.app.repository as unknown as Record<string, unknown>
+            ).sessions = {
+                findById: async () => {
+                    await gate;
+                    return { userId: user.id };
+                },
+            };
+
+            let acks = 0;
+            const message = {
+                id: 1,
+                client: { pixel: { x: 1, y: 1, color: 0xff0000 } },
+            } as unknown as Parameters<typeof pixel.handler>[0]["message"];
+
+            const handled = pixel.handler({
+                message,
+                socket: { ...socket, send: () => void acks++ },
+                connection,
+                tid: new TemporaryId(),
+            });
+
+            during(game, recording);
+            release();
+
+            const outcome = await handled.then(
+                () => null,
+                (err: unknown) => err,
+            );
+
+            return { outcome, acks, painted: canvas.pixels.size };
+        }
+
+        test("refuses once the status has flipped", async () => {
+            const { outcome, acks, painted } = await placeWhile((game) => {
+                game.status = GameStatus.Ended;
+            });
+
+            expect(outcome).toBeInstanceOf(GameNotRunningError);
+            expect(acks).toBe(0);
+            expect(painted).toBe(0);
+        });
+
+        test("refuses once the recording is sealing, before the status flips", async () => {
+            const { outcome, acks, painted } = await placeWhile(
+                (_game, recording) => {
+                    recording.writable = false;
+                },
+            );
+
+            expect(outcome).toBeInstanceOf(GameNotRunningError);
+            expect(acks).toBe(0);
+            expect(painted).toBe(0);
+        });
+
+        test("places as usual when nothing changed", async () => {
+            const { outcome, acks, painted } = await placeWhile(() => {});
+
+            expect(outcome).toBeNull();
+            expect(acks).toBe(1);
+            expect(painted).toBe(1);
+        });
+    });
+
+    /* Regression: staff skipped only the *charge*, so a deadline armed while
+     * they were still a player held them back for up to one more window
+     * after a promotion, and the ack handed that deadline back to show. */
+    test("a player promoted mid-cooldown places at once, and is told of none", async () => {
+        const user = makeUser();
+        placementCooldown.set(user.id, 60_000);
+        user.role = UserRole.Academy;
+
+        const canvas = makeCanvas(4, 4);
+        const { connection } = makeConnection(canvas, undefined, user);
+
+        const sent: (string | Uint8Array)[] = [];
+        const message = {
+            id: 1,
+            client: { pixel: { x: 1, y: 1, color: 0xff0000 } },
+        } as unknown as Parameters<typeof pixel.handler>[0]["message"];
+
+        await pixel.handler({
+            message,
+            socket: { ...socket, send: (frame) => void sent.push(frame) },
+            connection,
+            tid: new TemporaryId(),
+        });
+
+        expect(canvas.pixels.size).toBe(1);
+        expect(
+            Envelope.decode(sent[0] as Uint8Array).server?.cooldown,
+        ).toBeFalsy();
     });
 });

@@ -139,9 +139,14 @@ export const config = {
         // Defaults applied to a newly created game when the admin omits them,
         // and to the bootstrap game seeded into an empty database.
         name: import.meta.env.GAME_DEFAULT_NAME ?? "Pixelate It!",
-        cooldown: import.meta.env.GAME_DEFAULT_COOLDOWN
-            ? parseInt(import.meta.env.GAME_DEFAULT_COOLDOWN)
-            : 500,
+        /* Through intEnv so a malformed value is logged rather than silently
+         * NaN. Its range is enforced where it is spent - see
+         * `composePlacement` - since `1_000` parses cleanly, as 1. */
+        cooldown: intEnv(
+            "GAME_DEFAULT_COOLDOWN",
+            import.meta.env.GAME_DEFAULT_COOLDOWN,
+            500,
+        ),
         width: import.meta.env.GAME_DEFAULT_WIDTH
             ? parseInt(import.meta.env.GAME_DEFAULT_WIDTH)
             : 100,
@@ -326,6 +331,23 @@ export const config = {
                 import.meta.env.ACCESS_TOKEN_TTL_MS,
                 15 * 60 * 1000,
             ),
+            /**
+             * The oldest a session may be, counted from the login that made
+             * it (`createdAt(session.id)`), however recently it was used.
+             *
+             * Everything else about a session's life is idle time: the
+             * refresh cookie's 30 days and `SessionCleanupService`'s sweep
+             * both run from the last use, and each refresh restarts them. So a
+             * session kept in use never ended - and neither did a copy of its
+             * refresh token, for as long as whoever held it kept refreshing.
+             * Past this, the next refresh is refused and the player signs in
+             * again.
+             */
+            sessionMaxAgeMs: intEnv(
+                "SESSION_MAX_AGE_MS",
+                import.meta.env.SESSION_MAX_AGE_MS,
+                90 * 24 * 60 * 60 * 1000,
+            ),
         },
         websocket: {
             /* How far a connection's clock may sit from ours before the skew
@@ -509,6 +531,19 @@ export const config = {
                 "RATE_LIMIT_WINDOW_MS",
                 import.meta.env.RATE_LIMIT_WINDOW_MS,
                 60_000,
+            ),
+            /* How many accounts' worth of a per-account route one address may
+             * spend (`addressLimit` in `core/rate-limit.ts`). Without it,
+             * every extra account behind one address was another full budget
+             * on every write route. Several rather than one, since an address
+             * is often a household or a whole school. */
+            userAddressFactor: Math.max(
+                1,
+                intEnv(
+                    "RATE_LIMIT_USER_ADDRESS_FACTOR",
+                    import.meta.env.RATE_LIMIT_USER_ADDRESS_FACTOR,
+                    4,
+                ),
             ),
         },
         tokenEntropyBytes: 32,

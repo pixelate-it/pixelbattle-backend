@@ -104,15 +104,17 @@ function charge(
     connection: SocketConnection,
     base: number,
 ): number | undefined {
-    if (user.role < UserRole.Academy) {
-        const penalty = timingPenalty(user, connection);
-        const effective = base + penalty;
+    /* Nothing to hand back for staff - not even a deadline left over from
+     * before a promotion, which the client would show as a cooldown. */
+    if (user.role >= UserRole.Academy) return undefined;
 
-        cooldown.set(user.id, effective);
+    const penalty = timingPenalty(user, connection);
+    const effective = base + penalty;
 
-        // What the next interval is measured against - see TimingState.expected.
-        expectCooldown(user.id, effective);
-    }
+    cooldown.set(user.id, effective);
+
+    // What the next interval is measured against - see TimingState.expected.
+    expectCooldown(user.id, effective);
 
     return cooldown.get(user.id);
 }
@@ -211,6 +213,27 @@ export const pixel: WebSocketOperation = {
     payload: "pixel",
     async handler({ message, socket, connection, tid }) {
         const user = await authorize(connection);
+
+        /* Again, after the await. authorize() read the status before its
+         * database round trip, and a season can end inside that round trip:
+         * the placement was then written onto the canvas, acked, charged a
+         * cooldown and broadcast, while the recording it belonged to had
+         * already been sealed - so the next flush dropped it
+         * (`recording.chunk_dropped_no_file_handle`) and the archive, its
+         * footer checksum and the served canvas disagreed from then on.
+         *
+         * `writable` as well as the status, because `end()` seals the file
+         * first and flips the status only after an awaited database write -
+         * fill and the mode sweep are held off that window by the canvas lock,
+         * but setPixel never takes it. Nothing below awaits, so this holds up
+         * to the write itself. */
+        const recording = connection.app.canvas.recording;
+        if (
+            connection.app.game.status !== GameStatus.Running ||
+            (recording && !recording.writable)
+        )
+            throw new GameNotRunningError();
+
         /* Thrown, not a silent return: a handler that resolves without
          * answering leaves the client waiting on this envelope's correlated
          * ack until CLIENT_ACK_TIMEOUT, which it can't tell apart from the
@@ -225,7 +248,11 @@ export const pixel: WebSocketOperation = {
          * those per click. */
         if (user.banned) throw new UserBannedError();
 
-        if (cooldown.has(user.id))
+        /* Staff only skip the charge in `charge()`, so a deadline armed while
+         * they were still a player would otherwise hold them back for up to
+         * one more window after a promotion - the role is re-read on every
+         * placement, the map entry is not. */
+        if (user.role < UserRole.Academy && cooldown.has(user.id))
             throw new UserCooldownError(cooldown.get(user.id)!);
 
         /* This one and the three below it stay bare Errors on purpose, unlike

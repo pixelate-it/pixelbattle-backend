@@ -1,9 +1,10 @@
 import fp from "fastify-plugin";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import fastifyRateLimit from "@fastify/rate-limit";
 import { getIpAddress, metrics } from "@utils";
 import { RateLimitError } from "@core/errors/api";
 import { config } from "@core/config";
-import { limit } from "@core/rate-limit";
+import { addressLimit, limit } from "@core/rate-limit";
 
 /**
  * The limiter, as a plugin of its own.
@@ -65,6 +66,52 @@ export const rateLimit = fp(
             throw new RateLimitError(
                 `${seconds} ${seconds === 1 ? "second" : "seconds"}`,
             );
+        });
+
+        /* The per-address budget every `user`-keyed route carries on top of
+         * its per-account one - see `addressLimit`. By hand for the reason the
+         * ceiling is: the plugin skips a second limiter on a request its first
+         * already ran for. A `preHandler` on the route itself, so it runs
+         * after the auth hooks exactly as the per-account limiter does, and a
+         * caller they refuse spends nobody's budget. One counter per route,
+         * matching how the plugin scopes the per-account one. */
+        app.addHook("onRoute", (route) => {
+            const address = addressLimit(
+                route.config?.rateLimit,
+                config.security.rateLimit.userAddressFactor,
+            );
+            if (!address) return;
+
+            const limiter = app.createRateLimit({
+                max: address.max,
+                timeWindow: address.timeWindow,
+                keyGenerator: (request) => getIpAddress(request),
+            });
+
+            const check = async (
+                request: FastifyRequest,
+                reply: FastifyReply,
+            ) => {
+                const result = await limiter(request);
+                if (result.isAllowed || !result.isExceeded) return;
+
+                metrics.http.rateLimited.inc(`${address.tier}_address`);
+                reply.header("retry-after", result.ttlInSeconds);
+
+                const seconds = result.ttlInSeconds;
+                throw new RateLimitError(
+                    `${seconds} ${seconds === 1 ? "second" : "seconds"}`,
+                );
+            };
+
+            route.preHandler = [
+                ...(Array.isArray(route.preHandler)
+                    ? route.preHandler
+                    : route.preHandler
+                      ? [route.preHandler]
+                      : []),
+                check,
+            ];
         });
     },
     { name: "ratelimit", dependencies: [] },

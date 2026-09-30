@@ -1,20 +1,68 @@
+declare const markdownBrand: unique symbol;
+
+/**
+ * Embed text whose interpolated values have been through `sanitize`, and
+ * whose own formatting has not.
+ *
+ * Only `safe` makes one, and every text field of `DiscordEmbed` takes one - so
+ * an embed built from a bare template literal does not compile, which is
+ * what keeps "every interpolation is scrubbed" true without a caller having
+ * to remember it.
+ */
+export type Markdown = string & { readonly [markdownBrand]: true };
+
 export interface DiscordEmbed {
-    title?: string;
-    description?: string;
+    title?: Markdown;
+    description?: Markdown;
     color?: number;
-    fields?: { name: string; value: string; inline?: boolean }[];
+    fields?: { name: Markdown; value: Markdown; inline?: boolean }[];
     timestamp?: string;
 }
 
-/* Every field below carries player/moderator-chosen text (a username at
- * minimum, sourced from an OAuth login that is never pattern-validated - see
- * fitUsername's own note) interpolated straight into a template literal by
- * its caller. A backtick in that text closes the inline-code span the
- * caller wrapped it in early, and whatever follows renders as live Markdown
- * - a link, bold text, a fake extra line - inside a channel moderators read
- * to make decisions. Escaping every caller's interpolation site individually
- * is one omission away from the same bug; this is the one place every embed
- * actually goes through. */
+/**
+ * Builds embed text, scrubbing only what is interpolated into it.
+ *
+ * The template's own text is the caller's formatting - the `\n` between
+ * lines, the backticks of a code span - and passes through as written. Every
+ * `${value}` is untrusted until shown otherwise and goes through `sanitize`.
+ *
+ * This replaced scrubbing the finished embed in `send()`, which could not
+ * tell the two apart: it turned every template's newlines into spaces and its
+ * code spans into straight quotes, so every embed on both webhooks rendered
+ * as one run-on line.
+ *
+ * Do not interpolate one `safe` result into another - it would be scrubbed a
+ * second time, formatting and all. Join finished lines with `lines`.
+ *
+ * Not called `md`: Prettier formats a template tagged `md` or `markdown` as
+ * embedded Markdown, and reflowed every one of these onto lines of its own.
+ */
+export function safe(
+    strings: TemplateStringsArray,
+    ...values: unknown[]
+): Markdown {
+    let out = strings[0] ?? "";
+
+    values.forEach((value, index) => {
+        out += sanitize(String(value)) + (strings[index + 1] ?? "");
+    });
+
+    return out as Markdown;
+}
+
+/** Joins finished lines, dropping `false`/`null`/`undefined` ones. */
+export function lines(
+    ...parts: (Markdown | false | null | undefined)[]
+): Markdown {
+    return parts.filter(Boolean).join("\n") as Markdown;
+}
+
+/* What an interpolated value is scrubbed of. Player/moderator-chosen text (a
+ * username at minimum, sourced from an OAuth login that is never
+ * pattern-validated - see fitUsername's own note) goes inside an inline-code
+ * span; a backtick in it closes the span early, and whatever follows renders
+ * as live Markdown - a link, bold text, a fake extra line - inside a channel
+ * moderators read to make decisions. */
 export function sanitize(value: string): string {
     let out = "";
     for (const ch of value) {
@@ -29,22 +77,6 @@ export function sanitize(value: string): string {
     return out;
 }
 
-function sanitizeEmbed(embed: DiscordEmbed): DiscordEmbed {
-    return {
-        ...embed,
-        title: embed.title !== undefined ? sanitize(embed.title) : undefined,
-        description:
-            embed.description !== undefined
-                ? sanitize(embed.description)
-                : undefined,
-        fields: embed.fields?.map((field) => ({
-            ...field,
-            name: sanitize(field.name),
-            value: sanitize(field.value),
-        })),
-    };
-}
-
 export class DiscordWebhook {
     constructor(private readonly url: string) {}
 
@@ -56,7 +88,7 @@ export class DiscordWebhook {
         return fetch(this.url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ embeds: [sanitizeEmbed(embed)] }),
+            body: JSON.stringify({ embeds: [embed] }),
         });
     }
 

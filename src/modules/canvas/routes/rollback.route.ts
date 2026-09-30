@@ -7,7 +7,8 @@ import { InvalidDateError, NotAllowedError } from "@modules/bans/errors";
 import { EndedError } from "@modules/game/errors";
 // Leaf import - see the note in operations/pixel.op.ts.
 import { GameStatus } from "@modules/game";
-import { issueBan } from "@modules/bans";
+import { MAX_TIMESTAMP } from "@modules/game/entity";
+import { issueBan, liveBan } from "@modules/bans";
 import { getIpAddress, webhook } from "@utils";
 import { revertPixels } from "../revert";
 import { limit } from "@core/rate-limit";
@@ -67,7 +68,14 @@ export const rollback: RouteOptions<
                     maxLength: 255,
                     nullable: true,
                 },
-                until: { type: "integer", nullable: true },
+                /* Bounded like every other timestamp: past it the ban's
+                 * `Date` is invalid and the insert fails - after the revert
+                 * has already rewritten the recording. */
+                until: {
+                    type: "integer",
+                    nullable: true,
+                    maximum: MAX_TIMESTAMP,
+                },
                 /* False answers "what would this touch?" without touching it.
                  * The count is the only way a moderator can tell a targeted
                  * revert from one that would erase half the canvas, so the UI
@@ -149,8 +157,17 @@ export const rollback: RouteOptions<
          * archive has already been compacted. */
         let issued: Awaited<ReturnType<typeof issueBan>> | null;
         try {
+            /* Whether the player is under a ban *now*, read after the revert
+             * rather than from the row fetched before it - the replay can take
+             * seconds - and by the ban itself rather than `player.banned`,
+             * which still names an expired ban until the sweep clears it. That
+             * pointer alone skipped the ban here, and the sweep then freed the
+             * player the moderator had just asked to ban. */
+            const fresh = ban
+                ? await app.repository.users.findById(player.id)
+                : null;
             issued =
-                ban && !player.banned
+                fresh && !(await liveBan(app, fresh))
                     ? await issueBan(app, {
                           player,
                           moderator: request.user!,
