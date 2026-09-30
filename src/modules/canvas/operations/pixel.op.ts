@@ -211,6 +211,27 @@ export const pixel: WebSocketOperation = {
     payload: "pixel",
     async handler({ message, socket, connection, tid }) {
         const user = await authorize(connection);
+
+        /* Again, after the await. authorize() read the status before its
+         * database round trip, and a season can end inside that round trip:
+         * the placement was then written onto the canvas, acked, charged a
+         * cooldown and broadcast, while the recording it belonged to had
+         * already been sealed - so the next flush dropped it
+         * (`recording.chunk_dropped_no_file_handle`) and the archive, its
+         * footer checksum and the served canvas disagreed from then on.
+         *
+         * `writable` as well as the status, because `end()` seals the file
+         * first and flips the status only after an awaited database write -
+         * fill and the mode sweep are held off that window by the canvas lock,
+         * but setPixel never takes it. Nothing below awaits, so this holds up
+         * to the write itself. */
+        const recording = connection.app.canvas.recording;
+        if (
+            connection.app.game.status !== GameStatus.Running ||
+            (recording && !recording.writable)
+        )
+            throw new GameNotRunningError();
+
         /* Thrown, not a silent return: a handler that resolves without
          * answering leaves the client waiting on this envelope's correlated
          * ack until CLIENT_ACK_TIMEOUT, which it can't tell apart from the

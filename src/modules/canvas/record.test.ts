@@ -1381,6 +1381,41 @@ describe("RecordingService.finalize", () => {
         expect(recording.filename).toBeNull();
     });
 
+    /* A placement never takes the canvas lock, so it checks this right before
+     * it writes. It has to turn false the moment the footer is on its way -
+     * before the checksum is taken - not once the write has landed, or a
+     * placement accepted in between has no file left to be recorded in. */
+    test("writable turns false as finalize() starts, and back on roll()", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+
+        expect(recording.writable).toBe(true);
+
+        const sealing = recording.finalize();
+        expect(recording.writable).toBe(false);
+
+        await sealing;
+        expect(recording.writable).toBe(false);
+
+        await recording.roll(meta({ gameId: 2n }));
+        expect(recording.writable).toBe(true);
+    });
+
+    test("writable comes back when the footer never made it to disk", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+
+        (recording as unknown as { writeChunk(): Promise<void> }).writeChunk =
+            async () => {
+                throw new Error("ENOSPC");
+            };
+
+        await expect(recording.finalize()).rejects.toThrow("ENOSPC");
+
+        // No footer, so the season is still running and the tick will retry.
+        expect(recording.writable).toBe(true);
+    });
+
     test("close() leaves no footer, so a restart can carry on", async () => {
         const canvas = makeCanvas(4, 4);
         const recording = await attach(canvas);
