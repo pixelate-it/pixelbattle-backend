@@ -1447,7 +1447,17 @@ export class RecordingService {
             }).finish(),
         );
 
-        await this.file.datasync();
+        /* Logged and swallowed, like the delta's: the chunk is already written
+         * and cannot be taken back, and the canvas has already been resized
+         * in memory by the time this runs. Thrown, it left `resizeCanvas`
+         * half-done - the heat map, the modes and the game's own document
+         * all still describing the old window - for a failure whose only
+         * real cost is a wider crash-loss window on this one chunk. */
+        try {
+            await this.file.datasync();
+        } catch (err) {
+            this.logger.error({ err }, "recording.datasync_failed");
+        }
     }
 
     /**
