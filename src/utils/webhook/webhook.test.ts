@@ -21,11 +21,13 @@ describe("webhooks under the test runner", () => {
     });
 
     test("which is what makes a send a no-op", async () => {
-        const { DiscordWebhook } = await import("./discord");
+        const { DiscordWebhook, safe } = await import("./discord");
 
         // Resolves rather than throwing or fetching - see send().
         await expect(
-            new DiscordWebhook(config.webhook.security).send({ title: "x" }),
+            new DiscordWebhook(config.webhook.security).send({
+                title: safe`x`,
+            }),
         ).resolves.toBeUndefined();
     });
 });
@@ -58,9 +60,41 @@ describe("sanitize", () => {
     });
 });
 
+describe("safe", () => {
+    test("scrubs what is interpolated", async () => {
+        const { safe } = await import("./discord");
+
+        const hostile = "evil` [click](https://phish.example)\nfake: line";
+
+        expect<string>(safe`Ник: \`${hostile}\``).toBe(
+            "Ник: `evil' [click](https://phish.example) fake: line`",
+        );
+    });
+
+    /* Regression: the whole finished embed used to be scrubbed in send(),
+     * which could not tell the caller's formatting from a player's text - so
+     * every template's newlines became spaces and its code spans straight
+     * quotes, and every alert on both webhooks rendered as one run-on line. */
+    test("leaves the template's own newlines and code spans alone", async () => {
+        const { safe } = await import("./discord");
+
+        expect<string>(safe`ID: \`${1n}\`\nНик: \`${"bob"}\``).toBe(
+            "ID: `1`\nНик: `bob`",
+        );
+    });
+
+    test("lines joins finished lines and drops the absent ones", async () => {
+        const { lines, safe } = await import("./discord");
+
+        expect<string>(lines(safe`a`, false, safe`b ${"c"}`, null)).toBe(
+            "a\nb c",
+        );
+    });
+});
+
 describe("DiscordWebhook.send", () => {
-    test("scrubs every embed field before it reaches fetch", async () => {
-        const { DiscordWebhook } = await import("./discord");
+    test("sends the embed as built, formatting included", async () => {
+        const { DiscordWebhook, safe } = await import("./discord");
 
         const originalFetch = globalThis.fetch;
         let sentBody: string | undefined;
@@ -71,15 +105,19 @@ describe("DiscordWebhook.send", () => {
 
         try {
             await new DiscordWebhook("https://discord.test/webhook").send({
-                title: "t`itle",
-                description: "d`esc",
-                fields: [{ name: "n`ame", value: "v`alue" }],
+                title: safe`Игрок разблокирован`,
+                fields: [
+                    {
+                        name: safe`Игрок`,
+                        value: safe`ID: \`${1n}\`\nНик: \`${"ev`il"}\``,
+                    },
+                ],
             });
         } finally {
             globalThis.fetch = originalFetch;
         }
 
-        expect(sentBody).toBeDefined();
-        expect(sentBody).not.toContain("`");
+        const [embed] = JSON.parse(sentBody!).embeds;
+        expect(embed.fields[0].value).toBe("ID: `1`\nНик: `ev'il`");
     });
 });

@@ -1,4 +1,4 @@
-import { DiscordWebhook } from "./discord";
+import { DiscordWebhook, safe } from "./discord";
 import { config } from "@core/config";
 import type { MongoUser } from "@modules/users";
 import { snowflake } from "../generator";
@@ -48,30 +48,30 @@ class SecurityWebhook extends DiscordWebhook {
         durationMs: number;
     }) {
         return this.send({
-            title: "IP заблокирован (антибот)",
+            title: safe`IP заблокирован (антибот)`,
             fields: [
                 {
-                    name: "Адрес",
-                    value: `\`${ip}\``,
+                    name: safe`Адрес`,
+                    value: safe`\`${ip}\``,
                 },
                 {
                     // The strike that tipped it over. Without this the alert
                     // says an address was blocked and nothing about what it
                     // did, which is the first question every time.
-                    name: "Причина",
-                    value: `\`${reason}\` — ${VIOLATION_LABELS[reason] ?? "неизвестное нарушение"}`,
+                    name: safe`Причина`,
+                    value: safe`\`${reason}\` — ${VIOLATION_LABELS[reason] ?? "неизвестное нарушение"}`,
                 },
                 {
-                    name: "Уровень",
+                    name: safe`Уровень`,
                     value:
                         tier === 1
-                            ? "1 (первая блокировка)"
-                            : `${tier} (эскалация)`,
+                            ? safe`1 (первая блокировка)`
+                            : safe`${tier} (эскалация)`,
                     inline: true,
                 },
                 {
-                    name: "Длительность",
-                    value: humanizeDuration(durationMs),
+                    name: safe`Длительность`,
+                    value: safe`${humanizeDuration(durationMs)}`,
                     inline: true,
                 },
             ],
@@ -90,23 +90,20 @@ class SecurityWebhook extends DiscordWebhook {
         driftMs: number;
     }) {
         return this.send({
-            title: "Подозрительный тайминг размещения",
+            title: safe`Подозрительный тайминг размещения`,
             fields: [
                 {
-                    name: "Игрок",
-                    value:
-                        `ID: \`${player.id}\`\n` +
-                        `Ник: \`${player.username}\`\n` +
-                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player.id).timestamp / 1000)}>`,
+                    name: safe`Игрок`,
+                    value: safe`ID: \`${player.id}\`\nНик: \`${player.username}\`\nДата регистрации: <t:${Math.ceil(snowflake.decode(player.id).timestamp / 1000)}>`,
                 },
                 {
-                    name: "Серия",
-                    value: `${streak} подряд`,
+                    name: safe`Серия`,
+                    value: safe`${streak} подряд`,
                     inline: true,
                 },
                 {
-                    name: "Отклонение",
-                    value: `±${driftMs} мс от кулдауна`,
+                    name: safe`Отклонение`,
+                    value: safe`±${driftMs} мс от кулдауна`,
                     inline: true,
                 },
             ],

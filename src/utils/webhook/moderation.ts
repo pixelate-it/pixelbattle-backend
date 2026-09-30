@@ -1,10 +1,14 @@
-import { DiscordWebhook } from "./discord";
+import { DiscordWebhook, lines, safe } from "./discord";
 import { config } from "@core/config";
 import type { MongoUser } from "@modules/users";
 import { snowflake } from "../generator";
 import * as translate from "../translate";
 import type { MongoBan } from "@modules/bans";
 import type { MongoTag } from "@modules/tags/entity";
+
+/** `<t:...>` for when a player's account was created, from their id. */
+const registered = (player: MongoUser) =>
+    Math.ceil(snowflake.decode(player.id).timestamp / 1000);
 
 class ModerationWebhook extends DiscordWebhook {
     constructor() {
@@ -21,26 +25,24 @@ class ModerationWebhook extends DiscordWebhook {
         ban: MongoBan;
     }) {
         return this.send({
-            title: "Игрок заблокирован",
+            title: safe`Игрок заблокирован`,
             fields: [
                 {
-                    name: "Модератор",
-                    value:
-                        `ID: \`${moderator.id}\`\n` +
-                        `Ник: \`${moderator.username}\``,
+                    name: safe`Модератор`,
+                    value: safe`ID: \`${moderator.id}\`\nНик: \`${moderator.username}\``,
                 },
                 {
-                    name: "Игрок",
-                    value:
-                        `ID: \`${player.id}\`\n` +
-                        `Ник: \`${player.username}\`\n` +
-                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player.id).timestamp / 1000)}>`,
+                    name: safe`Игрок`,
+                    value: safe`ID: \`${player.id}\`\nНик: \`${player.username}\`\nДата регистрации: <t:${registered(player)}>`,
                 },
                 {
-                    name: "Информация",
-                    value:
-                        `Причина: \`${ban.reason ? ban.reason : "не указана"}\`\n` +
-                        `Активна до: ${ban.until ? `<t:${Math.floor(ban.until.getTime() / 1000)}>` : "взрыва вселенной"}`,
+                    name: safe`Информация`,
+                    value: lines(
+                        safe`Причина: \`${ban.reason ? ban.reason : "не указана"}\``,
+                        ban.until
+                            ? safe`Активна до: <t:${Math.floor(ban.until.getTime() / 1000)}>`
+                            : safe`Активна до: взрыва вселенной`,
+                    ),
                 },
             ],
             color: 0xf35151,
@@ -63,21 +65,19 @@ class ModerationWebhook extends DiscordWebhook {
         color: number;
     }) {
         return this.send({
-            title: "Область холста закрашена",
+            title: safe`Область холста закрашена`,
             fields: [
                 {
-                    name: "Модератор",
-                    value:
-                        `ID: \`${moderator.id}\`\n` +
-                        `Ник: \`${moderator.username}\``,
+                    name: safe`Модератор`,
+                    value: safe`ID: \`${moderator.id}\`\nНик: \`${moderator.username}\``,
                 },
                 {
-                    name: "Область",
-                    value: `(${startX}, ${startY}) — (${endX}, ${endY})`,
+                    name: safe`Область`,
+                    value: safe`(${startX}, ${startY}) — (${endX}, ${endY})`,
                 },
                 {
-                    name: "Цвет",
-                    value: translate.string(color),
+                    name: safe`Цвет`,
+                    value: safe`${translate.string(color)}`,
                 },
             ],
             color: 0xf3d651,
@@ -100,26 +100,25 @@ class ModerationWebhook extends DiscordWebhook {
         archived: boolean;
     }) {
         return this.send({
-            title: "Пиксели игрока откачены",
+            title: safe`Пиксели игрока откачены`,
             fields: [
                 {
-                    name: "Модератор",
-                    value:
-                        `ID: \`${moderator.id}\`\n` +
-                        `Ник: \`${moderator.username}\``,
+                    name: safe`Модератор`,
+                    value: safe`ID: \`${moderator.id}\`\nНик: \`${moderator.username}\``,
                 },
                 {
-                    name: "Игрок",
-                    value:
-                        `ID: \`${player.id}\`\n` +
-                        `Ник: \`${player.username}\``,
+                    name: safe`Игрок`,
+                    value: safe`ID: \`${player.id}\`\nНик: \`${player.username}\``,
                 },
                 {
-                    name: "Откат",
-                    value:
-                        `Период: \`${hours} ч\`\n` +
-                        `Пикселей: \`${pixels}\`\n` +
-                        `Блокировка: ${ban ? `\`${ban.id}\`` : "нет"}`,
+                    name: safe`Откат`,
+                    value: lines(
+                        safe`Период: \`${hours} ч\``,
+                        safe`Пикселей: \`${pixels}\``,
+                        ban
+                            ? safe`Блокировка: \`${ban.id}\``
+                            : safe`Блокировка: нет`,
+                    ),
                 },
                 /* Only when the archive rewrite was actually skipped - the
                  * common case (archived: true) says nothing new, but a
@@ -129,12 +128,8 @@ class ModerationWebhook extends DiscordWebhook {
                     ? []
                     : [
                           {
-                              name: "⚠️ Архив не переписан",
-                              value:
-                                  "Канвас восстановлен, но запись сезона всё ещё " +
-                                  "содержит откаченные пиксели - статистика и " +
-                                  "тепловая карта будут учитывать их до " +
-                                  "следующего успешного отката.",
+                              name: safe`⚠️ Архив не переписан`,
+                              value: safe`Канвас восстановлен, но запись сезона всё ещё содержит откаченные пиксели - статистика и тепловая карта будут учитывать их до следующего успешного отката.`,
                           },
                       ]),
             ],
@@ -163,29 +158,29 @@ class ModerationWebhook extends DiscordWebhook {
     }) {
         return this.send({
             title: viaModerator
-                ? "Тег изменён модератором"
-                : "Тег переименован",
+                ? safe`Тег изменён модератором`
+                : safe`Тег переименован`,
             fields: [
                 {
-                    name: viaModerator ? "Модератор" : "Владелец",
-                    value: `ID: \`${actor.id}\`\nНик: \`${actor.username}\``,
+                    name: viaModerator ? safe`Модератор` : safe`Владелец`,
+                    value: safe`ID: \`${actor.id}\`\nНик: \`${actor.username}\``,
                 },
                 {
-                    name: "Тег",
-                    value: [
-                        `ID: \`${tag.id}\``,
-                        `Было: \`${tag.name}\``,
+                    name: safe`Тег`,
+                    value: lines(
+                        safe`ID: \`${tag.id}\``,
+                        safe`Было: \`${tag.name}\``,
                         viaModerator &&
-                            `Владелец: \`${owner.username}\` (\`${owner.id}\`)`,
-                    ]
-                        .filter(Boolean)
-                        .join("\n"),
+                            safe`Владелец: \`${owner.username}\` (\`${owner.id}\`)`,
+                    ),
                 },
                 {
-                    name: "Изменения",
-                    value: Object.entries(changes)
-                        .map(([key, value]) => `${key}: \`${value}\``)
-                        .join("\n"),
+                    name: safe`Изменения`,
+                    value: lines(
+                        ...Object.entries(changes).map(
+                            ([key, value]) => safe`${key}: \`${value}\``,
+                        ),
+                    ),
                 },
             ],
             color: viaModerator ? 0xf3d651 : 0x51a5f3,
@@ -202,20 +197,15 @@ class ModerationWebhook extends DiscordWebhook {
         owner: MongoUser;
     }) {
         return this.send({
-            title: "Тег расформирован модератором",
+            title: safe`Тег расформирован модератором`,
             fields: [
                 {
-                    name: "Модератор",
-                    value:
-                        `ID: \`${moderator.id}\`\n` +
-                        `Ник: \`${moderator.username}\``,
+                    name: safe`Модератор`,
+                    value: safe`ID: \`${moderator.id}\`\nНик: \`${moderator.username}\``,
                 },
                 {
-                    name: "Тег",
-                    value:
-                        `ID: \`${tag.id}\`\n` +
-                        `Название: \`${tag.name}\`\n` +
-                        `Владелец: \`${owner.username}\` (\`${owner.id}\`)`,
+                    name: safe`Тег`,
+                    value: safe`ID: \`${tag.id}\`\nНазвание: \`${tag.name}\`\nВладелец: \`${owner.username}\` (\`${owner.id}\`)`,
                 },
             ],
             color: 0xf35151,
@@ -224,20 +214,15 @@ class ModerationWebhook extends DiscordWebhook {
 
     unban({ moderator, player }: { moderator: MongoUser; player: MongoUser }) {
         return this.send({
-            title: "Игрок разблокирован",
+            title: safe`Игрок разблокирован`,
             fields: [
                 {
-                    name: "Модератор",
-                    value:
-                        `ID: \`${moderator.id}\`\n` +
-                        `Ник: \`${moderator.username}\``,
+                    name: safe`Модератор`,
+                    value: safe`ID: \`${moderator.id}\`\nНик: \`${moderator.username}\``,
                 },
                 {
-                    name: "Игрок",
-                    value:
-                        `ID: \`${player.id}\`\n` +
-                        `Ник: \`${player.username}\`\n` +
-                        `Дата регистрации: <t:${Math.ceil(snowflake.decode(player.id).timestamp / 1000)}>`,
+                    name: safe`Игрок`,
+                    value: safe`ID: \`${player.id}\`\nНик: \`${player.username}\`\nДата регистрации: <t:${registered(player)}>`,
                 },
             ],
             color: 0x7ad53e,
