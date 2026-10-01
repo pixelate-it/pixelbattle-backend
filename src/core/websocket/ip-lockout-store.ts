@@ -150,7 +150,14 @@ export async function restoreLockoutStore(
         for (const [key, { until, tier }] of merged)
             lockout.restoreLockout(key, until, tier);
 
-        log.info({ count: restored.length }, "lockout.restored");
+        // `merged.size`, not `restored.length`: several records can land on
+        // one prefix (see above), and the count here is what was actually
+        // restored - how many keys `lockout` now holds - not how many rows
+        // were read to produce them.
+        log.info(
+            { count: merged.size, read: restored.length },
+            "lockout.restored",
+        );
         return store;
     } catch (err) {
         log.error({ err }, "lockout.redis_unavailable");

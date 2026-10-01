@@ -235,6 +235,7 @@ export type ViolationReason =
 // catch so a webhook hiccup never touches the socket path.
 export function violation(
     ip: string,
+    address: string,
     reason: ViolationReason,
     log: FastifyBaseLogger,
 ) {
@@ -244,9 +245,17 @@ export function violation(
      * with traffic the way a label carrying an address would. */
     metrics.ws.violations.inc(reason);
 
+    /* `address` is the one that actually struck - logged alongside `ip`
+     * (what the lockout and the PoW price are keyed by) because the two
+     * read apart for an IPv6 caller: `ip` is the /64 a strike here counts
+     * against, `address` is which one inside it sent this particular
+     * envelope. Losing the second would leave `ws.violation` naming only
+     * the shared prefix, with no way to tell which address in it to look
+     * at. */
     log.warn(
         {
             ip,
+            address,
             reason,
             strikes: ipLockout.activeViolationCount(ip),
             lockedOut: transition !== null,
@@ -258,6 +267,7 @@ export function violation(
         webhook.security
             .lockout({
                 ip,
+                address,
                 reason,
                 tier: transition.tier,
                 durationMs: transition.durationMs,
@@ -568,14 +578,14 @@ export function handleHandshake(
     state: SocketState,
     data: ArrayBuffer | Uint8Array,
 ): boolean {
-    const { ip, log } = state.connection;
+    const { ip, address, log } = state.connection;
 
     try {
         const text = new TextDecoder().decode(data);
         const { nonce } = JSON.parse(text);
 
         if (!nonce || !pow.check(state.challenge, nonce, state.difficulty)) {
-            violation(ip, "pow_nonce", log);
+            violation(ip, address, "pow_nonce", log);
             socket.close(1008);
             return false;
         }
@@ -583,7 +593,7 @@ export function handleHandshake(
         state.solved = true;
         if (state.powTimer) clearTimeout(state.powTimer);
     } catch {
-        violation(ip, "pow_malformed", log);
+        violation(ip, address, "pow_malformed", log);
         socket.close(1007);
         return false;
     }
@@ -627,6 +637,7 @@ export function handleHandshake(
 function enforceRate(
     socket: AppSocket,
     ip: string,
+    address: string,
     log: FastifyBaseLogger,
     checks: { rate: SlidingRate; limit: number; strike: boolean }[],
     now: number,
@@ -640,7 +651,7 @@ function enforceRate(
          * one that caused it - so it is closed and counted, and left off the
          * lockout counter, which would otherwise arm against a whole shared
          * address for what a crowd did between them. */
-        if (strike) violation(ip, "rate_limit", log);
+        if (strike) violation(ip, address, "rate_limit", log);
         else {
             metrics.ws.ipRateCloses.inc();
             log.warn({ ip, limit }, "ws.ip_rate_limited");
@@ -661,15 +672,15 @@ export function handleEnvelope(
     data: Uint8Array,
     isBinary: boolean,
 ) {
-    const { ip, log } = state.connection;
+    const { ip, address, log } = state.connection;
 
     try {
         if (!isBinary) {
-            violation(ip, "non_binary", log);
+            violation(ip, address, "non_binary", log);
             return socket.close(1003);
         }
         if (!isValidPacket(data.byteLength)) {
-            violation(ip, "packet_size", log);
+            violation(ip, address, "packet_size", log);
             return socket.close(1007);
         }
 
@@ -679,6 +690,7 @@ export function handleEnvelope(
             enforceRate(
                 socket,
                 ip,
+                address,
                 log,
                 [
                     {
@@ -711,7 +723,7 @@ export function handleEnvelope(
         const timestamp = Number(message.timestamp);
 
         if (!timestamp) {
-            violation(ip, "missing_timestamp", log);
+            violation(ip, address, "missing_timestamp", log);
             return socket.close(1003);
         }
 
@@ -723,13 +735,13 @@ export function handleEnvelope(
         });
 
         if (message.payload !== "client") {
-            violation(ip, "payload_shape", log);
+            violation(ip, address, "payload_shape", log);
             return socket.close(1003);
         }
 
         const { op } = message.client;
         if (op === undefined || !operations.has(op)) {
-            violation(ip, "unknown_operation", log);
+            violation(ip, address, "unknown_operation", log);
             return socket.close(1003);
         }
 
@@ -813,7 +825,7 @@ export function handleEnvelope(
 
         return dispatched;
     } catch {
-        violation(ip, "decode_failed", log);
+        violation(ip, address, "decode_failed", log);
         socket.close(1007);
     }
 }

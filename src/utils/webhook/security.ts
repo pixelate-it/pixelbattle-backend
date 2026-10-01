@@ -38,11 +38,13 @@ class SecurityWebhook extends DiscordWebhook {
 
     lockout({
         ip,
+        address,
         reason,
         tier,
         durationMs,
     }: {
         ip: string;
+        address: string;
         reason: string;
         tier: number;
         durationMs: number;
@@ -52,8 +54,21 @@ class SecurityWebhook extends DiscordWebhook {
             fields: [
                 {
                     name: safe`Адрес`,
-                    value: safe`\`${ip}\``,
+                    value: safe`\`${address}\``,
                 },
+                // `ip` is what actually armed the lockout and what the PoW
+                // price is keyed by - an IPv6 /64, not one address, once
+                // this differs from it. Shown only then: for an IPv4 caller
+                // (or an IPv6 one at the narrowest /128) it would just repeat
+                // the field above.
+                ...(address !== ip
+                    ? [
+                          {
+                              name: safe`Диапазон (ключ блокировки)`,
+                              value: safe`\`${ip}\``,
+                          },
+                      ]
+                    : []),
                 {
                     // The strike that tipped it over. Without this the alert
                     // says an address was blocked and nothing about what it

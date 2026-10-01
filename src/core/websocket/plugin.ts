@@ -124,6 +124,7 @@ async function resolveUser(
     app: FastifyInstance,
     cookieHeader: string | null,
     ip: string,
+    address: string,
     log: FastifyBaseLogger,
 ) {
     if (!cookieHeader) return { user: null, auth: null };
@@ -144,7 +145,7 @@ async function resolveUser(
          * eventually reach an address that only ever sends garbage
          * signatures and would otherwise never trip the lockout that is
          * supposed to make repeating this expensive. */
-        violation(ip, "jwt_invalid", log);
+        violation(ip, address, "jwt_invalid", log);
         return { user: null, auth: null };
     }
 
@@ -262,7 +263,8 @@ export const websocket = fp(
                      * half-hour cap over a URL the player cannot see is wrong.
                      * The 403 alone already costs the caller everything the
                      * strike was buying. */
-                    if (!origin) violation(ip, "origin_missing", app.log);
+                    if (!origin)
+                        violation(ip, address, "origin_missing", app.log);
                     else
                         app.log.warn(
                             { ip, address, origin },
@@ -337,6 +339,7 @@ export const websocket = fp(
                             app,
                             request.headers.get("cookie"),
                             ip,
+                            address,
                             app.log,
                         ));
                     } catch (err) {
