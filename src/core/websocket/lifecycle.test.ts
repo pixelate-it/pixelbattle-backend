@@ -61,6 +61,7 @@ function state(ip = `203.0.113.${nextDefaultIp++}`): SocketState {
         user: null,
         auth: null,
         ip,
+        address: ip,
         log,
     });
     // Past the handshake: these tests are about what a solved socket may send.
@@ -537,6 +538,7 @@ describe("computeDifficulty", () => {
             user: null,
             auth: null,
             ip,
+            address: ip,
             log,
         };
         expect(computeDifficulty(connection)).toBe(

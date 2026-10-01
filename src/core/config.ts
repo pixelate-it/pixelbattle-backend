@@ -517,7 +517,7 @@ export const config = {
             enforcePenalty: import.meta.env.PIXEL_TIMING_ENFORCE === "true",
         },
         /* The ceiling over one address across every HTTP route
-         * (the `rateLimit` plugin, `app/rate-limit.ts`, keyed by `getIpAddress()`).
+         * (the `rateLimit` plugin, `app/rate-limit.ts`, keyed by `getClientKey()`).
          * Not the per-route limits - those are named tiers in that file, and
          * a route's own limit replaces rather than stacks with any global one,
          * which is why this is a separate counter and not the plugin's
@@ -546,6 +546,20 @@ export const config = {
                 ),
             ),
         },
+        /* How many leading bits of an IPv6 address make one client for every
+         * IP-keyed limit (`clientKey` in `utils/header`). An IPv6 subscriber
+         * is routed a whole prefix and can use any address in it, so keyed by
+         * the full address each of those was a fresh budget. 64 is the
+         * smallest block anybody is routed; lower it (56, 48) to count a
+         * whole household or site as one, at the cost of lumping neighbours
+         * together on providers that hand out small blocks. */
+        ipv6KeyPrefix: Math.min(
+            128,
+            Math.max(
+                1,
+                intEnv("IPV6_KEY_PREFIX", import.meta.env.IPV6_KEY_PREFIX, 64),
+            ),
+        ),
         tokenEntropyBytes: 32,
     },
     recording: {

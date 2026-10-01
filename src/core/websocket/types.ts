@@ -44,7 +44,15 @@ export interface SocketConnection {
     app: FastifyInstance;
     user: MongoUser | null;
     auth: AuthPayload | null;
+    /**
+     * What every per-IP defence on this connection counts by - the slot cap,
+     * the attempt and message rates, the lockout, the proof-of-work tier.
+     * `clientKey(address)`: the address itself for IPv4, its routed prefix for
+     * IPv6, since any address inside that prefix is the same client.
+     */
     ip: string;
+    /** The address the connection came from, for log lines only. */
+    address: string;
     log: FastifyBaseLogger;
 }
 

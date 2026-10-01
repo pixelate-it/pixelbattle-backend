@@ -169,6 +169,28 @@ describe("an ip-keyed tier", () => {
 
         await app.close();
     });
+
+    test("budgets an IPv6 prefix as one address, however many it uses", async () => {
+        const app = await build();
+        const get = (ip: string) =>
+            app.inject({
+                method: "GET",
+                url: "/public",
+                headers: { "cf-connecting-ip": ip },
+            });
+
+        // A fresh address inside one /64 for every request.
+        for (let i = 0; i < 20; i++)
+            expect(
+                (await get(`2001:db8:1:2::${(i + 1).toString(16)}`)).statusCode,
+            ).toBe(200);
+
+        expect((await get("2001:db8:1:2:ffff::1")).statusCode).toBe(429);
+        // The next /64 over is somebody else.
+        expect((await get("2001:db8:1:3::1")).statusCode).toBe(200);
+
+        await app.close();
+    });
 });
 
 describe("the ceiling", () => {
@@ -208,6 +230,23 @@ describe("the ceiling", () => {
 
         // Otherwise an anonymous flood of a guarded route is only ever a 401.
         expect((await guarded(app)).statusCode).toBe(429);
+
+        await app.close();
+    });
+
+    test("counts every address in an IPv6 prefix against one ceiling", async () => {
+        config.security.rateLimit.max = 3;
+
+        const app = await build();
+
+        for (let i = 1; i <= 3; i++)
+            expect(
+                (await guarded(app, "a", `2001:db8:5:6::${i}`)).statusCode,
+            ).toBe(200);
+
+        expect((await guarded(app, "a", "2001:db8:5:6::99")).statusCode).toBe(
+            429,
+        );
 
         await app.close();
     });

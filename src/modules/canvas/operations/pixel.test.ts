@@ -93,6 +93,7 @@ function makeConnection(
         user,
         auth: { sub: user.id.toString(), sid: "1" },
         ip: "127.0.0.1",
+        address: "127.0.0.1",
         log: {
             info: () => {},
             warn: (...args: unknown[]) => warnings.push(args),
@@ -256,6 +257,7 @@ describe("pixel handler", () => {
             user,
             auth: { sub: user.id.toString(), sid: "1" },
             ip: "127.0.0.1",
+            address: "127.0.0.1",
             log: {
                 info: () => {},
                 warn: () => {},
@@ -324,6 +326,7 @@ describe("pixel handler", () => {
             user,
             auth: { sub: user.id.toString(), sid: "1" },
             ip: "127.0.0.1",
+            address: "127.0.0.1",
             log: {
                 info: () => {},
                 warn: () => {},

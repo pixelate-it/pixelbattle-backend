@@ -1,7 +1,7 @@
 import fp from "fastify-plugin";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import fastifyRateLimit from "@fastify/rate-limit";
-import { getIpAddress, metrics } from "@utils";
+import { getClientKey, metrics } from "@utils";
 import { RateLimitError } from "@core/errors/api";
 import { config } from "@core/config";
 import { addressLimit, limit } from "@core/rate-limit";
@@ -24,7 +24,7 @@ export const rateLimit = fp(
          * most likely to have been meant for. */
         await app.register(fastifyRateLimit, {
             ...limit("read"),
-            keyGenerator: (request) => getIpAddress(request),
+            keyGenerator: (request) => getClientKey(request),
             hook: "preParsing",
             global: true,
             errorResponseBuilder(_request, context) {
@@ -51,7 +51,7 @@ export const rateLimit = fp(
         const ceiling = app.createRateLimit({
             max: config.security.rateLimit.max,
             timeWindow: config.security.rateLimit.windowMs,
-            keyGenerator: (request) => getIpAddress(request),
+            keyGenerator: (request) => getClientKey(request),
         });
 
         app.addHook("onRequest", async (request, reply) => {
@@ -85,7 +85,7 @@ export const rateLimit = fp(
             const limiter = app.createRateLimit({
                 max: address.max,
                 timeWindow: address.timeWindow,
-                keyGenerator: (request) => getIpAddress(request),
+                keyGenerator: (request) => getClientKey(request),
             });
 
             const check = async (

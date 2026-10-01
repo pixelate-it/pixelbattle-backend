@@ -1,5 +1,6 @@
 import { RedisClient } from "bun";
 import type { FastifyBaseLogger } from "fastify";
+import { clientKey } from "@utils";
 
 /**
  * Where a persisted lockout lives, and the only thing this file assumes
@@ -127,8 +128,27 @@ export async function restoreLockoutStore(
         await store.connect();
         const restored = await store.loadAll();
 
-        for (const record of restored)
-            lockout.restoreLockout(record.ip, record.until, record.tier);
+        /* Through `clientKey` again, because a record saved before lockouts
+         * were keyed by IPv6 prefix names a full address - restored as it
+         * stands, it would key a lockout nothing ever looks up again, and the
+         * prefix it belongs to would walk straight back in. Several such
+         * records can land on one prefix, so they are merged first: the
+         * latest end and the highest tier, since `restoreLockout` would
+         * otherwise keep whichever happened to be restored last. A key saved
+         * since then goes through unchanged. */
+        const merged = new Map<string, { until: number; tier: number }>();
+        for (const record of restored) {
+            const key = clientKey(record.ip);
+            const seen = merged.get(key);
+
+            merged.set(key, {
+                until: Math.max(seen?.until ?? 0, record.until),
+                tier: Math.max(seen?.tier ?? 0, record.tier),
+            });
+        }
+
+        for (const [key, { until, tier }] of merged)
+            lockout.restoreLockout(key, until, tier);
 
         log.info({ count: restored.length }, "lockout.restored");
         return store;

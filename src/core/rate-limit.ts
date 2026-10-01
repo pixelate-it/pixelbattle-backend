@@ -1,6 +1,6 @@
 import type { FastifyRequest } from "fastify";
 import type { RateLimitOptions } from "@fastify/rate-limit";
-import { getIpAddress, metrics } from "@utils";
+import { getClientKey, metrics } from "@utils";
 
 /**
  * Every HTTP rate limit in the app, as a short list of named tiers.
@@ -133,7 +133,7 @@ export type RateLimitTier = keyof typeof TIERS;
  * that requires a player, because the auth hook refuses it first (see `limit`).
  */
 const userKey = (request: FastifyRequest) =>
-    request.user ? `user:${request.user.id}` : `ip:${getIpAddress(request)}`;
+    request.user ? `user:${request.user.id}` : `ip:${getClientKey(request)}`;
 
 /**
  * The `config.rateLimit` for a route in this tier.

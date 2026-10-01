@@ -383,7 +383,7 @@ export const pixel: WebSocketOperation = {
                 nickname: user.username,
                 tag: tag?.toString() ?? "-",
                 color: translate.string(composed.color),
-                ip: connection.ip,
+                ip: connection.address,
             },
             "pixel.place",
         );
