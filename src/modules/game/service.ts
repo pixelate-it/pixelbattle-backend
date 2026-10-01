@@ -158,13 +158,19 @@ export class GameService {
          *
          * The canvas' recording is by definition the one this season is being
          * played on - recover() refuses a file belonging to another game and
-         * rolls a fresh one - so it is the name to adopt. */
+         * rolls a fresh one - so it is the name to adopt.
+         *
+         * Adopted when the row names a *different* file too, not only none.
+         * Boot recovers the file the row names (RecordingMeta.recording), so a
+         * row left pointing at a file recover() refused would have every later
+         * boot refuse it again and roll yet another fresh file, each one
+         * orphaning the deltas of the last. */
         const rolling = canvas.recording?.filename ?? null;
 
         if (
             this.current.status === GameStatus.Running &&
-            !this.current.recording &&
-            rolling
+            rolling &&
+            this.current.recording !== rolling
         ) {
             this.app.log.warn(
                 { game: this.current.id.toString(), recording: rolling },

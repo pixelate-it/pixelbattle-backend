@@ -1481,6 +1481,64 @@ describe("RecordingService.recover sealed recordings", () => {
     });
 });
 
+describe("RecordingService picks the game's own file", () => {
+    /* The directory outliving the database: a newer, sealed recording from
+     * some other season sits next to the one the running game owns. */
+    async function ownAndNewerSealed() {
+        const first = makeCanvas(4, 3);
+        const own = await attach(first);
+        first.setPixel({ x: 1, y: 1, color: 0x0000ff, author: 9n, tag: null });
+        await first.flush();
+        const owned = own.filename!;
+        await own.close();
+
+        // Strictly later, so "newest" is unambiguous.
+        await new Promise((resolve) => setTimeout(resolve, 5));
+
+        const other = await attach(makeCanvas(4, 3));
+        await other.roll(meta({ name: "Some other season" }));
+        const sealed = other.filename!;
+        await other.finalize();
+
+        return { owned, sealed };
+    }
+
+    test("recovers the file the row names, not the newest one", async () => {
+        const { owned, sealed } = await ownAndNewerSealed();
+        expect(Number.parseInt(sealed)).toBeGreaterThan(Number.parseInt(owned));
+
+        const canvas = makeCanvas(1, 1);
+        const recording = await attach(canvas, { recording: owned });
+
+        expect(recording.filename).toBe(owned);
+        expect(recording.writable).toBe(true);
+        expect(canvas.getColor(1, 1)).toBe(0x0000ff);
+    });
+
+    test("falls back to the newest file when the named one is gone", async () => {
+        const { sealed } = await ownAndNewerSealed();
+
+        const recording = await attach(makeCanvas(1, 1), {
+            recording: "1.mltn",
+        });
+
+        // The old behaviour: the newest file, sealed, so nothing to write to.
+        expect(recording.filename).toBeNull();
+        expect(recording.writable).toBe(false);
+        expect(await only(dir)).toContain(sealed);
+    });
+
+    test("never treats the row's value as a path", async () => {
+        await ownAndNewerSealed();
+
+        const recording = await attach(makeCanvas(1, 1), {
+            recording: "../escape.mltn",
+        });
+
+        expect(recording.writable).toBe(false);
+    });
+});
+
 describe("RecordingService canvas corner", () => {
     test("survives a restart, so a coordinate keeps meaning one pixel", async () => {
         const first = makeCanvas(4, 4);

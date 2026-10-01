@@ -157,6 +157,19 @@ export interface RecordingMeta {
     cooldown: number;
     startedAt: Date;
     endsAt: Date | null;
+    /**
+     * Basename of the file the game's row says it owns, when it names one.
+     *
+     * Recovered in preference to the newest file in the directory. "Newest"
+     * is only the right answer while the directory and the database agree on
+     * what has been played: restore or reset the database and leave the
+     * recordings behind, and the newest file is some other season's. A legacy
+     * file carries no game id for recover() to refuse it on, so a sealed one
+     * was replayed as this season's - its artwork on the canvas, and with no
+     * handle to write to, every placement refused as GAME_NOT_RUNNING while
+     * GET /game said the season was running.
+     */
+    recording?: string | null;
 }
 
 export class RecordingService {
@@ -294,7 +307,9 @@ export class RecordingService {
         await mkdir(config.recording.dir, { recursive: true });
         await this.sweepStrays();
 
-        const lastFile = await this.findLastRecording(EXTENSION);
+        const lastFile =
+            (await this.findOwnRecording(meta)) ??
+            (await this.findLastRecording(EXTENSION));
 
         const outcome = lastFile
             ? await this.recover(lastFile, meta)
@@ -454,6 +469,36 @@ export class RecordingService {
 
                 stamp++;
             }
+        }
+    }
+
+    /**
+     * The file `meta.recording` names, if it is a recording's name and is
+     * still there. Null sends the caller back to the newest file - which is
+     * what a season with no name on its row, or one whose file has gone
+     * missing, always got.
+     */
+    private async findOwnRecording(
+        meta: RecordingMeta,
+    ): Promise<string | null> {
+        const name = meta.recording;
+
+        // A name from the database, joined onto a path: only ever a bare
+        // recording name, never anything that could point elsewhere.
+        if (!name || !RECORDING_FILENAME.test(name)) return null;
+
+        const filepath = join(config.recording.dir, name);
+
+        try {
+            await stat(filepath);
+            return filepath;
+        } catch {
+            this.logger.warn(
+                { file: name, game: meta.gameId.toString() },
+                "recording.owned_file_missing",
+            );
+
+            return null;
         }
     }
 

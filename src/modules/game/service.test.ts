@@ -364,17 +364,34 @@ describe("GameService scheduling", () => {
         expect(store.get(1n)!.recording).toBe("1753531200000.mltn");
     });
 
-    test("leaves a recording it already has alone", async () => {
+    test("leaves a recording that is the one being written alone", async () => {
         const { store } = await attach([
             makeGame({
                 id: 1n,
                 status: GameStatus.Running,
                 startedAt: new Date(NOW - MINUTE),
-                recording: "its-own.mltn",
+                recording: "1753531200000.mltn",
             }),
         ]);
 
-        expect(store.get(1n)!.recording).toBe("its-own.mltn");
+        expect(store.get(1n)!.recording).toBe("1753531200000.mltn");
+    });
+
+    test("follows the canvas onto a file other than the one it names", async () => {
+        /* Boot recovers the file the row names. If recover() refused it and
+         * rolled a fresh one, a row left naming the refused file would have
+         * every later boot refuse it again and roll yet another, each time
+         * stranding what the last one recorded. */
+        const { store } = await attach([
+            makeGame({
+                id: 1n,
+                status: GameStatus.Running,
+                startedAt: new Date(NOW - MINUTE),
+                recording: "its-old.mltn",
+            }),
+        ]);
+
+        expect(store.get(1n)!.recording).toBe("1753531200000.mltn");
     });
 
     test("does not hand a recording to a season that is over", async () => {

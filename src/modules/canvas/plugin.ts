@@ -44,6 +44,7 @@ export const canvas = fp(
             cooldown: app.game.cooldown,
             startedAt: app.game.startedAt ?? app.game.startsAt,
             endsAt: app.game.endsAt,
+            recording: app.game.recording,
         });
 
         /* Arms the scheduler now that it has something to reset and roll.
