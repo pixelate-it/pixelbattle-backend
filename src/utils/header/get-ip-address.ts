@@ -1,8 +1,10 @@
 import type { FastifyRequest } from "fastify";
+import { clientKey } from "./client-key";
 
 /**
- * The address every IP-keyed defence is keyed by - the lockout, the connection
- * cap, the proof-of-work tier.
+ * The address a request came from - what a log line records. Never a key to
+ * count by: an IPv6 address is one of a whole routed prefix, so every IP-keyed
+ * defence counts by `getClientKey` instead (see `clientKey`).
  *
  * `cf-connecting-ip` is believed because the only way in is the tunnel that
  * sets it; see AGENTS.md on the ingress assumption.
@@ -20,6 +22,10 @@ export const getIpAddress = (request: FastifyRequest): string => {
 
     return address || request.ip;
 };
+
+/** What every IP-keyed limit on an HTTP request counts by - see `clientKey`. */
+export const getClientKey = (request: FastifyRequest): string =>
+    clientKey(getIpAddress(request));
 
 /**
  * The same address, off a plain `Headers`.

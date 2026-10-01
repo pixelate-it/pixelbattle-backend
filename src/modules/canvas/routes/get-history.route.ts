@@ -4,7 +4,7 @@ import { EntityNotFoundError } from "@core/errors/api";
 import { GameStatus } from "@modules/game";
 import { getReplaySession } from "../replay";
 import { limit } from "@core/rate-limit";
-import { getIpAddress } from "@utils";
+import { getClientKey } from "@utils";
 
 export const getHistory: RouteOptions<
     Server,
@@ -52,7 +52,7 @@ export const getHistory: RouteOptions<
         if (!filename) throw new EntityNotFoundError("recording");
 
         // Charged to the address - see CALLER_BUDGET_MS in replay.ts.
-        const caller = getIpAddress(request);
+        const caller = getClientKey(request);
         const png = await getReplaySession(filename, caller).render(
             request.query.at,
             caller,

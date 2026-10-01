@@ -158,6 +158,47 @@ describe("restoreLockoutStore", () => {
         expect(result).toBe(store);
     });
 
+    it("re-keys a lockout saved under a full IPv6 address to its prefix, merging siblings", async () => {
+        setSystemTime(new Date(BASE));
+        const redis = fakeRedis();
+        // Saved before lockouts were keyed by prefix: two addresses, one /64.
+        redis.hashes.set("ws:lockout:2001:db8:1:2::a", {
+            until: String(BASE + 5000),
+            tier: "3",
+        });
+        redis.hashes.set("ws:lockout:2001:db8:1:2::b", {
+            until: String(BASE + 9000),
+            tier: "1",
+        });
+        // Saved since: already a key, and left alone.
+        redis.hashes.set("ws:lockout:2001:db8:9:9:0:0:0:0/64", {
+            until: String(BASE + 1000),
+            tier: "1",
+        });
+
+        const restored: [string, number, number][] = [];
+        const lockout = {
+            restoreLockout: (key: string, until: number, tier: number) => {
+                restored.push([key, until, tier]);
+            },
+        };
+
+        await restoreLockoutStore(
+            new RedisLockoutStore("unused", redis),
+            lockout,
+            log,
+        );
+
+        expect(restored).toEqual(
+            expect.arrayContaining([
+                // The later end and the higher tier of the two.
+                ["2001:db8:1:2:0:0:0:0/64", BASE + 9000, 3],
+                ["2001:db8:9:9:0:0:0:0/64", BASE + 1000, 1],
+            ]),
+        );
+        expect(restored).toHaveLength(2);
+    });
+
     it("returns null, closes the store, and never throws when connect() rejects", async () => {
         const redis = fakeRedis();
         let closed = false;

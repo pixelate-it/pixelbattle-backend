@@ -2,7 +2,7 @@ import fp from "fastify-plugin";
 import fastifyCookie from "@fastify/cookie";
 import { throttle } from "es-toolkit";
 import { Envelope } from "@proto";
-import { ipFromHeaders, metrics, pow } from "@utils";
+import { clientKey, ipFromHeaders, metrics, pow } from "@utils";
 import { broadcast, setFanout } from "./broadcast";
 import { SocketCloseCode } from "@protocol";
 import { config } from "@core/config";
@@ -240,10 +240,14 @@ export const websocket = fp(
                 if (url.pathname !== "/socket")
                     return new Response(null, { status: 404 });
 
-                const ip = ipFromHeaders(
+                const address = ipFromHeaders(
                     request.headers,
                     server.requestIP(request)?.address ?? "unknown",
                 );
+                /* What every defence below counts by - an IPv6 address is one
+                 * of a whole routed prefix, so it is the prefix that gets the
+                 * slot, the lockout and the price. See `clientKey`. */
+                const ip = clientKey(address);
 
                 const origin = request.headers.get("origin");
                 if (origin !== config.frontend.origin) {
@@ -259,7 +263,11 @@ export const websocket = fp(
                      * The 403 alone already costs the caller everything the
                      * strike was buying. */
                     if (!origin) violation(ip, "origin_missing", app.log);
-                    else app.log.warn({ ip, origin }, "ws.origin_mismatch");
+                    else
+                        app.log.warn(
+                            { ip, address, origin },
+                            "ws.origin_mismatch",
+                        );
 
                     return new Response(null, { status: 403 });
                 }
@@ -349,6 +357,7 @@ export const websocket = fp(
                     user,
                     auth,
                     ip,
+                    address,
                     log: app.log,
                 });
                 state.slotHeld = slotHeld;
