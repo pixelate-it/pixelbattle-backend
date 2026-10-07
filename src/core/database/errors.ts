@@ -1,6 +1,20 @@
 /** Postgres's unique_violation SQLSTATE, raised by any unique index or constraint. */
 const UNIQUE_VIOLATION = "23505";
 
+/** Postgres's numeric_value_out_of_range SQLSTATE. */
+const OUT_OF_RANGE = "22003";
+
+/**
+ * Whether `err` is Postgres refusing a number too large for its column.
+ *
+ * Every id route accepts up to 20 digits, and a `bigint` holds 19 - so a
+ * 20-digit id reached the database, which refused it, and the caller got a 500
+ * for what is a malformed request.
+ */
+export function isOutOfRangeError(err: unknown): boolean {
+    return (err as { code?: string })?.code === OUT_OF_RANGE;
+}
+
 /**
  * Whether `err` is a Postgres unique-violation - optionally scoped to one
  * named constraint or index, via `err.constraint` (populated by `pg` for a

@@ -1,7 +1,8 @@
 import { BaseRepository, escapeLike } from "@core/database";
 import type { Database } from "@core/database/schema";
 import { sql, type Kysely } from "kysely";
-import { snowflake } from "@utils";
+import { createdAt, snowflake } from "@utils";
+import { config } from "@core/config";
 import { TagJoinMode, type MongoTag } from "./entity";
 
 /* Biggest first, oldest breaking the tie - shared by the listing and the
@@ -76,7 +77,38 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
             { orderBy: ["disbandedAt", "desc"], limit: 1 },
         );
 
-        return tag?.disbandedAt ?? null;
+        /* Keyed on the owner alone, the cooldown cost one extra account:
+         * found a tag, hand it to an alt, have the alt dissolve it, and the
+         * founder could found the next name at once. So a tag this user
+         * *founded* counts too - but only one that was dissolved within the
+         * cooldown of its own founding, which is what name churn looks like.
+         * A tag handed on and dissolved by its new owner months later is not
+         * charged to whoever started it, which keeps the reason above. */
+        const window = config.tags.disbandCooldownMs;
+        const founded = await this.findMany(
+            (eb) =>
+                eb.and([
+                    eb("creator", "=", owner),
+                    eb("owner", "!=", owner),
+                    eb("disbandedAt", ">", new Date(Date.now() - window)),
+                ]),
+            { orderBy: ["disbandedAt", "desc"], limit: 10 },
+        );
+
+        const churned = founded.find(
+            (row) =>
+                row.disbandedAt !== null &&
+                row.disbandedAt.getTime() - createdAt(row.id).getTime() <
+                    window,
+        );
+
+        const candidates = [tag?.disbandedAt, churned?.disbandedAt].filter(
+            (at): at is Date => at instanceof Date,
+        );
+
+        return candidates.length
+            ? new Date(Math.max(...candidates.map((at) => at.getTime())))
+            : null;
     }
 
     async create(data: {
@@ -146,6 +178,9 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
             .updateTable("tags")
             .set((eb) => ({ memberCount: eb("memberCount", "+", by) }))
             .where("id", "=", id)
+            /* A dissolved tag's count is pinned at 0 by `disband`; a leave
+             * that cleared its membership just before took it to -1. */
+            .where("disbandedAt", "is", null)
             .returningAll()
             .executeTakeFirst();
 
@@ -161,8 +196,8 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
     /**
      * Hands a live tag to `target`, but only while `target` is a member of it.
      *
-     * One statement, for the reason `UserRepository.claimTagMembership` is
-     * one: reading the target's membership and then writing the owner left a
+     * Guarded at the write, for the reason `UserRepository.claimTagMembership`
+     * is: reading the target's membership and then writing the owner left a
      * window in which the target could leave (or be kicked), and the write
      * then made a non-member the owner - a tag administered by somebody the
      * member list does not contain, free to join another tag while keeping
@@ -170,22 +205,40 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
      * `updateOne` takes cannot reach.
      */
     async transferOwnership(id: bigint, target: bigint) {
-        const result = await this.db
-            .updateTable("tags")
-            .set({ owner: target })
-            .where("id", "=", id)
-            .where("disbandedAt", "is", null)
-            .where((eb) =>
-                eb.exists(
-                    eb
-                        .selectFrom("users")
-                        .select("id")
-                        .where("id", "=", target)
-                        .where("tag", "=", id),
-                ),
-            )
-            .returningAll()
-            .executeTakeFirst();
+        /* Behind the tag row's lock, which `UserRepository.leaveTag` takes as
+         * well. One statement was not enough on its own: a leave or a kick
+         * clearing the target's membership while this ran saw the *old* owner
+         * and went ahead, and this saw the *old* membership and went ahead -
+         * each consistent with its own snapshot, together a non-member owner.
+         * With the lock taken first, the membership check below is a fresh
+         * statement that sees whichever of the two committed first. */
+        const result = await this.db.transaction().execute(async (trx) => {
+            const locked = await trx
+                .selectFrom("tags")
+                .select("id")
+                .where("id", "=", id)
+                .where("disbandedAt", "is", null)
+                .forUpdate()
+                .executeTakeFirst();
+
+            if (!locked) return null;
+
+            return trx
+                .updateTable("tags")
+                .set({ owner: target })
+                .where("id", "=", id)
+                .where((eb) =>
+                    eb.exists(
+                        eb
+                            .selectFrom("users")
+                            .select("id")
+                            .where("id", "=", target)
+                            .where("tag", "=", id),
+                    ),
+                )
+                .returningAll()
+                .executeTakeFirst();
+        });
 
         if (!result) return null;
 

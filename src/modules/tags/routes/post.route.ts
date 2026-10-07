@@ -123,12 +123,23 @@ export const post: RouteOptions<
         }
 
         /* memberCount was created as 1 for the founder, so this write only has
-         * to move the user. Unconditional `tag` filter is safe: nothing else
-         * can have joined a tag that did not exist a moment ago. */
-        await request.server.repository.users.updateOne(
-            { id: user.id },
+         * to move the user - and only out of no tag at all. `user.tag` above
+         * was read before any of this, and a join of the founder's own landing
+         * in between (a public tag, or an owner accepting their request) was
+         * then silently overwritten: a member of two tags as far as the
+         * other tag's count was concerned. The new row is removed outright
+         * rather than disbanded, since nothing can refer to it yet and a
+         * disband would charge the founder a cooldown for a tag they never
+         * had. */
+        const joined = await request.server.repository.users.updateOne(
+            { id: user.id, tag: null },
             { tag: tag.id },
         );
+
+        if (!joined) {
+            await request.server.repository.tags.deleteOne({ id: tag.id });
+            throw new AlreadyInTagError();
+        }
 
         request.server.log.info(
             { tag: tag.id.toString(), name, owner: user.id.toString() },

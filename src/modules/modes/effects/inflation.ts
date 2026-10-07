@@ -117,7 +117,7 @@ function delay(ctx: Ctx): number {
  * produced: square, within its floor and ceiling, and a whole number of
  * steps off `startSide`. See `onRecover` for what this is for.
  */
-function onLadder(
+export function onLadder(
     config: InflationConfig,
     width: number,
     height: number,

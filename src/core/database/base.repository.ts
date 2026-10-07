@@ -513,6 +513,10 @@ export class BaseRepository<
         filter: WhereFilter<DB, TB>,
         data: Updateable<DB[TB]>,
     ): Promise<Selectable<DB[TB]> | null> {
+        /* Where the sequence stood when this write was sent - not a ticket of
+         * its own, just a watermark to compare against below. */
+        const issuedAt = this.writeSeq;
+
         const result: Selectable<DB[TB]> | undefined = await applyWhere(
             (this.db.updateTable(this.table) as any).set(data),
             filter,
@@ -522,10 +526,24 @@ export class BaseRepository<
 
         if (!result) return null;
 
-        // Assigned immediately once the DB has responded, so this update's
-        // cache writes are ordered against any other concurrent write to the
-        // same document by DB-response order, not by JS scheduling order.
-        return this.swapCache(result as Selectable<DB[TB]>, this.nextSeq());
+        const document = result as Selectable<DB[TB]>;
+        const seq = this.nextSeq();
+
+        /* Another write to this same row settled while this one was in
+         * flight. Responses arrive in whatever order the pool's connections
+         * return them, not in commit order, so there is no telling which
+         * `RETURNING` row is the newer one - and caching the older pinned a
+         * row the database no longer held for a full TTL: an update racing a
+         * delete put a deleted session back, an update racing an update kept
+         * the loser's columns. Evicted instead; the next read asks the
+         * database, which does know. */
+        const last = this.docSeq.get(this.masterKeyOf(document));
+        if (last && last.seq > issuedAt) {
+            this.evictCache(document, seq);
+            return document;
+        }
+
+        return this.swapCache(document, seq);
     }
 
     /**

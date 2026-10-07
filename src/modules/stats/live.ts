@@ -274,6 +274,9 @@ export class LiveStats {
         const flagged: ({ user: bigint } & LiveBehavior)[] = [];
 
         for (const [user, acc] of this.behavior) {
+            // Not a player - see `standings()`.
+            if (isSystemAuthor(user)) continue;
+
             const behavior = finalizeBehavior(acc);
             if (
                 behavior.sprt.reclaimRate === "suspicious" ||
@@ -352,6 +355,13 @@ export class LiveStats {
         game: bigint,
         filename: string,
         size: { width: number; height: number; minX: number; minY: number },
+        /* How far the recording reached when this was called - the caller
+         * reads `RecordingService.length` in the same turn. Everything past it
+         * was flushed after the `reset()` below, so `record()` and
+         * `recordWindow()` have already counted it live; replayed to EOF as
+         * well, a boot whose replay outlasted a flush counted those
+         * placements and that heat window twice for the rest of the season. */
+        end?: number,
     ): Promise<void> {
         if (this.game === game && this.seeding) return this.seeding;
 
@@ -367,6 +377,7 @@ export class LiveStats {
 
             for await (const event of readRecordingEvents(
                 recordingPath(filename),
+                end !== undefined ? { end } : undefined,
             )) {
                 /* Abandon the replay the moment it stops describing the season
                  * this mirror is holding.
@@ -411,7 +422,12 @@ export class LiveStats {
                             ? BigInt(pixel.author)
                             : pixel.author.toBigInt();
 
-                    if (!author) continue;
+                    /* A mode's pixels are not a player's - `aggregate.ts` skips
+                     * them the same way. Counted here, a restart ranked the
+                     * mode first on the live board and handed its very regular
+                     * behaviour to the SPRT, which put it on the moderators'
+                     * flagged list. */
+                    if (!author || isSystemAuthor(author)) continue;
 
                     counts.set(author, (counts.get(author) ?? 0) + 1);
 
@@ -512,13 +528,20 @@ export class LiveStats {
         const tags = new Map<bigint, bigint | null>();
 
         for (const meta of canvas.pixels.values()) {
-            if (meta.author === null) continue;
+            /* A mode's pixels belong to no player. `aggregate.ts` already
+             * skipped them, so the live board listed a system id the final
+             * one never would, and reshuffled when the season ended. */
+            if (meta.author === null || isSystemAuthor(meta.author)) continue;
 
             survived.set(meta.author, (survived.get(meta.author) ?? 0) + 1);
             tags.set(meta.author, meta.tag);
         }
 
-        const users = new Set([...this.placed.keys(), ...survived.keys()]);
+        const users = new Set(
+            [...this.placed.keys(), ...survived.keys()].filter(
+                (user) => !isSystemAuthor(user),
+            ),
+        );
         const rows: LiveStanding[] = [];
 
         for (const user of users) {

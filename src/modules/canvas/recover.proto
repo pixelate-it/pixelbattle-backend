@@ -80,8 +80,15 @@ message SnapshotPixel {
     sint32 y = 2;
     uint32 color = 3;
 
-    uint64 author = 4;
-    uint64 tag = 5;
+    /* Explicit presence, unlike the rest of this message. "Nobody" (a
+     * moderator fill, a released mode pixel) and "no tag" (most players) are
+     * null on the canvas, and with implicit presence an omitted uint64 decodes
+     * as 0 - every snapshot boot used to hand those pixels back as author and
+     * tag `0n`, which the tag leaderboard counted as a tag and the live
+     * standings as a player. A recording's `PixelData` was always `optional`
+     * for exactly this reason. */
+    optional uint64 author = 4;
+    optional uint64 tag = 5;
 
     /**
      * `PixelMeta.placedAt` as the canvas holds it, in epoch ms - zero for a
@@ -130,4 +137,18 @@ message RecoverPoint {
      * snapshot covered.
      */
     uint64 total_pixels_placed = 4;
+
+    /**
+     * How many `SnapshotPixel`s the `Contents` chunks after this one hold in
+     * total.
+     *
+     * The framing cannot say a file is complete: a snapshot cut inside its
+     * contents (renamed into place before its blocks reached the disk, or a
+     * bit flip) still parses up to the cut, and its point and window come
+     * first, so they survive. Accepting that file restored a canvas missing
+     * every pixel past the cut and replayed only what came after the offset -
+     * the log still held them, nothing replayed it. A reader refuses any
+     * snapshot whose pixels do not add up to this.
+     */
+    uint64 pixel_count = 5;
 }

@@ -1,7 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import type { MongoUser } from "@modules/users";
 import { webhook } from "@utils";
+import { isDuplicateKeyError } from "@core/database";
 import type { MongoBan } from "./entity";
+import { AlreadyBannedError } from "./errors";
 import { notifyBanChange } from "./notify";
 
 /**
@@ -23,6 +25,77 @@ export async function liveBan(
     if (!ban || ban.revokedAt) return null;
 
     return ban.until === null || ban.until > new Date() ? ban : null;
+}
+
+/**
+ * Inserts the ban row, which `bans_player_live_uidx` (migration 008) allows only
+ * while the player has no other live one.
+ *
+ * That index is what makes "already banned" hold against two moderators acting
+ * at once: both used to read no live ban and both insert, and the pointer then
+ * kept whichever write landed last - a permanent ban could lose to a one-hour
+ * one and lapse with it, while staying live in the table with nothing enforcing
+ * it.
+ *
+ * One collision is not a refusal: a ban whose `until` passed less than a minute
+ * ago is still live in the table until `BanService`'s sweep revokes it, and
+ * `liveBan()` has already called it over. Revoked here the way the sweep would,
+ * conditionally so a concurrent unban keeps its own audit fields, then the
+ * insert is tried once more.
+ */
+async function createLiveBan(
+    app: FastifyInstance,
+    {
+        player,
+        moderator,
+        reason,
+        until,
+    }: {
+        player: MongoUser;
+        moderator: MongoUser;
+        reason: string | null;
+        until: Date | null;
+    },
+): Promise<MongoBan> {
+    const insert = () =>
+        app.repository.bans.create({
+            player: player.id,
+            moderator: moderator.id,
+            reason,
+            until,
+        });
+
+    try {
+        return await insert();
+    } catch (err) {
+        if (!isDuplicateKeyError(err, "bans_player_live_uidx")) throw err;
+    }
+
+    const live = await app.repository.bans.findOne({
+        player: player.id,
+        revokedAt: null,
+    });
+
+    if (live && (live.until === null || live.until > new Date()))
+        throw new AlreadyBannedError(
+            player.id.toString(),
+            live.until?.getTime() ?? 0,
+        );
+
+    if (live)
+        await app.repository.bans.updateOne(
+            { id: live.id, revokedAt: null },
+            { revokedBy: null, revokedAt: new Date() },
+        );
+
+    try {
+        return await insert();
+    } catch (err) {
+        if (!isDuplicateKeyError(err, "bans_player_live_uidx")) throw err;
+
+        // Somebody else's ban won the slot the expired one freed.
+        throw new AlreadyBannedError(player.id.toString(), 0);
+    }
 }
 
 /**
@@ -49,12 +122,7 @@ export async function issueBan(
         until: Date | null;
     },
 ): Promise<MongoBan> {
-    const ban = await app.repository.bans.create({
-        player: player.id,
-        moderator: moderator.id,
-        reason,
-        until,
-    });
+    const ban = await createLiveBan(app, { player, moderator, reason, until });
 
     await app.repository.users.updateOne({ id: player.id }, { banned: ban.id });
 

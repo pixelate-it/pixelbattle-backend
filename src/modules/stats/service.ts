@@ -78,12 +78,18 @@ export class StatsService {
          * started, and a migrated season has null there while its recording
          * sits happily on disk. Prefer the live handle, fall back to the
          * document. */
-        const filename = this.app.canvas.recording?.filename ?? game.recording;
+        const recording = this.app.canvas.recording;
+        const filename = recording?.filename ?? game.recording;
 
         if (!filename) return;
 
+        /* Read in the same turn `seed()` resets the live counters - see its
+         * `end`. Only meaningful for the file actually being appended to. */
+        const end =
+            recording?.filename === filename ? recording.length : undefined;
+
         try {
-            await this.live.seed(game.id, filename, this.app.canvas);
+            await this.live.seed(game.id, filename, this.app.canvas, end);
 
             this.app.log.info(
                 { game: game.id.toString() },
@@ -153,8 +159,31 @@ export class StatsService {
             return;
         }
 
-        await this.aggregate(claimed);
+        try {
+            await this.aggregate(claimed);
+            this.failures.delete(claimed.id);
+        } catch (err) {
+            /* Only a missing recording used to be given up on. Any other
+             * failure left the claim to go stale and the same season - always
+             * the oldest pending one - was retried every `staleClaimMs`
+             * forever, holding back every season that ended after it. A
+             * failure that repeats this often is not transient. */
+            const failures = (this.failures.get(claimed.id) ?? 0) + 1;
+            this.failures.set(claimed.id, failures);
+
+            if (failures >= StatsService.maxAttempts) {
+                this.failures.delete(claimed.id);
+                await this.abandon(claimed, "aggregation_failed");
+            }
+
+            throw err;
+        }
     }
+
+    /* Failed aggregations per season, this process. In memory: a restart
+     * starting the count over costs a few more attempts, nothing else. */
+    private readonly failures = new Map<bigint, number>();
+    private static readonly maxAttempts = 3;
 
     private async aggregate(game: MongoGame) {
         const started = Date.now();

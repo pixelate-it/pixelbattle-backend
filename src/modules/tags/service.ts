@@ -126,13 +126,12 @@ export async function removeMember(
     tag: MongoTag,
     user: bigint,
 ) {
+    // The early answer; `leaveTag` is what makes it hold - see there.
     if (tag.owner === user) throw new TagOwnerCannotLeaveError();
 
-    const moved = await app.repository.users.updateOne(
-        { id: user, tag: tag.id },
-        { tag: null },
-    );
+    const moved = await app.repository.users.leaveTag(user, tag.id);
 
+    if (moved === "owner") throw new TagOwnerCannotLeaveError();
     if (!moved) throw new NotTagMemberError();
 
     await app.repository.tags.bumpMembers(tag.id, -1);
@@ -159,11 +158,15 @@ export async function disband(
     viaModerator = false,
 ) {
     /* First, so the name is released and no further join can land while the
-     * members are being cleared. */
-    await app.repository.tags.updateOne(
-        { id: tag.id },
+     * members are being cleared. Only a live tag: a second disband in flight
+     * (a double click) used to overwrite `disbandedAt` with a later time,
+     * which is what the founding cooldown counts from. */
+    const dissolved = await app.repository.tags.updateOne(
+        { id: tag.id, disbandedAt: null },
         { disbandedAt: new Date(), memberCount: 0 },
     );
+
+    if (!dissolved) throw new TagDisbandedError(tag.name);
 
     // Reads its own members and invalidates them - see the method's own note.
     const modifiedCount = await app.repository.users.clearTagForMembers(tag.id);

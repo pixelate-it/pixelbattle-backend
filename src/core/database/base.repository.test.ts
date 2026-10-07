@@ -232,7 +232,7 @@ describe("BaseRepository", () => {
         expect(await repo.updateOne({ id: 1 }, { name: "fresh" })).toBeNull();
     });
 
-    it("keeps the cache consistent with whichever concurrent write's response arrives last", async () => {
+    it("does not cache either side of two concurrent writes to one row", async () => {
         const { repo, db, delay } = await makeRepo();
         await db
             .insertInto("docs")
@@ -249,11 +249,12 @@ describe("BaseRepository", () => {
         const b = repo.updateOne({ id: 1 }, { name: "B" });
         await Promise.all([a, b]);
 
-        // A's response arrived last, so per the documented contract its
-        // cache write is the one that sticks - this is what actually
-        // prevents an out-of-order response from silently reverting a
-        // later one depending on unrelated JS scheduling.
-        expect((await repo.findById(1))?.name).toBe("A");
+        // The database holds B. This used to assert "A": the response that
+        // arrived last was cached, which pinned a row the database no longer
+        // held for a full TTL. Response order is not commit order, so the
+        // write that finds another one settled in its flight evicts instead,
+        // and the read asks the database.
+        expect((await repo.findById(1))?.name).toBe("B");
     });
 
     it("does not let a stale cache read (in flight before a delete) resurrect the document after eviction", async () => {

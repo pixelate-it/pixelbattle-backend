@@ -96,15 +96,31 @@ export const config = {
      * can otherwise wait indefinitely (`idleTimeout`, `ackTimeout`, ...).
      */
     databasePool: {
-        max: import.meta.env.POSTGRES_POOL_MAX
-            ? parseInt(import.meta.env.POSTGRES_POOL_MAX)
-            : 10,
-        idleTimeoutMs: import.meta.env.POSTGRES_POOL_IDLE_TIMEOUT_MS
-            ? parseInt(import.meta.env.POSTGRES_POOL_IDLE_TIMEOUT_MS)
-            : 10_000,
-        connectionTimeoutMs: import.meta.env.POSTGRES_POOL_CONNECTION_TIMEOUT_MS
-            ? parseInt(import.meta.env.POSTGRES_POOL_CONNECTION_TIMEOUT_MS)
-            : 10_000,
+        max: intEnv("POSTGRES_POOL_MAX", import.meta.env.POSTGRES_POOL_MAX, 10),
+        idleTimeoutMs: intEnv(
+            "POSTGRES_POOL_IDLE_TIMEOUT_MS",
+            import.meta.env.POSTGRES_POOL_IDLE_TIMEOUT_MS,
+            10_000,
+        ),
+        connectionTimeoutMs: intEnv(
+            "POSTGRES_POOL_CONNECTION_TIMEOUT_MS",
+            import.meta.env.POSTGRES_POOL_CONNECTION_TIMEOUT_MS,
+            10_000,
+        ),
+        /* The same argument one level down: a connection timeout bounds
+         * waiting *for* a client, nothing bounds what a client then waits on.
+         * A query stuck behind a lock or on a half-open socket held its pooled
+         * client forever, and ten of those were the whole pool - every
+         * `bindUser` and every placement's `authorize()` then failed on the
+         * connection timeout above. Server-side, so Postgres cancels the
+         * statement rather than the client walking away from a connection
+         * that is still busy. `migrate.ts` passes 0: an index build is
+         * allowed to take as long as it takes. */
+        statementTimeoutMs: intEnv(
+            "POSTGRES_STATEMENT_TIMEOUT_MS",
+            import.meta.env.POSTGRES_STATEMENT_TIMEOUT_MS,
+            5_000,
+        ),
     },
     webhook: {
         moderation: webhookUrl(import.meta.env.DISCORD_MODERATION_WEBHOOK_URL),

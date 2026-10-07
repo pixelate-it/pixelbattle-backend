@@ -4,8 +4,10 @@ import {
     ApiError,
     NotFoundError,
     ValidationError,
+    ValueOutOfRangeError,
     type ApiErrorResponse,
 } from "@core/errors/api";
+import { isOutOfRangeError } from "@core/database";
 import { config } from "@core/config";
 
 export const errorHandler = fp(
@@ -18,9 +20,15 @@ export const errorHandler = fp(
             return new ValidationError([errors, data]);
         });
 
-        app.setErrorHandler<ApiError>(async (error, _request, response) => {
+        app.setErrorHandler<ApiError>(async (thrown, _request, response) => {
             const isDev = config.isDev;
-            if (isDev) console.error(error);
+            if (isDev) console.error(thrown);
+
+            /* A request the database refused for its numbers is the caller's
+             * mistake, not ours - see `isOutOfRangeError`. */
+            const error = isOutOfRangeError(thrown)
+                ? new ValueOutOfRangeError()
+                : thrown;
 
             const statusCode = error.statusCode ?? 500;
 

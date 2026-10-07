@@ -265,14 +265,24 @@ export const pixel: WebSocketOperation = {
         const { pixel } = message.client!;
         if (!pixel) throw new Error("Missing pixel payload");
 
-        const { x, y, color } = pixel;
+        const { x, y, color: wire } = pixel;
 
         if (
             typeof x !== "number" ||
             typeof y !== "number" ||
-            typeof color !== "number"
+            typeof wire !== "number"
         )
             throw new Error("Invalid pixel data");
+
+        /* 24 bits, once, here. The wire field is a uint32 and the canvas keeps
+         * only the low 24 bits of it, but this value went on to the ack, the
+         * log and the live behaviour accumulators unmasked - so one visible
+         * colour could arrive as 256 distinct ones, the live colour entropy
+         * and run rate the moderators' flagged list is built on could be
+         * pushed around at will, and both disagreed with the season-end
+         * replay, which reads the canvas' 24 bits. `POST /pixels/fill` already
+         * caps its colour at 0xffffff. */
+        const color = wire & 0xffffff;
         if (!connection.app.canvas.contains(x, y))
             throw new PixelOutOfBoundsError({
                 width: connection.app.canvas.width,

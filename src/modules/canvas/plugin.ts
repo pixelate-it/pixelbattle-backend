@@ -67,6 +67,12 @@ export const canvas = fp(
             disposeTimingSweeper();
             placementCooldown.dispose();
 
+            /* The game scheduler first. Its own plugin closes after this one,
+             * so left alone a tick could end a season once the recording below
+             * had been closed - and `finalize()` without a file handle seals
+             * nothing. See `GameService.destroy`. */
+            app.games.destroy();
+
             /* Before the final sync below, so no interval tick can run a
              * second one against the recording once it has been closed. */
             service.destroy();

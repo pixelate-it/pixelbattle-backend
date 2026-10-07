@@ -26,7 +26,11 @@ declare module "fastify" {
 
 export const repository = fp(
     async function repository(app) {
-        const postgres = createDatabase(config.database, config.databasePool);
+        const postgres = createDatabase(
+            config.database,
+            config.databasePool,
+            (err) => app.log.error({ err }, "db.idle_client_error"),
+        );
         app.addHook("onClose", async () => {
             await postgres.destroy();
         });

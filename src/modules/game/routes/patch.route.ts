@@ -7,6 +7,7 @@ import { resolveModeConfigs } from "@modules/modes";
 import { GameStatus, MAX_TIMESTAMP } from "../entity";
 import type { GameEdit } from "../service";
 import { serializeGame } from "./serialize";
+import { assertNotPast } from "./past";
 import { limit } from "@core/rate-limit";
 
 interface Body {
@@ -115,7 +116,10 @@ export const patch: RouteOptions<
 
         const changes: GameEdit = { ...rest };
         if (modes !== undefined) changes.modes = resolveModeConfigs(modes);
-        if (startsAt !== undefined) changes.startsAt = new Date(startsAt);
+        if (startsAt !== undefined) {
+            assertNotPast(startsAt);
+            changes.startsAt = new Date(startsAt);
+        }
         if (endsAt !== undefined)
             changes.endsAt = endsAt === null ? null : new Date(endsAt);
 

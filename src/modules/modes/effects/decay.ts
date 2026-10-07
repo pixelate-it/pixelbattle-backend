@@ -1,4 +1,5 @@
 import type { GameMode, ModeContext } from "../types";
+import { isSystemAuthor } from "../authors";
 
 export interface DecayConfig {
     ageMs: number;
@@ -93,6 +94,13 @@ export const decay: GameMode<DecayConfig> = {
 
             const meta = canvas.getPixel(x, y);
             if (!meta) continue;
+
+            /* Another mode's pixel - an Infection blot - is one the painter
+             * will refuse (see `Painter.mayWrite`), and queuing it anyway
+             * spent this tick's `maxPerTick` on writes that never happen: a
+             * slice dominated by a blot faded no player pixel at all. */
+            if (isSystemAuthor(meta.author) && meta.author !== ctx.author)
+                continue;
 
             const color = canvas.getColor(x, y);
             if (nearlyWhite(color)) continue;

@@ -44,8 +44,12 @@ export class BanService {
                 { banned: null },
             );
 
+            /* Conditional for the same reason as the pointer above: a
+             * moderator's unban landing after `expired()` read the list has
+             * already written who lifted it and when, and an unconditional
+             * write here replaced that with "nobody, just now". */
             await this.app.repository.bans.updateOne(
-                { id: ban.id },
+                { id: ban.id, revokedAt: null },
                 { revokedBy: null, revokedAt: new Date() },
             );
 

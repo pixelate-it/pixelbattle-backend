@@ -56,6 +56,13 @@ export class ModeService {
         width: number;
         height: number;
         anchor: CanvasAnchor;
+        /* The season it was asked in. A request made in the last second of a
+         * season used to survive it - the sweep does nothing between seasons,
+         * so nothing drained it - and resize the *next* season's canvas on its
+         * first sweep, to a size nobody configured for it. */
+        game: bigint;
+        // Who asked, so stopping that mode can withdraw it.
+        mode: ModeId;
     } | null = null;
 
     /** What `states()` last answered when it was broadcast, and when. */
@@ -221,7 +228,13 @@ export class ModeService {
                             `mode "${id}" may not resize the canvas without the "relocates" trait`,
                         );
 
-                    service.pendingResize = { width, height, anchor };
+                    service.pendingResize = {
+                        width,
+                        height,
+                        anchor,
+                        game: service.app.game.id,
+                        mode: id,
+                    };
                 },
             };
 
@@ -247,6 +260,8 @@ export class ModeService {
 
     /** A fresh season: blank canvas, no state to recover. */
     public start() {
+        // Whatever the last season asked for is not this one's business.
+        this.pendingResize = null;
         this.forEach((slot) => slot.bound.def.onStart?.(slot.bound.ctx));
     }
 
@@ -264,6 +279,8 @@ export class ModeService {
     }
 
     public end() {
+        // See `pendingResize`.
+        this.pendingResize = null;
         this.forEach((slot) => slot.bound.def.onEnd?.(slot.bound.ctx));
     }
 
@@ -291,11 +308,25 @@ export class ModeService {
 
         this.reload();
 
+        /* A size the stopped mode asked for and the sweep has not carried out
+         * yet would otherwise still fire, for a mode that is no longer
+         * running. */
+        if (this.pendingResize?.mode === id) this.pendingResize = null;
+
         if (behaviour === "freeze" || !author) return 0;
 
-        return this.app.canvas.exclusive(async () =>
-            releasePixels(this.app.canvas, author),
-        );
+        return this.app.canvas.exclusive(async () => {
+            /* The guard every other mode writer has. `disableMode` checked the
+             * status before an awaited save, and `end()` can seal the season
+             * in that gap: released here, the pixels changed a canvas whose
+             * archive and footer checksum were already final, and the deltas
+             * describing it were dropped for want of a file handle. `end()`
+             * flips the status inside this same lock, so reading it here is
+             * enough - the same test `paintDue` makes. */
+            if (this.app.game.status !== GameStatus.Running) return 0;
+
+            return releasePixels(this.app.canvas, author);
+        });
     }
 
     /**
@@ -471,6 +502,10 @@ export class ModeService {
 
         if (!wanted) return;
 
+        /* See `pendingResize.game`. `resizeCanvas` checks it again, and its
+         * lock re-checks that the season it captured is still the live one. */
+        if (wanted.game !== this.app.game.id) return;
+
         const canvas = this.app.canvas;
         if (wanted.width === canvas.width && wanted.height === canvas.height)
             return;
@@ -480,6 +515,7 @@ export class ModeService {
                 wanted.width,
                 wanted.height,
                 wanted.anchor,
+                { gameId: wanted.game },
             );
         } catch (err) {
             this.app.log.error(

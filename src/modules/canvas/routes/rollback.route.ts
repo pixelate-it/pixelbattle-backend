@@ -3,7 +3,11 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { config } from "@core/config";
 import { RollbackBanDurationError, RollbackUnavailableError } from "../errors";
 import { EntityNotFoundError } from "@core/errors/api";
-import { InvalidDateError, NotAllowedError } from "@modules/bans/errors";
+import {
+    AlreadyBannedError,
+    InvalidDateError,
+    NotAllowedError,
+} from "@modules/bans/errors";
 import { EndedError } from "@modules/game/errors";
 // Leaf import - see the note in operations/pixel.op.ts.
 import { GameStatus } from "@modules/game";
@@ -121,6 +125,36 @@ export const rollback: RouteOptions<
 
         const since = Date.now() - hours * HOUR_MS;
 
+        /* Banned before the revert, not after it. The replay and the rewrite
+         * take seconds on a busy season and minutes on a large one, and the
+         * player goes on placing throughout - placements `revertPixels`
+         * deliberately keeps, since it cannot tell them from a player
+         * repairing the damage. Issued afterwards, the ban also used the
+         * `until` validated before all of that, so a short one could be
+         * created already expired and be swept a minute later: the moderator
+         * read "banned" off a player who was not. */
+        let issued: Awaited<ReturnType<typeof issueBan>> | null = null;
+        if (ban && apply) {
+            if (until !== null && until < Date.now())
+                throw new InvalidDateError(until);
+
+            /* Whether the player is under a ban *now*, by the ban itself
+             * rather than `player.banned`, which still names an expired ban
+             * until the sweep clears it. An existing live ban stands; the
+             * rollback goes ahead either way. */
+            issued = (await liveBan(app, player))
+                ? null
+                : await issueBan(app, {
+                      player,
+                      moderator: request.user!,
+                      reason,
+                      until: until !== null ? new Date(until) : null,
+                  }).catch((err) => {
+                      if (err instanceof AlreadyBannedError) return null;
+                      throw err;
+                  });
+        }
+
         const outcome = await revertPixels(
             app,
             player.id,
@@ -145,49 +179,6 @@ export const rollback: RouteOptions<
                 pixels: outcome.pixels,
                 user: player.id,
             });
-        }
-
-        /* The revert above already applied - the canvas was written and, with
-         * `compact: true`, the recording was already rewritten. A failure
-         * here must not read to the caller or the log as "nothing happened":
-         * the 500 this still throws is real (the ban genuinely was not
-         * issued), but without a line naming that the revert already landed,
-         * a moderator seeing only a 500 has no way to tell the canvas apart
-         * from one that was never touched, and might retry a rollback whose
-         * archive has already been compacted. */
-        let issued: Awaited<ReturnType<typeof issueBan>> | null;
-        try {
-            /* Whether the player is under a ban *now*, read after the revert
-             * rather than from the row fetched before it - the replay can take
-             * seconds - and by the ban itself rather than `player.banned`,
-             * which still names an expired ban until the sweep clears it. That
-             * pointer alone skipped the ban here, and the sweep then freed the
-             * player the moderator had just asked to ban. */
-            const fresh = ban
-                ? await app.repository.users.findById(player.id)
-                : null;
-            issued =
-                fresh && !(await liveBan(app, fresh))
-                    ? await issueBan(app, {
-                          player,
-                          moderator: request.user!,
-                          reason,
-                          until: until !== null ? new Date(until) : null,
-                      })
-                    : null;
-        } catch (err) {
-            app.log.error(
-                {
-                    err,
-                    moderator: request.user!.id.toString(),
-                    player: player.id.toString(),
-                    pixels: outcome.pixels,
-                    removed: outcome.removed,
-                },
-                "canvas.rollback_ban_failed",
-            );
-
-            throw err;
         }
 
         app.log.warn(

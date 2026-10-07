@@ -85,12 +85,38 @@ export class DiscordWebhook {
         // than a crash - callers still get a resolved promise to `.catch` on.
         if (!this.url) return;
 
-        return fetch(this.url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ embeds: [embed] }),
-        });
+        /* Bounded, and judged by its status. Every caller fires this and
+         * forgets it, so a hung Discord used to hold a socket open forever
+         * and a 4xx/429 resolved like a success - the audit post was lost
+         * with nothing in the log. A rejection here reaches the callers'
+         * `.catch`; one retry honours a 429's own `retry_after`. */
+        for (let attempt = 0; ; attempt++) {
+            const response = await fetch(this.url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ embeds: [embed] }),
+                signal: AbortSignal.timeout(DiscordWebhook.timeoutMs),
+            });
+
+            if (response.ok) return response;
+
+            if (response.status === 429 && attempt === 0) {
+                const body = (await response.json().catch(() => null)) as {
+                    retry_after?: number;
+                } | null;
+                const waitMs = Math.min(
+                    Math.max((body?.retry_after ?? 1) * 1000, 0),
+                    DiscordWebhook.timeoutMs,
+                );
+                await Bun.sleep(waitMs);
+                continue;
+            }
+
+            throw new Error(`webhook answered ${response.status}`);
+        }
     }
+
+    private static readonly timeoutMs = 10_000;
 
     async ping() {
         const response = await fetch(this.url);

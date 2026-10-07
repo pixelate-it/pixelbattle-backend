@@ -7,6 +7,10 @@ import { UserRole } from "../entity";
 import { notifyRoleChange } from "../notify";
 import { serializeProfile } from "./serialize";
 import { limit } from "@core/rate-limit";
+import { SerialQueue } from "@utils";
+
+// See the handler.
+const roleChanges = new SerialQueue();
 
 /** Every grantable role - the reserved gap between `User` and `Academy` excluded. */
 const GRANTABLE_ROLES = [
@@ -71,21 +75,41 @@ export const patchRole: RouteOptions<
             throw new NotAllowedError(request.params.id);
 
         const { role } = request.body;
+        const { users } = request.server.repository;
+        const caller = request.user!.id;
 
-        const target = await request.server.repository.users.findById(id);
-        if (!target) throw new EntityNotFoundError("user");
+        /* One role change at a time, with the caller's own role read again
+         * inside the turn. `request.user` was read by `bindUser` before any of
+         * this, so two Admins demoting each other at the same moment each
+         * passed as an Admin, both writes landed, and nobody was left who
+         * could undo it short of editing the database. Serialised in memory
+         * because there is one process; the re-read sees the other change,
+         * since every write goes through the same repository cache. */
+        const outcome = await roleChanges.run(async () => {
+            const self = await users.findById(caller);
+            if (!self || self.role < UserRole.Admin)
+                throw new NotEnoughPrivilegesError(UserRole.Admin);
 
-        if (target.role === role) {
+            const target = await users.findById(id);
+            if (!target) throw new EntityNotFoundError("user");
+
+            if (target.role === role) return { user: target, changed: false };
+
+            const updated = await users.updateOne({ id }, { role });
+            if (!updated) throw new EntityNotFoundError("user");
+
+            return { user: updated, changed: true };
+        });
+
+        if (!outcome.changed) {
             return response
                 .code(200)
-                .send(await serializeProfile(request.server, target, false));
+                .send(
+                    await serializeProfile(request.server, outcome.user, false),
+                );
         }
 
-        const updated = await request.server.repository.users.updateOne(
-            { id },
-            { role },
-        );
-        if (!updated) throw new EntityNotFoundError("user");
+        const updated = outcome.user;
 
         notifyRoleChange(id, role);
 

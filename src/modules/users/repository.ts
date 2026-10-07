@@ -115,6 +115,48 @@ export class UserRepository extends BaseRepository<
     }
 
     /**
+     * Takes a user out of a tag, unless they own it - decided under the tag
+     * row's lock.
+     *
+     * `removeMember` used to test ownership against a tag row read earlier and
+     * then clear the membership in a separate statement, so a transfer to this
+     * user landing in between made them the owner of a tag they were no
+     * longer in: free to join another while still administering this one.
+     * `TagRepository.transferOwnership` takes the same row lock first, so the
+     * two are ordered, and each reads the other's outcome once it has the
+     * lock.
+     */
+    async leaveTag(
+        user: bigint,
+        tag: bigint,
+    ): Promise<MongoUser | "owner" | null> {
+        const result = await this.db.transaction().execute(async (trx) => {
+            const locked = await trx
+                .selectFrom("tags")
+                .select("owner")
+                .where("id", "=", tag)
+                .forUpdate()
+                .executeTakeFirst();
+
+            if (locked?.owner === user) return "owner" as const;
+
+            return (
+                (await trx
+                    .updateTable("users")
+                    .set({ tag: null })
+                    .where("id", "=", user)
+                    .where("tag", "=", tag)
+                    .returningAll()
+                    .executeTakeFirst()) ?? null
+            );
+        });
+
+        if (result === "owner" || result === null) return result;
+
+        return this.swapCache(result);
+    }
+
+    /**
      * `GET /users/search` is public - projected the same way `GET
      * /moderators` is, rather than handing back `findMany`'s `selectAll()`
      * rows (`banned`, `badges`, `avatar`, `tag` included) to anyone who asks.
