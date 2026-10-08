@@ -3,7 +3,8 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
 import { NotAllowedError } from "@modules/bans/errors";
 import { UserRole } from "@modules/users";
-import { requireTag, SNOWFLAKE_PARAM } from "../types";
+import { requireTag } from "../types";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 import { removeMember } from "../service";
 import { limit } from "@core/rate-limit";
 

@@ -120,4 +120,60 @@ describe("DiscordWebhook.send", () => {
         const [embed] = JSON.parse(sentBody!).embeds;
         expect(embed.fields[0].value).toBe("ID: `1`\nНик: `ev'il`");
     });
+
+    /* Every caller swallows the rejection, so this line is the only trace. */
+    test("logs a failed post and still rejects", async () => {
+        const { DiscordWebhook, safe } = await import("./discord");
+
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = (async () =>
+            new Response(null, { status: 401 })) as unknown as typeof fetch;
+
+        const logged: string[] = [];
+        DiscordWebhook.useLogger({ error: (_, msg) => logged.push(msg) });
+
+        try {
+            await expect(
+                new DiscordWebhook("https://discord.test/webhook").send({
+                    title: safe`x`,
+                }),
+            ).rejects.toThrow("webhook answered 401");
+        } finally {
+            globalThis.fetch = originalFetch;
+            DiscordWebhook.useLogger(null);
+        }
+
+        expect(logged).toEqual(["webhook.send_failed"]);
+    });
+
+    /* Regression: Bun's fetch error carries the URL as an enumerable `path`,
+     * and a webhook's URL is its token - logged whole, it went into the log. */
+    test("keeps the webhook's URL out of the log", async () => {
+        const { DiscordWebhook, safe } = await import("./discord");
+        const url = "https://discord.test/api/webhooks/1/SECRET-TOKEN";
+
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = (async () => {
+            throw Object.assign(new Error(`Unable to connect to ${url}`), {
+                code: "ConnectionRefused",
+                path: url,
+            });
+        }) as unknown as typeof fetch;
+
+        const logged: object[] = [];
+        DiscordWebhook.useLogger({ error: (obj) => logged.push(obj) });
+
+        try {
+            await expect(
+                new DiscordWebhook(url).send({ title: safe`x` }),
+            ).rejects.toThrow();
+        } finally {
+            globalThis.fetch = originalFetch;
+            DiscordWebhook.useLogger(null);
+        }
+
+        expect(logged).toHaveLength(1);
+        expect(JSON.stringify(logged)).not.toContain("SECRET-TOKEN");
+        expect(JSON.stringify(logged)).toContain("ConnectionRefused");
+    });
 });

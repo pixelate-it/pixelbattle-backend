@@ -30,21 +30,24 @@ function makeRequest({
                     findOwnedBy: async () => null,
                     findByName: async () => (nameTaken ? { id: 3n } : null),
                     lastDisbandedBy: async () => disbandedAt,
-                    create: async () => {
+                    found: async () => {
                         created = true;
                         return {
-                            id: 2n,
-                            name: "void",
-                            owner: 1n,
-                            creator: 1n,
-                            joinMode: 0,
-                            color: null,
-                            memberCount: 1,
-                            disbandedAt: null,
+                            tag: {
+                                id: 2n,
+                                name: "void",
+                                owner: 1n,
+                                creator: 1n,
+                                joinMode: 0,
+                                color: null,
+                                memberCount: 1,
+                                disbandedAt: null,
+                            },
+                            founder: { id: 1n, role, tag: 2n },
                         };
                     },
                 },
-                users: { updateOne: async () => ({}) },
+                users: { invalidate() {} },
             },
         },
     };

@@ -6,3 +6,12 @@ tsconfig.tsbuildinfo
 
 src/proto/*
 !src/proto/index.ts
+
+# Secrets and data: the Dockerfile copies selectively, so none of these reach
+# an image layer, but the build context is still shipped to the daemon whole.
+.env
+*.pem
+/recordings
+/avatars
+*.mltn
+/review

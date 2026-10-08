@@ -91,9 +91,16 @@ export const post: RouteOptions<
             if (Date.now() < until) throw new TagDisbandCooldownError(until);
         }
 
-        let tag;
+        let founded;
         try {
-            tag = await request.server.repository.tags.create({
+            /* The insert and the founder's move are one transaction. `user.tag`
+             * above was read before any of this, and a join of the founder's
+             * own landing in between (a public tag, or an owner accepting
+             * their request) made them a member of two tags as far as the
+             * other tag's count was concerned. The move is conditioned on no
+             * tag at all and rolls the insert back when it misses - see
+             * `TagRepository.found` for why that is not a delete afterwards. */
+            founded = await request.server.repository.tags.found({
                 name,
                 creator: user.id,
                 joinMode,
@@ -122,13 +129,13 @@ export const post: RouteOptions<
             throw err;
         }
 
-        /* memberCount was created as 1 for the founder, so this write only has
-         * to move the user. Unconditional `tag` filter is safe: nothing else
-         * can have joined a tag that did not exist a moment ago. */
-        await request.server.repository.users.updateOne(
-            { id: user.id },
-            { tag: tag.id },
-        );
+        if (!founded) throw new AlreadyInTagError();
+
+        const { tag, founder } = founded;
+
+        /* The founder's row changed outside UserRepository, so its cached
+         * copy - the one `request.user` came from - is dropped here. */
+        request.server.repository.users.invalidate([user, founder]);
 
         request.server.log.info(
             { tag: tag.id.toString(), name, owner: user.id.toString() },

@@ -9,23 +9,12 @@ export class GoogleAuthHelper extends AuthHelper<GoogleUser> {
         return "/userinfo";
     }
 
-    protected getAuthHeaders(): Record<string, string> {
-        return {
-            "Content-Type": "application/json",
-        };
-    }
-
-    async getUserInfo(token: Token): Promise<GoogleUser> {
-        const url = new URL(`${this.API_URL}${this.getUserInfoEndpoint()}`);
-        url.searchParams.append("access_token", token.access_token);
-
-        const response = await fetch(url.toString(), {
-            method: "GET",
-            headers: this.getAuthHeaders(),
-        });
-
-        const data = (await response.json()) as GoogleUser;
-        this.userId = data.id;
-        return data;
+    /* In a header, like every other provider, rather than `?access_token=`
+     * on the URL: Bun puts a failed fetch's URL on the error it throws, and
+     * the callback logs that error whole - the token went into the log with
+     * it. Nothing here overrides `getUserInfo` either, so the base class'
+     * status and account-id checks apply to Google too. */
+    protected getAuthHeaders(token: Token): Record<string, string> {
+        return { Authorization: `Bearer ${token.access_token}` };
     }
 }

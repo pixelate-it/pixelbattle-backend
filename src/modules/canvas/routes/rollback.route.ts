@@ -2,16 +2,22 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { config } from "@core/config";
 import { RollbackBanDurationError, RollbackUnavailableError } from "../errors";
-import { EntityNotFoundError } from "@core/errors/api";
-import { InvalidDateError, NotAllowedError } from "@modules/bans/errors";
+import { ApiError, EntityNotFoundError } from "@core/errors/api";
+import {
+    AlreadyBannedError,
+    InvalidDateError,
+    NotAllowedError,
+} from "@modules/bans/errors";
 import { EndedError } from "@modules/game/errors";
 // Leaf import - see the note in operations/pixel.op.ts.
 import { GameStatus } from "@modules/game";
 import { MAX_TIMESTAMP } from "@modules/game/entity";
 import { issueBan, liveBan } from "@modules/bans";
+import type { MongoBan } from "@modules/bans/entity";
 import { getIpAddress, webhook } from "@utils";
 import { revertPixels } from "../revert";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -45,12 +51,7 @@ export const rollback: RouteOptions<
             required: ["id", "hours", "apply"],
             additionalProperties: false,
             properties: {
-                id: {
-                    type: "string",
-                    minLength: 16,
-                    maxLength: 20,
-                    pattern: "^[1-9][0-9]*$",
-                },
+                id: SNOWFLAKE_PARAM,
                 hours: {
                     type: "number",
                     exclusiveMinimum: 0,
@@ -121,22 +122,97 @@ export const rollback: RouteOptions<
 
         const since = Date.now() - hours * HOUR_MS;
 
-        const outcome = await revertPixels(
-            app,
-            player.id,
-            since,
-            filename,
-            apply,
-            /* The recording is rewritten without their work rather than
-             * having the repair appended on top of it. An append leaves the
-             * placements in the log forever, and everything downstream reads
-             * the log: the heat map stayed lit where the canvas had been
-             * cleared, and the season aggregation went on crediting a banned
-             * account with its pixels, its tag's share, and its achievements.
-             * The file this replaces is kept beside it - see
-             * `RecordingService.compact` for what that costs. */
-            { compact: true },
-        );
+        /* Banned before the revert, not after it. The replay and the rewrite
+         * take seconds on a busy season and minutes on a large one, and the
+         * player goes on placing throughout - placements `revertPixels`
+         * deliberately keeps, since it cannot tell them from a player
+         * repairing the damage. Issued afterwards, the ban also used the
+         * `until` validated before all of that, so a short one could be
+         * created already expired and be swept a minute later: the moderator
+         * read "banned" off a player who was not. */
+        let issued: MongoBan | null = null;
+        /* The live ban that made this call skip issuing one. Reported rather
+         * than folded into `ban: null`: a retry after a revert that failed
+         * finds the ban the first attempt issued, and "no ban" was then what
+         * the response and the webhook said about a player who had one. */
+        let existing: MongoBan | null = null;
+        if (ban && apply) {
+            /* Whether the player is under a ban *now*, by the ban itself
+             * rather than `player.banned`, which still names an expired ban
+             * until the sweep clears it. An existing live ban stands; the
+             * rollback goes ahead either way. */
+            existing = await liveBan(app, player);
+            if (!existing) {
+                issued = await issueBan(app, {
+                    player,
+                    moderator: request.user!,
+                    reason,
+                    until: until !== null ? new Date(until) : null,
+                }).catch((err) => {
+                    if (err instanceof AlreadyBannedError) return null;
+                    throw err;
+                });
+
+                // Lost to a concurrent ban: that one is the live ban now.
+                if (!issued)
+                    existing = await app.repository.bans.findActiveByPlayer(
+                        player.id,
+                    );
+            }
+        }
+
+        let outcome: Awaited<ReturnType<typeof revertPixels>>;
+        try {
+            outcome = await revertPixels(
+                app,
+                player.id,
+                since,
+                filename,
+                apply,
+                /* The recording is rewritten without their work rather than
+                 * having the repair appended on top of it. An append leaves
+                 * the placements in the log forever, and everything downstream
+                 * reads the log: the heat map stayed lit where the canvas had
+                 * been cleared, and the season aggregation went on crediting a
+                 * banned account with its pixels, its tag's share, and its
+                 * achievements. The file this replaces is kept beside it - see
+                 * `RecordingService.compact` for what that costs. */
+                { compact: true },
+            );
+        } catch (err) {
+            /* The ban above already landed - sessions revoked, webhook
+             * posted. The error this still throws is real (nothing was
+             * reverted), but without a line naming the ban a moderator seeing
+             * only the error cannot tell this from a request that did nothing
+             * at all. */
+            if (issued) {
+                /* And said to the caller, on the error itself: the status and
+                 * the code stay the revert's own, but `details.ban` tells the
+                 * moderator the player is banned and only the revert needs
+                 * doing again. A 500's details are masked by the error
+                 * handler, so this reaches only a refusal. */
+                if (err instanceof ApiError)
+                    err.data = {
+                        ...err.data,
+                        ban: {
+                            id: issued.id.toString(),
+                            until: issued.until?.getTime() ?? null,
+                        },
+                    };
+
+                app.log.error(
+                    {
+                        err,
+                        moderator: request.user!.id.toString(),
+                        player: player.id.toString(),
+                        ban: issued.id.toString(),
+                    },
+                    "canvas.rollback_failed_after_ban",
+                );
+            }
+
+            throw err;
+        }
 
         if (!outcome.applied) {
             return response.code(200).send({
@@ -145,49 +221,6 @@ export const rollback: RouteOptions<
                 pixels: outcome.pixels,
                 user: player.id,
             });
-        }
-
-        /* The revert above already applied - the canvas was written and, with
-         * `compact: true`, the recording was already rewritten. A failure
-         * here must not read to the caller or the log as "nothing happened":
-         * the 500 this still throws is real (the ban genuinely was not
-         * issued), but without a line naming that the revert already landed,
-         * a moderator seeing only a 500 has no way to tell the canvas apart
-         * from one that was never touched, and might retry a rollback whose
-         * archive has already been compacted. */
-        let issued: Awaited<ReturnType<typeof issueBan>> | null;
-        try {
-            /* Whether the player is under a ban *now*, read after the revert
-             * rather than from the row fetched before it - the replay can take
-             * seconds - and by the ban itself rather than `player.banned`,
-             * which still names an expired ban until the sweep clears it. That
-             * pointer alone skipped the ban here, and the sweep then freed the
-             * player the moderator had just asked to ban. */
-            const fresh = ban
-                ? await app.repository.users.findById(player.id)
-                : null;
-            issued =
-                fresh && !(await liveBan(app, fresh))
-                    ? await issueBan(app, {
-                          player,
-                          moderator: request.user!,
-                          reason,
-                          until: until !== null ? new Date(until) : null,
-                      })
-                    : null;
-        } catch (err) {
-            app.log.error(
-                {
-                    err,
-                    moderator: request.user!.id.toString(),
-                    player: player.id.toString(),
-                    pixels: outcome.pixels,
-                    removed: outcome.removed,
-                },
-                "canvas.rollback_ban_failed",
-            );
-
-            throw err;
         }
 
         app.log.warn(
@@ -204,6 +237,7 @@ export const rollback: RouteOptions<
                  * and every reader of it still will too. */
                 removed: outcome.removed,
                 banned: issued !== null,
+                existingBan: existing?.id.toString() ?? null,
                 ip: getIpAddress(request),
             },
             "canvas.rollback",
@@ -216,6 +250,7 @@ export const rollback: RouteOptions<
                 hours,
                 pixels: outcome.pixels,
                 ban: issued,
+                existingBan: existing,
                 archived: outcome.removed !== null,
             })
             .catch(() => {});
@@ -226,6 +261,10 @@ export const rollback: RouteOptions<
             pixels: outcome.pixels,
             user: player.id,
             ban: issued,
+            /* The live ban that was already in place when `ban` was asked
+             * for, so this call issued none - an earlier attempt's, or
+             * another moderator's. Null when no ban was asked for. */
+            existingBan: existing,
             /* Whether the archive itself was actually rewritten, not just the
              * live canvas - `outcome.removed === null` is the same degraded,
              * append-only-log outcome the warn above already names. Surfaced

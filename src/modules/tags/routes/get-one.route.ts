@@ -1,7 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
-import { SNOWFLAKE_PARAM } from "../types";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 import { TagDisbandedError } from "../errors";
 import { TagJoinMode } from "../entity";
 import { reconcileMembers } from "../service";

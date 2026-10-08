@@ -200,6 +200,28 @@ export function disposeLifecycleTimers() {
     ipLockout.dispose();
 }
 
+/* Every operation dispatched and not yet settled, across all connections. */
+const inFlight = new Set<Promise<unknown>>();
+
+/**
+ * Waits for the operations already dispatched to finish, up to `timeoutMs`.
+ *
+ * For a shutdown. Stopping the server drops the sockets but not the handlers
+ * they had queued, and a placement awaiting `authorize()`'s database round
+ * trip resumed after the canvas' final sync had run: written to the canvas,
+ * never flushed, and the player told nothing because the socket was gone. The
+ * websocket plugin closes before the canvas one, so waiting here is what puts
+ * those writes ahead of the final flush.
+ */
+export async function drainOperations(timeoutMs: number) {
+    if (!inFlight.size) return;
+
+    await Promise.race([
+        Promise.allSettled([...inFlight]),
+        Bun.sleep(timeoutMs),
+    ]);
+}
+
 /**
  * The optional persistence layer for `ipLockout`, wired up by
  * `attachLockoutStore` from the `websocket` plugin's boot (only when
@@ -814,6 +836,13 @@ export function handleEnvelope(
         // Queued behind this connection's own operations rather than fired
         // standalone - see SocketState.pending's doc comment for why.
         const dispatched = state.pending.run(runOperation);
+
+        // See `drainOperations`.
+        inFlight.add(dispatched);
+        void dispatched.then(
+            () => inFlight.delete(dispatched),
+            () => inFlight.delete(dispatched),
+        );
 
         if (shouldRotate)
             dispatched.finally(() =>

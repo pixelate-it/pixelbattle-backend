@@ -21,7 +21,33 @@ import {
     type BehaviorAccumulator,
     type LiveSprtFlags,
 } from "./behavior";
-import { Heatmap } from "./heatmap";
+import { Heatmap, type HeatmapSnapshot } from "./heatmap";
+
+/** Who holds one contested pixel - see `LiveStats.ownership`. */
+interface PixelOwnership {
+    owner: bigint;
+    previousOwner: bigint;
+    takenAt: number;
+}
+
+/** What `LiveStats.capture` hands back. Opaque to everyone but `restore`. */
+export interface LiveSnapshot {
+    placed: Map<bigint, number>;
+    behavior: Map<bigint, BehaviorAccumulator>;
+    ownership: Map<number, PixelOwnership>;
+    game: bigint | null;
+    heat: HeatmapSnapshot;
+    seeding: Promise<void> | null;
+}
+
+/** What one `seed()` replay rebuilt, before it is folded into the live maps. */
+interface SeedResult {
+    game: bigint;
+    counts: Map<bigint, number>;
+    behavior: Map<bigint, BehaviorAccumulator>;
+    ownership: Map<number, PixelOwnership>;
+    heat: Heatmap;
+}
 
 export interface LiveStanding {
     user: bigint;
@@ -50,6 +76,46 @@ export interface LiveBehavior {
 /* Sentinel for "no owner" in `LiveStats`' own ownership map - a real author
  * is a snowflake, which is never 0. Same convention as aggregate.ts. */
 const NONE = 0n;
+
+/**
+ * Moves one pixel to `author` in `ownership` and says whether that was a
+ * reclaim. The one spelling of the rule for the live path and `seed()`'s
+ * replay, which used to keep a copy each - and drifted: the replay stopped
+ * moving ownership for a mode's pixels, so after a restart a player painting
+ * back over a mode's blot read as reclaiming it from whoever held it before
+ * the mode.
+ *
+ * Runs for every write whoever made it, as aggregate.ts's `own()` does: a
+ * later placement's reclaim check only means something if this map agrees
+ * with the canvas. `NONE` for a write attributed to nobody.
+ */
+function transferOwnership(
+    ownership: Map<number, PixelOwnership>,
+    author: bigint,
+    id: number,
+    takenAt: number,
+): { reclaimed: boolean; oldTakenAt: number } {
+    const previous = ownership.get(id);
+    const oldOwner = previous?.owner ?? NONE;
+    const oldPreviousOwner = previous?.previousOwner ?? NONE;
+    const oldTakenAt = previous?.takenAt ?? 0;
+
+    /* Same rule as aggregate.ts's reclaim detection: a different real author
+     * has to have held the pixel in between, or this is not a reclaim - just
+     * an ordinary placement, or a mod fill everyone repainting over would
+     * otherwise be flagged for. */
+    const reclaimed =
+        author !== oldOwner &&
+        author === oldPreviousOwner &&
+        oldOwner !== NONE &&
+        !isSystemAuthor(oldOwner);
+
+    if (author !== oldOwner) {
+        ownership.set(id, { owner: author, previousOwner: oldOwner, takenAt });
+    }
+
+    return { reclaimed, oldTakenAt };
+}
 
 /**
  * Reads every number here off `acc` alone, deliberately - not off the
@@ -119,10 +185,7 @@ export class LiveStats {
      * special handling across a resize - the coordinate it names does not
      * move, only where the canvas' own rectangle sits does.
      */
-    private ownership = new Map<
-        number,
-        { owner: bigint; previousOwner: bigint; takenAt: number }
-    >();
+    private ownership = new Map<number, PixelOwnership>();
 
     /** Per-pixel placement counts for the running season. */
     public readonly heat = new Heatmap();
@@ -131,6 +194,21 @@ export class LiveStats {
     private game: bigint | null = null;
 
     private seeding: Promise<void> | null = null;
+
+    /**
+     * A replay that finished after its season was reset away, kept for
+     * `restore` in case the reset was a season start that is about to fail.
+     * Dropped by the next `reset`, so a start that succeeds holds it only
+     * until the season after.
+     */
+    private orphan: SeedResult | null = null;
+
+    /**
+     * The season the last `capture()` was taken of, while a start that may
+     * still `restore()` it is in flight - see `settle()`. A replay of any
+     * other season that is no longer live has nowhere to go back to.
+     */
+    private restorable: bigint | null = null;
 
     /**
      * The ownership bookkeeping shared by every canvas write, authored or
@@ -148,31 +226,7 @@ export class LiveStats {
         y: number,
         at: number,
     ): { reclaimed: boolean; oldTakenAt: number } {
-        const id = pack(x, y);
-        const previous = this.ownership.get(id);
-        const oldOwner = previous?.owner ?? NONE;
-        const oldPreviousOwner = previous?.previousOwner ?? NONE;
-        const oldTakenAt = previous?.takenAt ?? 0;
-
-        /* Same rule as aggregate.ts's reclaim detection: a different real
-         * author has to have held the pixel in between, or this is not a
-         * reclaim - just an ordinary placement, or a mod fill everyone
-         * repainting over would otherwise be flagged for. */
-        const reclaimed =
-            author !== oldOwner &&
-            author === oldPreviousOwner &&
-            oldOwner !== NONE &&
-            !isSystemAuthor(oldOwner);
-
-        if (author !== oldOwner) {
-            this.ownership.set(id, {
-                owner: author,
-                previousOwner: oldOwner,
-                takenAt: at,
-            });
-        }
-
-        return { reclaimed, oldTakenAt };
+        return transferOwnership(this.ownership, author, pack(x, y), at);
     }
 
     /**
@@ -274,6 +328,9 @@ export class LiveStats {
         const flagged: ({ user: bigint } & LiveBehavior)[] = [];
 
         for (const [user, acc] of this.behavior) {
+            // Not a player - see `standings()`.
+            if (isSystemAuthor(user)) continue;
+
             const behavior = finalizeBehavior(acc);
             if (
                 behavior.sprt.reclaimRate === "suspicious" ||
@@ -321,6 +378,63 @@ export class LiveStats {
         );
     }
 
+    /**
+     * Everything `reset` is about to drop, for `restore` to put back when a
+     * season start fails.
+     *
+     * References, not copies: `reset` swaps in fresh maps and a fresh heat
+     * array rather than clearing these, so nothing writes to them afterwards.
+     */
+    public capture(): LiveSnapshot {
+        this.restorable = this.game;
+
+        return {
+            placed: this.placed,
+            behavior: this.behavior,
+            ownership: this.ownership,
+            game: this.game,
+            heat: this.heat.capture(),
+            seeding: this.seeding,
+        };
+    }
+
+    public restore(snapshot: LiveSnapshot) {
+        this.placed = snapshot.placed;
+        this.behavior = snapshot.behavior;
+        this.ownership = snapshot.ownership;
+        this.game = snapshot.game;
+        /* The snapshot's own promise. A replay the reset interrupted never
+         * quits - it runs to its end and then looks at which season is live -
+         * so one still running finds its season back and merges into these
+         * maps, and one that already finished parked its result below. Either
+         * way it is settled for this season, and a later `seed()` handed the
+         * promise is right to skip. */
+        this.seeding = snapshot.seeding;
+        this.heat.restore(snapshot.heat);
+
+        if (this.orphan && this.orphan.game === snapshot.game) {
+            this.merge(this.orphan);
+        }
+        this.orphan = null;
+        this.restorable = null;
+    }
+
+    /**
+     * The season start that took a `capture()` has gone through, so the
+     * snapshot will never be restored.
+     *
+     * Drops a replay result parked for it, and tells a replay of that season
+     * still running to stop. Both used to outlive the start for a whole
+     * season: the parked result is the old season's behaviour and ownership
+     * maps plus its heat array, and the replay itself ran on to the end of
+     * the old recording - seconds of CPU in the new season's busiest moments,
+     * for a result nothing would ever read.
+     */
+    public settle() {
+        this.restorable = null;
+        this.orphan = null;
+    }
+
     /** Drops everything, for a season that has just started. */
     public reset(
         game: bigint | null,
@@ -334,6 +448,7 @@ export class LiveStats {
         this.ownership = new Map();
         this.game = game;
         this.seeding = null;
+        this.orphan = null;
         this.heat.reset(width, height, minX, minY);
     }
 
@@ -352,45 +467,48 @@ export class LiveStats {
         game: bigint,
         filename: string,
         size: { width: number; height: number; minX: number; minY: number },
+        /* How far the recording reached when this was called - the caller
+         * reads `RecordingService.length` in the same turn. Everything past it
+         * was flushed after the `reset()` below, so `record()` and
+         * `recordWindow()` have already counted it live; replayed to EOF as
+         * well, a boot whose replay outlasted a flush counted those
+         * placements and that heat window twice for the rest of the season. */
+        end?: number,
     ): Promise<void> {
         if (this.game === game && this.seeding) return this.seeding;
 
         this.reset(game, size.width, size.height, size.minX, size.minY);
 
         this.seeding = (async () => {
+            /* Everything the replay rebuilds goes into structures of its own,
+             * heat map included, and only reaches the live ones in `merge`.
+             *
+             * Nobody awaits `seed()` - `StatsService.create()` fires it with
+             * `void` - so it runs for as long as the recording takes while the
+             * rest of the server carries on, and a season start can `reset()`
+             * underneath it. Writing straight into `this.heat` put the old
+             * season's pixels on the new one's map; quitting at the next chunk
+             * instead, which is what replaced that, lost the replay outright
+             * when the start then failed and `restore()` put the old season
+             * back - its standings and SPRT signals short of every placement
+             * before the boot, with nothing left to reseed them. Kept apart,
+             * the replay can simply finish and decide at the end. */
             const counts = new Map<bigint, number>();
             const behavior = new Map<bigint, BehaviorAccumulator>();
-            const ownership = new Map<
-                number,
-                { owner: bigint; previousOwner: bigint; takenAt: number }
-            >();
+            const ownership = new Map<number, PixelOwnership>();
+            const heat = new Heatmap();
+            heat.reset(size.width, size.height, size.minX, size.minY);
 
             for await (const event of readRecordingEvents(
                 recordingPath(filename),
+                end !== undefined ? { end } : undefined,
             )) {
-                /* Abandon the replay the moment it stops describing the season
-                 * this mirror is holding.
-                 *
-                 * Nobody awaits `seed()` - `StatsService.create()` fires it with
-                 * `void` - so it runs for as long as the recording takes while
-                 * the rest of the server carries on. `reset()` is what a season
-                 * start calls, and it swaps out all four structures below
-                 * synchronously; it cannot cancel this loop, and until this
-                 * check existed it did not need to. The replay went on writing
-                 * the *old* season's pixels into `this.heat` (which
-                 * `GET /heatmap.png` is serving for the new one) and then merged
-                 * every old player's counts, behaviour accumulators and pixel
-                 * ownership into the new season's maps - wrong standings, wrong
-                 * SPRT triage, wrong heat map, for the whole of the new season's
-                 * run.
-                 *
-                 * Once per chunk is exactly enough: `reset()` is synchronous, so
-                 * the only place it can land is an await, and the only await in
-                 * here is this loop's own. */
-                if (this.game !== game) return;
+                /* Reset away, and no start in flight that could put this
+                 * season back: nothing will ever read what this builds. */
+                if (this.game !== game && this.restorable !== game) return;
 
                 if (event.type === "resize") {
-                    this.heat.resize(
+                    heat.resize(
                         event.width,
                         event.height,
                         event.minX,
@@ -402,24 +520,44 @@ export class LiveStats {
                 if (event.type !== "delta") continue;
 
                 for (const pixel of event.changes) {
-                    if (pixel.x != null && pixel.y != null)
-                        this.heat.record(pixel.x, pixel.y);
-                    if (pixel.author == null) continue;
-
                     const author =
-                        typeof pixel.author === "number"
-                            ? BigInt(pixel.author)
-                            : pixel.author.toBigInt();
+                        pixel.author == null
+                            ? NONE
+                            : typeof pixel.author === "number"
+                              ? BigInt(pixel.author)
+                              : pixel.author.toBigInt();
 
-                    if (!author) continue;
+                    /* A mode's pixels are not a player's - `aggregate.ts` skips
+                     * them the same way. Counted here, a restart ranked the
+                     * mode first on the live board and handed its very regular
+                     * behaviour to the SPRT, which put it on the moderators'
+                     * flagged list. Ownership still moves for them below, as it
+                     * does live through `recordSystemWrite`. */
+                    const player = author !== NONE && !isSystemAuthor(author);
 
-                    counts.set(author, (counts.get(author) ?? 0) + 1);
+                    if (player)
+                        counts.set(author, (counts.get(author) ?? 0) + 1);
 
                     if (pixel.x == null || pixel.y == null) continue;
+
+                    heat.record(pixel.x, pixel.y);
 
                     // Mirrors record()'s own bookkeeping - see there for why
                     // each step happens where it does.
                     const at = pixelPlacedAt(event.at, pixel);
+
+                    /* NaN, not 0 - `at === null` means this specific ownership
+                     * change has no known time, and 0 (epoch) would otherwise
+                     * read as a real, ancient timestamp the next reclaim
+                     * subtracts against. */
+                    const { reclaimed, oldTakenAt } = transferOwnership(
+                        ownership,
+                        author,
+                        pack(pixel.x, pixel.y),
+                        at ?? NaN,
+                    );
+
+                    if (!player) continue;
 
                     let acc = behavior.get(author);
                     if (!acc) {
@@ -431,74 +569,65 @@ export class LiveStats {
                     recordInterval(acc, at);
                     recordTrajectory(acc, pixel.x, pixel.y);
 
-                    const id = pack(pixel.x, pixel.y);
-                    const previous = ownership.get(id);
-                    const oldOwner = previous?.owner ?? NONE;
-                    const oldPreviousOwner = previous?.previousOwner ?? NONE;
-                    const oldTakenAt = previous?.takenAt ?? 0;
-
-                    if (
-                        at !== null &&
-                        author !== oldOwner &&
-                        author === oldPreviousOwner &&
-                        oldOwner !== NONE &&
-                        !isSystemAuthor(oldOwner)
-                    ) {
-                        // oldTakenAt belongs to oldOwner's own acquisition -
-                        // NaN means this replay never learned when that
-                        // happened. Still a reclaim, just one whose latency
-                        // nothing here can compute.
+                    if (reclaimed && at !== null) {
+                        // oldTakenAt belongs to the previous owner's own
+                        // acquisition - NaN means this replay never learned
+                        // when that happened. Still a reclaim, just one whose
+                        // latency nothing here can compute.
                         recordReclaim(
                             acc,
                             Number.isNaN(oldTakenAt) ? null : at - oldTakenAt,
                         );
                     }
-
-                    if (author !== oldOwner) {
-                        ownership.set(id, {
-                            owner: author,
-                            previousOwner: oldOwner,
-                            /* NaN, not 0 - `at === null` means this specific
-                             * ownership change has no known time, and 0 (epoch)
-                             * would otherwise read as a real, ancient
-                             * timestamp the next reclaim subtracts against. */
-                            takenAt: at ?? NaN,
-                        });
-                    }
                 }
             }
 
-            /* And once more before any of it is published. The loop can finish
-             * on its last chunk in the same turn a season start lands, so the
-             * per-chunk check above never gets to see it. */
-            if (this.game !== game) return;
+            const result = { game, counts, behavior, ownership, heat };
 
-            /* Merge rather than replace: placements landing while the replay
-             * ran are already in `this.placed` and must not be dropped. */
-            for (const [author, count] of counts) {
-                this.placed.set(author, (this.placed.get(author) ?? 0) + count);
+            /* Another season is live: a start reset this one away while the
+             * replay ran. Parked rather than dropped while that start can
+             * still fail, for `restore` to fold in if this season comes back;
+             * dropped once it has gone through (`settle`). */
+            if (this.game !== game) {
+                if (this.restorable === game) this.orphan = result;
+                return;
             }
 
-            /* Behaviour and ownership do not get the same additive merge -
-             * an accumulator is not a counter, and correctly combining two
-             * of them (Welford's parallel-variance formula, extended to the
-             * trajectory covariance too) is real enough machinery that it is
-             * not worth it for what this buys: the replay's version simply
-             * wins for any author or pixel it touched. The gap this leaves is
-             * narrow and one-sided - only a placement landing in the few
-             * hundred milliseconds a boot's replay takes, for an author or
-             * pixel the replay also covers, has its contribution to these
-             * two maps (not to `placed`, which stays exact) quietly
-             * overwritten rather than merged in. */
-            for (const [author, acc] of behavior) {
-                this.behavior.set(author, acc);
-            }
-            for (const [id, state] of ownership) {
-                this.ownership.set(id, state);
-            }
+            this.merge(result);
         })();
 
         return this.seeding;
+    }
+
+    /** Folds a finished replay into the live maps of its season. */
+    private merge({ counts, behavior, ownership, heat }: SeedResult) {
+        /* Merge rather than replace: placements landing while the replay
+         * ran are already in `this.placed` and must not be dropped. The heat
+         * map adds up the same way - live flush windows were counted into it
+         * meanwhile, and the replay's own stop at `end` is what keeps the two
+         * from counting one window twice. */
+        for (const [author, count] of counts) {
+            this.placed.set(author, (this.placed.get(author) ?? 0) + count);
+        }
+        this.heat.add(heat.cells());
+
+        /* Behaviour and ownership do not get the same additive merge -
+         * an accumulator is not a counter, and correctly combining two
+         * of them (Welford's parallel-variance formula, extended to the
+         * trajectory covariance too) is real enough machinery that it is
+         * not worth it for what this buys: the replay's version simply
+         * wins for any author or pixel it touched. The gap this leaves is
+         * narrow and one-sided - only a placement landing in the few
+         * hundred milliseconds a boot's replay takes, for an author or
+         * pixel the replay also covers, has its contribution to these
+         * two maps (not to `placed`, which stays exact) quietly
+         * overwritten rather than merged in. */
+        for (const [author, acc] of behavior) {
+            this.behavior.set(author, acc);
+        }
+        for (const [id, state] of ownership) {
+            this.ownership.set(id, state);
+        }
     }
 
     /**
@@ -512,13 +641,20 @@ export class LiveStats {
         const tags = new Map<bigint, bigint | null>();
 
         for (const meta of canvas.pixels.values()) {
-            if (meta.author === null) continue;
+            /* A mode's pixels belong to no player. `aggregate.ts` already
+             * skipped them, so the live board listed a system id the final
+             * one never would, and reshuffled when the season ended. */
+            if (meta.author === null || isSystemAuthor(meta.author)) continue;
 
             survived.set(meta.author, (survived.get(meta.author) ?? 0) + 1);
             tags.set(meta.author, meta.tag);
         }
 
-        const users = new Set([...this.placed.keys(), ...survived.keys()]);
+        const users = new Set(
+            [...this.placed.keys(), ...survived.keys()].filter(
+                (user) => !isSystemAuthor(user),
+            ),
+        );
         const rows: LiveStanding[] = [];
 
         for (const user of users) {

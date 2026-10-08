@@ -4,6 +4,7 @@ import { EntityNotFoundError } from "@core/errors/api";
 import { NotAuthorizedError } from "@modules/auth/errors";
 import { serializeLifetime, serializeSeasonRow } from "./serialize";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 
 export const user: RouteOptions<
     Server,
@@ -20,15 +21,7 @@ export const user: RouteOptions<
             properties: {
                 // "me" mirrors the alias on GET /users/:id.
                 id: {
-                    oneOf: [
-                        { type: "string", const: "me" },
-                        {
-                            type: "string",
-                            minLength: 16,
-                            maxLength: 20,
-                            pattern: "^[1-9][0-9]*$",
-                        },
-                    ],
+                    oneOf: [{ type: "string", const: "me" }, SNOWFLAKE_PARAM],
                 },
             },
         },

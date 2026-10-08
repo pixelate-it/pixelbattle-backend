@@ -11,6 +11,7 @@ import { limit } from "@core/rate-limit";
 interface Body {
     config?: Record<string, unknown>;
     trialMs?: number;
+    resize?: boolean;
 }
 
 /**
@@ -61,6 +62,9 @@ export const enableMode: RouteOptions<
                     minimum: MIN_TRIAL_MS,
                     maximum: MAX_TRIAL_MS,
                 },
+                /* Required to switch on a mode that would resize the live
+                 * canvas the moment it starts - see `checkJoinSize`. */
+                resize: { type: "boolean" },
             },
         },
     },
@@ -74,6 +78,7 @@ export const enableMode: RouteOptions<
             request.body?.config,
             resolveModeConfigs,
             request.body?.trialMs,
+            request.body?.resize ?? false,
         );
 
         if (!game)

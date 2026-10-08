@@ -16,6 +16,23 @@ export class InvalidGameStateError extends ApiError {
     }
 }
 
+/**
+ * Switching a mode on would resize the live canvas the moment it starts, and
+ * the request did not say `"resize": true` - see `checkJoinSize`. Its own code
+ * rather than an `InvalidGameState`, so a client can say what to do about it
+ * instead of "this action is unavailable".
+ */
+export class ModeResizeRequiredError extends ApiError {
+    public statusCode = 409;
+    public message: string;
+
+    constructor(mode: string, message: string) {
+        super();
+        this.message = message;
+        this.data = { mode };
+    }
+}
+
 /** Schedule fields that pass the JSON schema but don't make sense together. */
 export class InvalidScheduleError extends ApiError {
     public statusCode = 400;

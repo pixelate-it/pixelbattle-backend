@@ -92,6 +92,8 @@ export class UserRepository extends BaseRepository<
      * different table.
      */
     async claimTagMembership(user: bigint, tag: bigint) {
+        const issuedAt = this.writeWatermark();
+
         const result = await this.db
             .updateTable("users")
             .set({ tag })
@@ -111,7 +113,54 @@ export class UserRepository extends BaseRepository<
 
         if (!result) return null;
 
-        return this.swapCache(result);
+        return this.settleWrite(result, issuedAt);
+    }
+
+    /**
+     * Takes a user out of a tag, unless they own it - decided under the tag
+     * row's lock.
+     *
+     * `removeMember` used to test ownership against a tag row read earlier and
+     * then clear the membership in a separate statement, so a transfer to this
+     * user landing in between made them the owner of a tag they were no
+     * longer in: free to join another while still administering this one.
+     * `TagRepository.transferOwnership` takes the same row lock first, so the
+     * two are ordered, and each reads the other's outcome once it has the
+     * lock.
+     */
+    async leaveTag(
+        user: bigint,
+        tag: bigint,
+    ): Promise<MongoUser | "owner" | null> {
+        const issuedAt = this.writeWatermark();
+
+        const result = await this.db.transaction().execute(async (trx) => {
+            const locked = await trx
+                .selectFrom("tags")
+                .select("owner")
+                .where("id", "=", tag)
+                /* NO KEY: still exclusive against transferOwnership's own
+                 * lock, but not against the KEY SHARE a join's users.tag
+                 * foreign-key check takes - those need not queue here. */
+                .forNoKeyUpdate()
+                .executeTakeFirst();
+
+            if (locked?.owner === user) return "owner" as const;
+
+            return (
+                (await trx
+                    .updateTable("users")
+                    .set({ tag: null })
+                    .where("id", "=", user)
+                    .where("tag", "=", tag)
+                    .returningAll()
+                    .executeTakeFirst()) ?? null
+            );
+        });
+
+        if (result === "owner" || result === null) return result;
+
+        return this.settleWrite(result, issuedAt);
     }
 
     /**

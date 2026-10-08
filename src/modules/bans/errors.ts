@@ -4,7 +4,8 @@ export class AlreadyBannedError extends ApiError {
     public statusCode = 400;
     public message = "User is already banned";
 
-    constructor(id: string, until: number) {
+    /** `until`: epoch ms the live ban ends, or null for a permanent one. */
+    constructor(id: string, until: number | null) {
         super();
         this.data = { id, until };
     }

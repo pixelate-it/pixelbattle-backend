@@ -9,7 +9,7 @@ import {
 import type { GameModeConfig } from "@modules/game/entity";
 import { decay } from "./effects/decay";
 import { infection } from "./effects/infection";
-import { inflation } from "./effects/inflation";
+import { inflation, onLadder, type InflationConfig } from "./effects/inflation";
 import { palette } from "./effects/palette";
 import type { GameMode } from "./types";
 
@@ -123,6 +123,37 @@ export function checkSeasonSize(
         );
 
     return null;
+}
+
+/**
+ * What switching `entry` on would do to a live canvas of this size, if it
+ * would change it at all - or null if it would not.
+ *
+ * `checkSeasonSize` covers a scheduled season, where the size is still free.
+ * A mode joining a running one goes through `onRecover` instead, and inflation
+ * there asks for `startSide` on any canvas its own steps could not have
+ * produced - which on a season that was never inflation's is every canvas, so
+ * one request cut the art down to a few pixels in the middle.
+ */
+export function checkJoinSize(
+    entry: GameModeConfig,
+    width: number,
+    height: number,
+): string | null {
+    if (entry.id !== "inflation") return null;
+
+    const config = entry.config as unknown as InflationConfig;
+
+    // Nothing to compare against - `onRecover` would have nothing to ask for.
+    if (typeof config.startSide !== "number") return null;
+
+    if (onLadder(config, width, height)) return null;
+
+    return (
+        `switching "inflation" on now resizes this ${width}x${height} canvas ` +
+        `to ${config.startSide}x${config.startSide} and destroys everything ` +
+        `outside it; confirm with "resize": true`
+    );
 }
 
 /**

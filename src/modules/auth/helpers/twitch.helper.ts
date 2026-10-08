@@ -22,6 +22,11 @@ export class TwitchAuthHelper extends AuthHelper<TwitchUser> {
         };
     }
 
+    // Helix wraps the account in a one-element `data` array.
+    protected accountId(data: unknown): unknown {
+        return (data as { data?: { id?: unknown }[] } | null)?.data?.[0]?.id;
+    }
+
     async getUserInfo(token: Token): Promise<TwitchUser> {
         const response = await super.getUserInfo(token);
         const data = response as unknown as { data: [TwitchUser] };

@@ -7,7 +7,9 @@ import { resolveModeConfigs } from "@modules/modes";
 import { GameStatus, MAX_TIMESTAMP } from "../entity";
 import type { GameEdit } from "../service";
 import { serializeGame } from "./serialize";
+import { assertNotPast } from "./past";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 
 interface Body {
     name?: string;
@@ -34,12 +36,7 @@ export const patch: RouteOptions<
                 id: {
                     oneOf: [
                         { type: "string", const: "current" },
-                        {
-                            type: "string",
-                            minLength: 16,
-                            maxLength: 20,
-                            pattern: "^[1-9][0-9]*$",
-                        },
+                        SNOWFLAKE_PARAM,
                     ],
                 },
             },
@@ -115,7 +112,10 @@ export const patch: RouteOptions<
 
         const changes: GameEdit = { ...rest };
         if (modes !== undefined) changes.modes = resolveModeConfigs(modes);
-        if (startsAt !== undefined) changes.startsAt = new Date(startsAt);
+        if (startsAt !== undefined) {
+            assertNotPast(startsAt);
+            changes.startsAt = new Date(startsAt);
+        }
         if (endsAt !== undefined)
             changes.endsAt = endsAt === null ? null : new Date(endsAt);
 

@@ -1,11 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import {
-    LIMIT_SCHEMA,
-    requireTag,
-    SKIP_SCHEMA,
-    SNOWFLAKE_PARAM,
-} from "../types";
+import { LIMIT_SCHEMA, requireTag, SKIP_SCHEMA } from "../types";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 import { limit } from "@core/rate-limit";
 
 export const members: RouteOptions<

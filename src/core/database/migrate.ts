@@ -12,7 +12,11 @@ import { createDatabase } from "./connection";
  * app does to itself on start.
  */
 async function main() {
-    const db = createDatabase(config.database, config.databasePool);
+    // No statement timeout: a migration's index build may legitimately be slow.
+    const db = createDatabase(config.database, {
+        ...config.databasePool,
+        statementTimeoutMs: 0,
+    });
 
     const migrator = new Migrator({
         db,

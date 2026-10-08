@@ -1,5 +1,15 @@
 import sharp from "sharp";
 
+/** What `Heatmap.capture` hands back for `restore`. */
+export interface HeatmapSnapshot {
+    counts: Uint32Array;
+    width: number;
+    height: number;
+    minX: number;
+    minY: number;
+    peak: number;
+}
+
 /**
  * Per-pixel placement counts - how contested each part of the canvas is.
  *
@@ -37,6 +47,33 @@ export class Heatmap {
      * re-renders as soon as its window is up.
      */
     public version = 0;
+
+    /**
+     * The map as it stands, for `restore` to put back.
+     *
+     * No copy: `reset` and `resize` swap in a fresh array rather than clearing
+     * this one, so after either the old array is no longer written to.
+     */
+    public capture(): HeatmapSnapshot {
+        return {
+            counts: this.counts,
+            width: this.width,
+            height: this.height,
+            minX: this.minX,
+            minY: this.minY,
+            peak: this.peak,
+        };
+    }
+
+    public restore(snapshot: HeatmapSnapshot) {
+        this.counts = snapshot.counts;
+        this.width = snapshot.width;
+        this.height = snapshot.height;
+        this.minX = snapshot.minX;
+        this.minY = snapshot.minY;
+        this.peak = snapshot.peak;
+        this.version++;
+    }
 
     public reset(width: number, height: number, minX = 0, minY = 0) {
         this.width = width;
@@ -98,20 +135,70 @@ export class Heatmap {
         this.version++;
     }
 
-    public record(x: number, y: number) {
+    /**
+     * The slot a coordinate's count lives in, or -1 off the map - checked per
+     * axis, since a column past the right edge is still a valid offset one
+     * row down. One test for `record`, `add` and `subtract` alike.
+     */
+    private cellOf(x: number, y: number): number {
         const column = x - this.minX;
         const row = y - this.minY;
 
         if (column < 0 || row < 0 || column >= this.width || row >= this.height)
-            return;
+            return -1;
 
-        const cell = row * this.width + column;
+        return row * this.width + column;
+    }
+
+    public record(x: number, y: number) {
+        const cell = this.cellOf(x, y);
+        if (cell < 0) return;
+
         const next = (this.counts[cell] ?? 0) + 1;
 
         this.counts[cell] = next;
         this.version++;
 
         if (next > this.peak) this.peak = next;
+    }
+
+    /**
+     * Every non-zero cell, as the coordinate it names and its count - what
+     * `add` and `subtract` take, so one map can be folded into another
+     * whatever window each of them covers.
+     */
+    public *cells(): Generator<readonly [x: number, y: number, count: number]> {
+        for (let row = 0; row < this.height; row++) {
+            for (let column = 0; column < this.width; column++) {
+                const count = this.counts[row * this.width + column]!;
+                if (count) yield [this.minX + column, this.minY + row, count];
+            }
+        }
+    }
+
+    /**
+     * Adds `count` windows to each cell `cells` names.
+     *
+     * For `LiveStats.seed()`, which replays into a map of its own and folds it
+     * in at the end. Coordinates outside the current window are ignored, which
+     * is what `record` does with them too.
+     */
+    public add(
+        cells: Iterable<readonly [x: number, y: number, count: number]>,
+    ) {
+        for (const [x, y, count] of cells) {
+            if (count <= 0) continue;
+
+            const cell = this.cellOf(x, y);
+            if (cell < 0) continue;
+
+            const next = (this.counts[cell] ?? 0) + count;
+
+            this.counts[cell] = next;
+            if (next > this.peak) this.peak = next;
+        }
+
+        this.version++;
     }
 
     /**
@@ -144,18 +231,8 @@ export class Heatmap {
         for (const [x, y, count] of cells) {
             if (count <= 0) continue;
 
-            const column = x - this.minX;
-            const row = y - this.minY;
-
-            if (
-                column < 0 ||
-                row < 0 ||
-                column >= this.width ||
-                row >= this.height
-            )
-                continue;
-
-            const cell = row * this.width + column;
+            const cell = this.cellOf(x, y);
+            if (cell < 0) continue;
 
             this.counts[cell] = Math.max(0, (this.counts[cell] ?? 0) - count);
         }

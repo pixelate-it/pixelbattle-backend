@@ -6,6 +6,7 @@ import type { MongoUser } from "@modules/users";
 import { config } from "@core/config";
 import { serializeStanding, type PlayerRef } from "./serialize";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 
 interface Standing {
     user: bigint;
@@ -75,12 +76,7 @@ export const season: RouteOptions<
                 id: {
                     oneOf: [
                         { type: "string", const: "current" },
-                        {
-                            type: "string",
-                            minLength: 16,
-                            maxLength: 20,
-                            pattern: "^[1-9][0-9]*$",
-                        },
+                        SNOWFLAKE_PARAM,
                     ],
                 },
             },

@@ -21,6 +21,7 @@ import {
     attachLockoutStore,
     createSocketState,
     disposeLifecycleTimers,
+    drainOperations,
     disposeSocketState,
     handleEnvelope,
     handleHandshake,
@@ -108,6 +109,13 @@ const BUFFER_SAMPLE_MS = 200;
  */
 const backpressureWarnAt = config.security.websocket.maxBufferedBytes * 0.5;
 
+/* fast-jwt's codes for a well-signed token used outside its validity window. */
+const TIME_WINDOW_CODES = new Set(["FAST_JWT_EXPIRED", "FAST_JWT_INACTIVE"]);
+
+function isTimeWindowError(err: unknown) {
+    return TIME_WINDOW_CODES.has((err as { code?: string } | null)?.code ?? "");
+}
+
 /**
  * Resolves the player behind an upgrade request.
  *
@@ -135,7 +143,7 @@ async function resolveUser(
     let auth: AuthPayload;
     try {
         auth = app.jwt.verify<AuthPayload>(token);
-    } catch {
+    } catch (err) {
         /* A token that reaches verification and fails it - a forged or
          * tampered signature, as opposed to no cookie / no token at all - is
          * the one shape of "not signed in" that costs real work to produce
@@ -144,8 +152,14 @@ async function resolveUser(
          * this is what lets the connection cap and PoW pricing above
          * eventually reach an address that only ever sends garbage
          * signatures and would otherwise never trip the lockout that is
-         * supposed to make repeating this expensive. */
-        violation(ip, address, "jwt_invalid", log);
+         * supposed to make repeating this expensive.
+         *
+         * Except a token that is merely out of its time window. That one was
+         * signed by us and is held by an honest browser that reconnected
+         * across the expiry - the exact case `CLIENT_REAUTH` exists for - and
+         * the rule here is that nothing a player does not control is a
+         * strike. It is simply not signed in, as `bindUser` treats it. */
+        if (!isTimeWindowError(err)) violation(ip, address, "jwt_invalid", log);
         return { user: null, auth: null };
     }
 
@@ -572,6 +586,11 @@ export const websocket = fp(
             disposeLifecycleTimers();
 
             server.stop(true);
+
+            /* Bounded well inside the shutdown budget: an operation is one
+             * database round trip, and `SHUTDOWN_TIMEOUT_MS` still has the
+             * canvas' final sync to pay for after this. */
+            await drainOperations(1_000);
         });
     },
     { name: "websocket", dependencies: [] },

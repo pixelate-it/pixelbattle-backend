@@ -10,11 +10,19 @@ import {
     type CanvasAnchor,
     type CanvasService,
 } from "@modules/canvas";
-import { systemAuthorFor, type ModeStopBehaviour } from "@modules/modes";
+import {
+    checkJoinSize,
+    systemAuthorFor,
+    type ModeStopBehaviour,
+} from "@modules/modes";
 import { GameStatus, type GameModeConfig, type MongoGame } from "./entity";
 import type { ModeId } from "@shared";
 import { EventStatus, GameEvents } from "./discord";
-import { InvalidGameStateError } from "./errors";
+import {
+    CanvasShrinkError,
+    InvalidGameStateError,
+    ModeResizeRequiredError,
+} from "./errors";
 import { RollbackUnavailableError } from "@modules/canvas/errors";
 
 /** Fields an admin may supply when scheduling a game. */
@@ -78,6 +86,10 @@ function timestamp(value: Date | number | null | undefined): Date | null {
     return value instanceof Date ? value : new Date(value);
 }
 
+/* How long destroy() waits for a tick in flight. Well inside the 9s
+ * `app.close()` is given, leaving the final sync its own 7.5s. */
+const DESTROY_WAIT_MS = 1_000;
+
 const STATUS_TO_PROTO: Record<GameStatus, ProtoGameStatus> = {
     [GameStatus.Scheduled]: ProtoGameStatus.GAME_STATUS_SCHEDULED,
     [GameStatus.Running]: ProtoGameStatus.GAME_STATUS_RUNNING,
@@ -102,6 +114,43 @@ export class GameService {
      * would start it twice. */
     private ticking = false;
 
+    // See destroy().
+    private stopped = false;
+
+    // The tick in flight, if any - what destroy() waits for.
+    private tickRun: Promise<void> = Promise.resolve();
+
+    /* The game `start()` is between deciding to start and claiming. Ending the
+     * running season comes first and takes as long as a flush, a seal, a
+     * database write and a Discord round trip - and a cancel or a rescheduling
+     * of the game landing inside that used to make the claim miss, leaving the
+     * old season sealed and nothing running. Refused while this is set; the
+     * admin gets a 409 rather than a dead canvas. Single process, so in memory
+     * is enough. */
+    private starting: bigint | null = null;
+
+    /* The other half of `starting`: games a cancel or a status-conditioned
+     * edit is writing right now. Checking `starting` alone was check-then-act -
+     * a cancel whose UPDATE was already on the wire when `start()` began
+     * passed it, `start()`'s re-read (served from the repository cache) still
+     * said Scheduled, and the running season was ended for a claim that then
+     * missed. Both sides set their own flag and test the other's in one
+     * synchronous turn, so exactly one of them backs off.
+     *
+     * Counted, not a set: a cancel and an edit of one game can be in flight
+     * together, and the first to settle must not release the other's hold. */
+    private readonly transitioning = new Map<bigint, number>();
+
+    private holdTransition(id: bigint) {
+        this.transitioning.set(id, (this.transitioning.get(id) ?? 0) + 1);
+    }
+
+    private releaseTransition(id: bigint) {
+        const held = (this.transitioning.get(id) ?? 1) - 1;
+        if (held > 0) this.transitioning.set(id, held);
+        else this.transitioning.delete(id);
+    }
+
     /* A tick that outlasts its interval costs the next one, and with it the
      * resolution of every start, end and trial expiry - see LagMonitor. */
     private readonly lag = new LagMonitor(config.game.tickMs);
@@ -110,6 +159,10 @@ export class GameService {
      * being retried. Cleared on success; bounded by the schedule's size. */
     private readonly eventAttempts = new Map<bigint, number>();
     private static readonly maxEventAttempts = 5;
+
+    /* Games whose Discord event is being created right now, by `schedule()`
+     * or by the tick's retry. Each skips a game the other holds. */
+    private readonly eventsInFlight = new Set<bigint>();
 
     /* enableMode/disableMode each read `this.current.modes`, build the whole
      * array from it and write it back wholesale - no conditional-update
@@ -257,20 +310,54 @@ export class GameService {
         this.interval = setInterval(() => this.tick(), config.game.tickMs);
     }
 
-    destroy() {
+    /**
+     * Stops the scheduler, for good.
+     *
+     * Also called by the canvas plugin's `onClose`, *before* its final sync
+     * and close of the recording: Fastify closes plugins in reverse order, so
+     * this plugin's own hook ran after the recording was already closed, and
+     * a tick landing in between could `end()` a season - `finalize()` silently
+     * does nothing without a file handle - and mark it Ended with no footer,
+     * or `start()` one and roll a fresh recording into a shutdown. Clearing
+     * the interval stops new ticks; `stopped` is what a tick already in
+     * flight checks once it reaches the canvas lock.
+     *
+     * And waits for that tick, briefly. A `start()` that had already claimed
+     * its game backs off at the lock by writing the status back - a database
+     * write nothing else awaited, so it could land after the repository
+     * plugin had destroyed the pool, and the game stayed `Running` with no
+     * recording: the next boot adopted it as a season that never had its
+     * modes started or its live stats reset. Bounded, inside the shutdown's
+     * own budget; the caller still runs its final sync either way.
+     */
+    async destroy() {
+        this.stopped = true;
         clearInterval(this.interval);
+
+        await Promise.race([this.tickRun, Bun.sleep(DESTROY_WAIT_MS)]);
     }
 
     // -- scheduling ------------------------------------------------------
 
-    private async tick() {
-        if (this.ticking) return this.lag.skip();
+    private tick(): Promise<void> {
+        if (this.stopped) return Promise.resolve();
+        if (this.ticking) {
+            this.lag.skip();
+            return Promise.resolve();
+        }
         this.ticking = true;
 
+        this.tickRun = this.runTick();
+        return this.tickRun;
+    }
+
+    private async runTick() {
         const startedAt = Date.now();
 
         try {
             const now = new Date();
+
+            await this.saveUnsavedWindow();
 
             if (
                 this.current.status === GameStatus.Running &&
@@ -293,6 +380,78 @@ export class GameService {
             const behind = this.lag.done(startedAt, Date.now());
             if (behind) this.app.log.warn(behind, "game.tick_behind");
         }
+    }
+
+    /**
+     * Retries the window write a resize still owes the running game's row
+     * (see `writeWindow`). Failure is logged and left for the next tick rather
+     * than thrown: an outage would otherwise hold up every season start
+     * behind it.
+     */
+    private async saveUnsavedWindow() {
+        const id = this.unsavedWindow;
+        if (id === null) return;
+
+        try {
+            await this.writeWindow(id);
+        } catch (err) {
+            this.app.log.warn(
+                { err, game: id.toString() },
+                "game.resize_save_retry_failed",
+            );
+        }
+    }
+
+    /**
+     * Writes the canvas' window onto the running game's row - the one write a
+     * resize owes the database (`unsavedWindow`). Throws if the write does.
+     *
+     * Off the canvas lock. It used to run under it, from `resizeCanvas` and
+     * from every tick while a write was owed, so a database that answered
+     * slowly - up to the pool's 10s connection timeout - held up the flushes
+     * and the 1s mode sweeps, none of which need the database at all.
+     *
+     * Safe without the lock for three reasons. The window is read in one
+     * synchronous turn, and a resize changes it in one too, so the read is
+     * never of a canvas halfway through one. The write is conditional on the
+     * season still running, and `end()` writes the window itself while one is
+     * owed, so a write that loses to the seal changes nothing. And a resize
+     * landing during the round trip bumps `windowVersion`, which keeps the
+     * debt open for the newer window instead of clearing it on the older one.
+     */
+    private async writeWindow(id: bigint) {
+        const canvas = this.requireCanvas();
+
+        /* Nothing left to owe it to: `end()` writes the window with the
+         * status, and a different game means this one is over. */
+        if (
+            this.current.id !== id ||
+            this.current.status !== GameStatus.Running
+        ) {
+            if (this.unsavedWindow === id) this.unsavedWindow = null;
+            return;
+        }
+
+        const version = this.windowVersion;
+        const seq = this.nextWriteSeq();
+        const updated = await this.app.repository.games.updateOne(
+            { id, status: GameStatus.Running },
+            this.canvasWindow(canvas),
+        );
+
+        if (this.unsavedWindow === id && this.windowVersion === version)
+            this.unsavedWindow = null;
+        if (updated) this.publishCurrent(updated, seq);
+    }
+
+    /** The part of the plane the canvas covers, as a game row stores it. */
+    private canvasWindow(canvas: CanvasService) {
+        return {
+            width: canvas.width,
+            height: canvas.height,
+            minX: canvas.minX,
+            minY: canvas.minY,
+        };
     }
 
     /**
@@ -368,18 +527,39 @@ export class GameService {
              * trading a real retry storm to avoid. */
             if (attempts >= GameService.maxEventAttempts) continue;
 
-            const discordEventId = await this.events.create(game);
+            // Being created by `schedule()` right now - see `eventsInFlight`.
+            if (this.eventsInFlight.has(game.id)) continue;
 
-            if (!discordEventId) {
-                this.eventAttempts.set(game.id, attempts + 1);
-                continue;
+            this.eventsInFlight.add(game.id);
+            try {
+                const discordEventId = await this.events.create(game);
+
+                if (!discordEventId) {
+                    this.eventAttempts.set(game.id, attempts + 1);
+                    continue;
+                }
+
+                this.eventAttempts.delete(game.id);
+
+                /* The list above was read before the Discord round trip, and
+                 * a cancel can land inside it - the event would then announce
+                 * a game that is not going to happen. Only a still-Scheduled
+                 * game keeps it. */
+                const seq = this.nextWriteSeq();
+                const saved = await this.app.repository.games.updateOne(
+                    { id: game.id, status: GameStatus.Scheduled },
+                    { discordEventId },
+                );
+
+                if (!saved) {
+                    await this.events.cancel({ ...game, discordEventId });
+                    continue;
+                }
+
+                this.publishCurrent(saved, seq);
+            } finally {
+                this.eventsInFlight.delete(game.id);
             }
-
-            this.eventAttempts.delete(game.id);
-
-            const seq = this.nextWriteSeq();
-            const saved = await this.save(game.id, { discordEventId });
-            this.publishCurrent(saved, seq);
         }
     }
 
@@ -387,7 +567,47 @@ export class GameService {
 
     /** Starts a game: blank canvas at its size, fresh recording, announce. */
     public async start(game: MongoGame) {
+        if (this.stopped) return;
+
+        this.starting = game.id;
+
+        try {
+            /* A cancel or a rescheduling of this game is in flight - see
+             * `transitioning`. The next tick looks again. */
+            if (this.transitioning.has(game.id)) {
+                this.app.log.warn(
+                    { game: game.id.toString() },
+                    "game.start_lost_race",
+                );
+
+                return;
+            }
+
+            await this.startClaimed(game);
+        } finally {
+            this.starting = null;
+        }
+    }
+
+    private async startClaimed(game: MongoGame) {
         const canvas = this.requireCanvas();
+
+        /* Read again now that `starting` holds it: the tick found it due a
+         * database round trip ago, and a cancel or a new `startsAt` could have
+         * landed in that gap. From here on neither can - see `starting`. */
+        const due = await this.app.repository.games.findById(game.id);
+        if (
+            !due ||
+            due.status !== GameStatus.Scheduled ||
+            due.startsAt > new Date()
+        ) {
+            this.app.log.warn(
+                { game: game.id.toString() },
+                "game.start_lost_race",
+            );
+
+            return;
+        }
 
         // Only one game is live at a time; wind down whatever is running.
         if (
@@ -432,10 +652,20 @@ export class GameService {
             pixels: canvas.pixels,
         };
 
-        let filename: string;
+        /* Taken under the lock, just before the live totals are reset - unset
+         * means they were never touched and there is nothing to put back. */
+        let liveSnapshot:
+            ReturnType<FastifyInstance["stats"]["live"]["capture"]> | undefined;
+
+        let filename: string | null;
 
         try {
             filename = await canvas.exclusive(async () => {
+                /* A shutdown began while this waited for the lock - see
+                 * destroy(). Nothing has been touched yet; rolling a recording
+                 * now would open a file the closing process never seals. */
+                if (this.stopped) return null;
+
                 /* Ids queued against the season that just ended, on a canvas
                  * that is about to be blanked and possibly resized. Sending
                  * them would paint last season's pixels onto the new one. */
@@ -457,6 +687,13 @@ export class GameService {
                  * them. */
                 this.claimCurrent(started);
 
+                /* Live totals start at zero in this same turn, for the same
+                 * reason `current` does: a placement accepted against the new
+                 * season between here and a later reset - the image build and
+                 * the database save below - was counted and then wiped. */
+                liveSnapshot = this.app.stats?.live.capture();
+                this.app.stats?.onSeasonStart(started);
+
                 return canvas.recording!.roll({
                     gameId: started.id,
                     name: started.name,
@@ -466,7 +703,24 @@ export class GameService {
                 });
             });
 
+            if (filename === null) {
+                await this.save(game.id, {
+                    status: GameStatus.Scheduled,
+                    startedAt: null,
+                });
+
+                return;
+            }
+
             await canvas.buildImage();
+
+            /* Inside the `try`, so a failure here is a failed start like any
+             * other. It used to run after it, past the rollback: one database
+             * error at this point left a season running with no modes started,
+             * no live stats reset and no announcement, for its whole life. */
+            this.claimCurrent(
+                await this.save(game.id, { recording: filename }),
+            );
         } catch (err) {
             /* Without this the game is stranded: no longer Scheduled so
              * findDue() skips it, and never `current` so the end-check skips
@@ -495,6 +749,13 @@ export class GameService {
                 canvas.restoreSnapshot(canvasSnapshot);
                 this.claimCurrent(previous);
 
+                /* What the live totals held before the reset, heat map
+                 * included - between seasons `/stats/heatmap.png` still serves
+                 * the ended one, and resetting onto `previous` instead left it
+                 * empty until the next season. Placements accepted against the
+                 * aborted season are dropped with it, as on the canvas. */
+                if (liveSnapshot) this.app.stats?.live.restore(liveSnapshot);
+
                 /* After, and awaited: roll() may have already opened and started
                  * writing the new game's recording before the failure. Closing
                  * it here (rather than leaving it dangling until the next
@@ -518,7 +779,9 @@ export class GameService {
             throw err;
         }
 
-        this.claimCurrent(await this.save(game.id, { recording: filename }));
+        /* Past the last point the start can be rolled back from, so the live
+         * totals of the season before will not be restored. */
+        this.app.stats?.live.settle();
 
         this.app.log.info(
             {
@@ -533,11 +796,6 @@ export class GameService {
         /* A blank canvas is exactly what a mode's onStart is written for, and
          * it has to run before anything can be placed on it. */
         this.app.modes?.start();
-
-        /* A fresh season starts everyone's live totals at zero - the canvas
-         * has just been blanked, so carrying the old counts over would credit
-         * placements that are no longer on it. */
-        this.app.stats?.onSeasonStart(this.current);
 
         /* Time-travel cursors point at the previous season's recording, and
          * their cached frames are of a canvas that no longer exists. */
@@ -555,6 +813,14 @@ export class GameService {
         const canvas = this.requireCanvas();
 
         await canvas.exclusive(async () => {
+            /* The shutdown's final sync and close are queued behind this lock
+             * as well - see destroy(). Past that point `finalize()` has no
+             * file to seal and returns without a word, and the season would
+             * be marked Ended with no footer. Left Running instead; the next
+             * boot's tick ends it properly. */
+            if (this.stopped)
+                throw new InvalidGameStateError("The server is shutting down");
+
             await canvas.flush();
 
             /* Sealed, not merely closed: this is the one place that knows the
@@ -588,7 +854,13 @@ export class GameService {
             const ended = await this.save(game.id, {
                 status: GameStatus.Ended,
                 endedAt: new Date(),
+                /* A resize whose row write failed is still owed; once Ended,
+                 * `saveUnsavedWindow` will no longer write it. */
+                ...(this.unsavedWindow === game.id
+                    ? this.canvasWindow(canvas)
+                    : {}),
             });
+            if (this.unsavedWindow === game.id) this.unsavedWindow = null;
 
             this.claimCurrent(ended);
             this.app.modes?.end();
@@ -617,7 +889,10 @@ export class GameService {
                 "A game mode is in charge of the canvas size this season",
             );
 
-        return this.resizeCanvas(width, height, anchor);
+        /* Grow-only, enforced where the canvas is - see `allowShrink`. */
+        return this.resizeCanvas(width, height, anchor, {
+            allowShrink: false,
+        });
     }
 
     /**
@@ -634,6 +909,22 @@ export class GameService {
         width: number,
         height: number,
         anchor: CanvasAnchor,
+        {
+            allowShrink = true,
+            gameId,
+        }: {
+            /* False from `POST /game/expand`. Its route checks grow-only
+             * against the canvas as it was when the request arrived, and two
+             * expansions in flight both passed that check: 100 -> 200 ran
+             * first, and 100 -> 150 then read as a cut of the 200 and
+             * destroyed everything outside it. Only checked here, under the
+             * lock, is the comparison against the canvas it will apply to. */
+            allowShrink?: boolean;
+            /* The game the caller asked on behalf of. A mode's request can
+             * outlive the season it was made in - see ModeService's
+             * `pendingResize` - and must not resize the next one. */
+            gameId?: bigint;
+        } = {},
     ) {
         const canvas = this.requireCanvas();
 
@@ -642,13 +933,18 @@ export class GameService {
          * `current` had become. */
         const game = this.current;
 
+        if (gameId !== undefined && gameId !== game.id)
+            throw new InvalidGameStateError(
+                "The resize was asked for by another season",
+            );
+
         // Only for the log line and the shrink test below.
         const previous = { width: canvas.width, height: canvas.height };
 
         const shrinking = width < previous.width || height < previous.height;
 
-        const { offset, destroyed, writeFailure } = await canvas.exclusive(
-            async () => {
+        const { offset, destroyed, writeFailure, updated } =
+            await canvas.exclusive(async () => {
                 /* `end()` runs its own flush+finalize inside this same
                  * `exclusive()` queue, strictly before it marks the game Ended in
                  * the database. If that task got here first, the recording's file
@@ -665,6 +961,13 @@ export class GameService {
                     throw new InvalidGameStateError(
                         "Game ended while the expansion was in flight",
                     );
+
+                // See `allowShrink`.
+                if (
+                    !allowShrink &&
+                    (width < canvas.width || height < canvas.height)
+                )
+                    throw new CanvasShrinkError();
 
                 await canvas.flush();
 
@@ -737,6 +1040,31 @@ export class GameService {
                  * wrong. */
                 this.app.modes?.expand();
 
+                /* The row owes the new window from this turn on, and `current`
+                 * follows the canvas now rather than after a database round
+                 * trip. The write itself is after the lock (`writeWindow`).
+                 *
+                 * It used to be made here, under the lock, so that `end()` -
+                 * which takes this same lock - could not seal the season
+                 * between the resize and the row write and leave the Ended row
+                 * at the old size. The debt does that job now: `end()` writes
+                 * the window with the status whenever one is owed. And a slow
+                 * database no longer holds the flushes and the mode sweeps
+                 * behind this task.
+                 *
+                 * The corner comes off the canvas rather than being worked out
+                 * here - resize() has just moved it by this expansion's anchor
+                 * offset, and a season that was expanded before a restart
+                 * carries earlier moves this call site never saw. */
+                this.unsavedWindow = game.id;
+                this.windowVersion++;
+
+                const updated: MongoGame = {
+                    ...this.current,
+                    ...this.canvasWindow(canvas),
+                };
+                this.publishCurrent(updated, this.nextWriteSeq());
+
                 return {
                     // Where the old top-left ended up, across both halves.
                     offset: {
@@ -745,47 +1073,33 @@ export class GameService {
                     },
                     destroyed: cut.destroyed,
                     writeFailure,
+                    updated,
                 };
+            });
+
+        /* The row write the resize owes. A failure leaves the debt for the
+         * tick, as before, and still reaches the caller below once the rest
+         * has caught up. */
+        const saveFailure = await this.writeWindow(game.id).then(
+            () => null,
+            (err: unknown) => {
+                this.app.log.error(
+                    { err, game: game.id.toString() },
+                    "game.resize_save_failed",
+                );
+                return err ?? new Error("game window save failed");
             },
         );
 
         await canvas.buildImage();
 
-        /* The corner comes off the canvas rather than being worked out here -
-         * resize() has just moved it by this expansion's anchor offset, and a
-         * season that was expanded before a restart carries earlier moves this
-         * call site never saw. */
-        /* Conditional on the same status the `exclusive()` block re-checked
-         * before mutating the canvas: `end()`'s own DB write to Ended runs
-         * strictly after its finalize() call, outside that block, so this is
-         * the one place a race landing in that specific gap would otherwise
-         * still persist onto an Ended row - same idiom `edit()`/`cancel()`
-         * already use for their own claim. */
-        const sizeChanges: Partial<MongoGame> = {
-            width,
-            height,
-            minX: canvas.minX,
-            minY: canvas.minY,
-        };
-        const seq = this.nextWriteSeq();
-        const updated = await this.app.repository.games.updateOne(
-            { id: game.id, status: GameStatus.Running },
-            serializeModesForUpdate(sizeChanges),
-        );
-        if (!updated) {
-            this.app.log.warn(
-                { game: game.id.toString() },
-                "game.expand_raced_end",
-            );
-            throw new InvalidGameStateError(
-                "Game ended while the expansion was in flight",
-            );
-        }
-        this.publishCurrent(updated, seq);
+        /* The row as written when the write landed - `writeWindow` published
+         * it - and the canvas' own window over the old row when it did not. */
+        const result = this.current.id === updated.id ? this.current : updated;
 
         this.app.log.info(
             {
-                game: updated.id.toString(),
+                game: result.id.toString(),
                 canvas: `${previous.width}x${previous.height} -> ${width}x${height}`,
                 anchor,
                 offset,
@@ -797,14 +1111,15 @@ export class GameService {
         );
 
         this.broadcastState();
-        await this.events.update(updated);
+        await this.events.update(result);
 
-        /* See where it was caught: the resize stands, the file lacks its chunk.
-         * After the Discord mirror, which the tick does not retry for an edit -
-         * thrown before it, a failed write skipped that too. */
-        if (writeFailure) throw writeFailure;
+        /* See where each was caught: the resize stands, and either the file
+         * lacks its chunk or the row its window. After the Discord mirror,
+         * which the tick does not retry for an edit - thrown before it, a
+         * failed write skipped that too. */
+        if (writeFailure ?? saveFailure) throw writeFailure ?? saveFailure;
 
-        return updated;
+        return result;
     }
 
     // -- admin operations ------------------------------------------------
@@ -837,15 +1152,57 @@ export class GameService {
             discordEventId: null,
         };
 
-        await this.app.repository.games.insertOne({
-            ...game,
-            modes: toJsonb(game.modes),
-        });
+        /* Before the insert, so the tick's `reconcileEvents` - which lists
+         * games with no event yet - cannot see the row and create a second
+         * event while this one's Discord round trip is in flight. Both writes
+         * landed, the last one won, and the other event stayed on the guild
+         * announcing nothing. */
+        this.eventsInFlight.add(game.id);
 
-        const discordEventId = await this.events.create(game);
-        if (!discordEventId) return game;
+        try {
+            await this.app.repository.games.insertOne({
+                ...game,
+                modes: toJsonb(game.modes),
+            });
 
-        return this.save(game.id, { discordEventId });
+            const discordEventId = await this.events.create(game);
+            if (!discordEventId) return game;
+
+            /* Not onto a game cancelled during the round trip - the race
+             * `reconcileEvents` guards against too. That cancel found no
+             * event id to delete, so the event would stay on the guild
+             * announcing a game that is not going to happen. Running is kept:
+             * a game due within seconds can be started by the tick meanwhile,
+             * and its event is then the live one. */
+            const seq = this.nextWriteSeq();
+            const saved = await this.app.repository.games.updateOne(
+                (eb) =>
+                    eb.and([
+                        eb("id", "=", game.id),
+                        eb("status", "!=", GameStatus.Cancelled),
+                    ]),
+                { discordEventId },
+            );
+
+            if (!saved) {
+                await this.events.cancel({ ...game, discordEventId });
+                return (
+                    (await this.app.repository.games.findById(game.id)) ?? game
+                );
+            }
+
+            this.publishCurrent(saved, seq);
+
+            /* Started by the tick during the round trip: its own start found
+             * no event id to move to ACTIVE, and Discord refuses SCHEDULED ->
+             * COMPLETED, so left alone the event outlives the season. */
+            if (saved.status === GameStatus.Running)
+                await this.events.update(saved, EventStatus.Active);
+
+            return saved;
+        } finally {
+            this.eventsInFlight.delete(game.id);
+        }
     }
 
     /**
@@ -861,13 +1218,24 @@ export class GameService {
         changes: GameEdit,
         requireStatus?: GameStatus,
     ): Promise<MongoGame | null> {
+        /* Being started right now - see `starting` - and, the other way round,
+         * holding it off while this write is in flight - see `transitioning`. */
+        const guarded = requireStatus === GameStatus.Scheduled;
+        if (guarded && game.id === this.starting) return null;
+        if (guarded) this.holdTransition(game.id);
+
         const seq = this.nextWriteSeq();
-        const updated = await this.app.repository.games.updateOne(
-            requireStatus === undefined
-                ? { id: game.id }
-                : { id: game.id, status: requireStatus },
-            serializeModesForUpdate(changes),
-        );
+        let updated: MongoGame | null;
+        try {
+            updated = await this.app.repository.games.updateOne(
+                requireStatus === undefined
+                    ? { id: game.id }
+                    : { id: game.id, status: requireStatus },
+                serializeModesForUpdate(changes),
+            );
+        } finally {
+            if (guarded) this.releaseTransition(game.id);
+        }
 
         if (!updated) return null;
 
@@ -951,8 +1319,13 @@ export class GameService {
                 mode.id === id ? { ...mode, disabledAt: new Date() } : mode,
             );
 
+            // Conditional for the same reason as in `enableMode`.
             const seq = this.nextWriteSeq();
-            const updated = await this.save(game.id, { modes });
+            const updated = await this.app.repository.games.updateOne(
+                { id: game.id, status: GameStatus.Running },
+                serializeModesForUpdate({ modes }),
+            );
+            if (!updated) return null;
             this.publishCurrent(updated, seq);
 
             const released =
@@ -1041,6 +1414,8 @@ export class GameService {
          * mode on plainly is always the way to say "and leave it on".
          */
         trialMs?: number,
+        /** Accepts what `checkJoinSize` says enabling it would do. */
+        allowResize = false,
     ): Promise<MongoGame | null> {
         // Serialized against disableMode: that one awaits a possibly
         // multi-second revert between reading `current.modes` and writing it
@@ -1064,6 +1439,18 @@ export class GameService {
 
             if (!resolved) return null;
 
+            /* The schedule's size rule, in the form it takes on a live canvas -
+             * see `checkJoinSize`. Refused unless asked for in so many words:
+             * it is the one way a single request destroys a season's art. */
+            if (!allowResize && this.canvas) {
+                const mismatch = checkJoinSize(
+                    resolved,
+                    this.canvas.width,
+                    this.canvas.height,
+                );
+                if (mismatch) throw new ModeResizeRequiredError(id, mismatch);
+            }
+
             const entry: GameModeConfig = {
                 ...resolved,
                 disabledAt: null,
@@ -1078,8 +1465,16 @@ export class GameService {
                   )
                 : [...(game.modes ?? []), entry];
 
+            /* Conditional on the season still running: `end()` does not go
+             * through `modesQueue`, so it can seal the season while this task
+             * is in flight, and an unconditional write put an enabled mode on
+             * an Ended row and answered 200. */
             const seq = this.nextWriteSeq();
-            const updated = await this.save(game.id, { modes });
+            const updated = await this.app.repository.games.updateOne(
+                { id: game.id, status: GameStatus.Running },
+                serializeModesForUpdate({ modes }),
+            );
+            if (!updated) return null;
             this.publishCurrent(updated, seq);
 
             this.app.modes?.resume(id);
@@ -1106,11 +1501,22 @@ export class GameService {
          * database is the source of truth and Discord is a mirror. The old
          * order could delete the event and then fail the write, leaving a
          * live game pointing at an event that no longer exists. */
+
+        /* Being started right now - see `starting` - and, the other way round,
+         * holding it off while this write is in flight - see `transitioning`. */
+        if (game.id === this.starting) return null;
+        this.holdTransition(game.id);
+
         const seq = this.nextWriteSeq();
-        const updated = await this.app.repository.games.updateOne(
-            { id: game.id, status: GameStatus.Scheduled },
-            { status: GameStatus.Cancelled },
-        );
+        let updated: MongoGame | null;
+        try {
+            updated = await this.app.repository.games.updateOne(
+                { id: game.id, status: GameStatus.Scheduled },
+                { status: GameStatus.Cancelled },
+            );
+        } finally {
+            this.releaseTransition(game.id);
+        }
 
         if (!updated) return null;
 
@@ -1191,6 +1597,14 @@ export class GameService {
      * cached row, and for the same reason. See `publishCurrent`. */
     private writeSeq = 0;
     private publishedSeq = 0;
+
+    /* The running game whose row still holds the window from before a
+     * resize, because the write after it failed. See `saveUnsavedWindow`. */
+    private unsavedWindow: bigint | null = null;
+
+    /* Bumped by every resize, so a window write can tell whether the canvas
+     * moved again while it was in flight - see `writeWindow`. */
+    private windowVersion = 0;
 
     private nextWriteSeq() {
         return ++this.writeSeq;

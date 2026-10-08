@@ -129,6 +129,11 @@ function makeApp(
                     filter: Record<string, unknown>,
                     change: Partial<MongoUser>,
                 ) => update(userStore, filter, change),
+                // Mirrors the real repository: ownership is read at the write.
+                leaveTag: async (user: bigint, tag: bigint) => {
+                    if (tagStore.get(tag)?.owner === user) return "owner";
+                    return update(userStore, { id: user, tag }, { tag: null });
+                },
                 // Mirrors the real repository's one-statement guard: succeeds
                 // only if the user is still tagless *and* the tag is still
                 // live, so a disband racing this can never leave a member

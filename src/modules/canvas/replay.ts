@@ -8,7 +8,11 @@ import {
 } from "./reader";
 import { SerialQueue, translate } from "@utils";
 import { EntityNotFoundError, RateLimitError } from "@core/errors/api";
-import { ReplaySessionInvalidatedError } from "./errors";
+import {
+    ReplayRecordingDefectError,
+    ReplaySessionInvalidatedError,
+} from "./errors";
+import { isValidWindow } from "./coordinates";
 
 /**
  * How many color snapshots to keep while scrubbing one recording.
@@ -506,6 +510,13 @@ export class ReplaySession {
         minX: number;
         minY: number;
     }) {
+        /* The same bounds `readSnapshot` and `CanvasService.reframe` hold a
+         * window to. Every number here comes out of the file, and a file the
+         * writer could never have produced - a bit flip in a Resize - would
+         * otherwise size this allocation however it liked. */
+        if (!isValidWindow(to.width, to.height, to.minX, to.minY))
+            throw new ReplayRecordingDefectError("impossible_window", to);
+
         const colors = new Uint8ClampedArray(to.width * to.height * 3).fill(
             255,
         );

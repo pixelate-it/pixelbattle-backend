@@ -33,8 +33,7 @@ import {
     readRecording,
     type RecordingDefect,
 } from "./reader";
-import { COORDINATE_LIMIT, unpackX, unpackY } from "./coordinates";
-import { MAX_CANVAS_AREA } from "./types";
+import { isValidWindow, unpackX, unpackY } from "./coordinates";
 import { invalidateReplaySession } from "./replay";
 
 /* molten.ore. 2 -> 3 when the header gained the game parameters, 3 -> 4 when
@@ -80,7 +79,9 @@ const EXTENSION = ".mltn";
  * number would make a format bump silently throw away every cache, and a cache
  * bump impossible to express.
  */
-const RECOVER_VERSION = 3;
+/* 3 -> 4 when `SnapshotPixel.author`/`tag` gained presence and `RecoverPoint`
+ * gained `pixel_count`. */
+const RECOVER_VERSION = 4;
 
 // Written beside `<name>.mltn`, so which recording a snapshot belongs to is a
 // fact about its name rather than a field anyone can get wrong.
@@ -92,10 +93,16 @@ const RECOVER_SUFFIX = ".recover";
 const PRE_ROLLBACK_SUFFIX = ".pre-rollback-";
 
 /* Pixels per contents chunk in a snapshot. A SnapshotPixel runs to ~34 bytes, so
- * this is a comfortable fraction of the 64 MiB every reader here caps a chunk
- * at - the point being that a canvas is split rather than refused, so the
- * ceiling never becomes a bound on how large a canvas may be. */
-const SNAPSHOT_PIXELS = 500_000;
+ * this is a small fraction of the 64 MiB every reader here caps a chunk at -
+ * the point being that a canvas is split rather than refused, so the ceiling
+ * never becomes a bound on how large a canvas may be.
+ *
+ * It is also the unit the encode yields to the event loop between. The
+ * snapshot runs under the canvas lock on the flush path, and its encode used
+ * to be one synchronous stretch - ~0.5s at the area cap, every `snapshotMs`,
+ * during which no socket or request was served. It was 500,000 then; at this
+ * size one slice is a few milliseconds. */
+const SNAPSHOT_PIXELS = 25_000;
 
 // Only the "newest recording file" filename shape - epoch-ms timestamp plus the
 // extension. Anything else in the recordings directory (stray files, partial
@@ -132,6 +139,26 @@ const offsetFrom = (timestamp: number, placedAt: number | null): number => {
 
     return offset >= 0 && offset <= 0xffffffff ? offset : 0;
 };
+
+/**
+ * Makes the directory's entries durable - what a `rename` or `link` changed.
+ *
+ * A file's own `datasync` covers its blocks, not the name it was renamed to.
+ * Best-effort: some filesystems refuse an fsync on a directory, and a failure
+ * here costs durability across a power loss, never correctness while running.
+ */
+async function syncDirectory(dir: string) {
+    const handle = await open(dir, "r").catch(() => null);
+    if (!handle) return;
+
+    try {
+        await handle.sync();
+    } catch {
+        // See above.
+    } finally {
+        await handle.close().catch(() => {});
+    }
+}
 
 /**
  * What `recover()` decided about the file it just replayed.
@@ -200,6 +227,9 @@ export class RecordingService {
     /* When the last snapshot was taken, so `snapshotMs` means what it says
      * regardless of how often a flush happens to land. */
     private snapshotAt = 0;
+
+    // The snapshot being written off the lock, if any - see writeSnapshot().
+    private snapshotWrite: Promise<void> | null = null;
 
     /**
      * Whether this file's `Footer` has been written.
@@ -1011,7 +1041,7 @@ export class RecordingService {
             config.recording.snapshotMs &&
             timestamp - this.snapshotAt >= config.recording.snapshotMs
         )
-            await this.writeSnapshot();
+            this.writeSnapshot();
     }
 
     /**
@@ -1037,9 +1067,20 @@ export class RecordingService {
      * reconstruct, no base to apply them against, and no ~49.7-day ceiling
      * from borrowing an encoding meant for the seconds a delta spans. See
      * SnapshotPixel in recover.proto.
+     *
+     * Plain values, not `SnapshotPixel`s: this is the part that has to run
+     * synchronously under the lock, so the `Long` conversions are left to the
+     * encode, which yields between slices.
      */
     private snapshotPixels() {
-        const pixels: SnapshotPixel[] = [];
+        const pixels: {
+            x: number;
+            y: number;
+            color: number;
+            author: bigint | null;
+            tag: bigint | null;
+            placedAt: number | null;
+        }[] = [];
 
         for (const [, pixel] of this.canvas.pixels) {
             const color = this.canvas.getColor(pixel.x, pixel.y);
@@ -1055,14 +1096,30 @@ export class RecordingService {
                 x: pixel.x,
                 y: pixel.y,
                 color,
-                author: toLong(pixel.author),
-                tag: toLong(pixel.tag),
-                // Zero is the canvas' null - see SnapshotPixel in recover.proto.
-                placedAt: Long.fromNumber(pixel.placedAt ?? 0),
+                author: pixel.author,
+                tag: pixel.tag,
+                placedAt: pixel.placedAt,
             });
         }
 
         return pixels;
+    }
+
+    /** One slice of `snapshotPixels()` as the wire carries it. */
+    private static toSnapshotPixels(
+        slice: ReturnType<RecordingService["snapshotPixels"]>,
+    ): SnapshotPixel[] {
+        return slice.map((pixel) => ({
+            x: pixel.x,
+            y: pixel.y,
+            color: pixel.color,
+            /* `null`, not `undefined`, is what a protobufjs `optional` field
+             * leaves unset - see SnapshotPixel in recover.proto. */
+            author: toLong(pixel.author) ?? null,
+            tag: toLong(pixel.tag) ?? null,
+            // Zero is the canvas' null - see SnapshotPixel in recover.proto.
+            placedAt: Long.fromNumber(pixel.placedAt ?? 0),
+        }));
     }
 
     /** Path of the snapshot beside a recording. */
@@ -1089,8 +1146,13 @@ export class RecordingService {
      * slower boot and nothing else, which is the whole reason this is safe to
      * put on the flush path at all.
      */
-    private async writeSnapshot() {
+    private writeSnapshot() {
         if (!this.filename || !config.recording.snapshotMs) return;
+
+        /* One at a time. A write still in flight when the next one falls due
+         * - a slow disk - leaves `snapshotAt` alone, so the next flush tries
+         * again. */
+        if (this.snapshotWrite) return;
 
         const path = join(config.recording.dir, this.filename);
         const offset = this.writtenBytes;
@@ -1108,6 +1170,44 @@ export class RecordingService {
 
         this.snapshotAt = timestamp;
 
+        /* Not awaited. Everything it needs from the canvas is copied above;
+         * the encode, the write and the two fsyncs are the slow part, and they
+         * used to run inside the caller's `exclusive()` hold - every
+         * `snapshotMs`, the next flush, the mode sweeps, a season's end or
+         * start and a rollback all queued behind a datasync of up to 64 MiB.
+         * What does touch the snapshot file - `compact`, `close` and so
+         * `roll` - waits for it first (`settleSnapshot`). */
+        this.snapshotWrite = this.persistSnapshot(
+            path,
+            offset,
+            placed,
+            timestamp,
+            pixels,
+            window,
+        ).finally(() => {
+            this.snapshotWrite = null;
+        });
+    }
+
+    /**
+     * Waits for a snapshot write in flight. Before anything that replaces,
+     * deletes or stops describing the file it is written beside - a rename
+     * landing after `compact` deleted the snapshot would put back one naming
+     * the old file's offsets. Public for the tests, which read the file.
+     */
+    public async settleSnapshot() {
+        await this.snapshotWrite;
+    }
+
+    /** The slow half of `writeSnapshot`, off the canvas lock. Never rejects. */
+    private async persistSnapshot(
+        path: string,
+        offset: number,
+        placed: number,
+        timestamp: number,
+        pixels: ReturnType<RecordingService["snapshotPixels"]>,
+        window: { width: number; height: number; minX: number; minY: number },
+    ) {
         const temporary = `${this.recoverPath(path)}.${timestamp}`;
 
         try {
@@ -1118,6 +1218,7 @@ export class RecordingService {
                         timestamp: Long.fromNumber(timestamp),
                         byteOffset: Long.fromNumber(offset),
                         totalPixelsPlaced: Long.fromNumber(placed),
+                        pixelCount: Long.fromNumber(pixels.length),
                     },
                 }).finish(),
                 RecoverChunk.encode({ resize: window }).finish(),
@@ -1150,9 +1251,16 @@ export class RecordingService {
              * every reader here, and a keyframe carries contents only, so
              * applying several in a row is exactly applying one. */
             for (let at = 0; at < pixels.length; at += SNAPSHOT_PIXELS) {
+                /* Back to the event loop between slices - see SNAPSHOT_PIXELS.
+                 * Everything read off the canvas was copied above, so a
+                 * placement landing in the gap changes the canvas, not this. */
+                if (at) await Bun.sleep(0);
+
                 const encoded = RecoverChunk.encode({
                     contents: {
-                        pixels: pixels.slice(at, at + SNAPSHOT_PIXELS),
+                        pixels: RecordingService.toSnapshotPixels(
+                            pixels.slice(at, at + SNAPSHOT_PIXELS),
+                        ),
                     },
                 }).finish();
 
@@ -1176,17 +1284,33 @@ export class RecordingService {
                 }
             }
 
-            const framed = chunks.map((chunk) => {
-                const buf = Buffer.allocUnsafe(4 + chunk.byteLength);
+            /* Framed straight into one buffer of the size already summed above,
+             * rather than a framed copy of every chunk and then a concat of
+             * those - two full copies of up to 64 MiB per snapshot. */
+            const framed = Buffer.allocUnsafe(totalSize);
+            let position = 0;
+            for (const chunk of chunks) {
+                framed.writeUInt32BE(chunk.byteLength, position);
+                framed.set(chunk, position + 4);
+                position += 4 + chunk.byteLength;
+            }
 
-                buf.writeUInt32BE(chunk.byteLength);
-                buf.set(chunk, 4);
+            /* Durable before it is visible, and the rename durable after.
+             * Without the first, a power loss could leave the rename journaled
+             * and the blocks not: a cut file under the real name. Without the
+             * second, the old snapshot can come back - harmless, since its
+             * offset is still a boundary of the same recording. A process
+             * crash needs neither; a rename is atomic to the kernel. */
+            const handle = await open(temporary, "w");
+            try {
+                await handle.writeFile(framed);
+                await handle.datasync();
+            } finally {
+                await handle.close();
+            }
 
-                return buf;
-            });
-
-            await Bun.write(temporary, new Blob(framed));
             await rename(temporary, this.recoverPath(path));
+            await syncDirectory(config.recording.dir);
 
             this.logger.debug(
                 { file: this.filename, offset, pixels: pixels.length },
@@ -1244,7 +1368,12 @@ export class RecordingService {
         }
 
         const pixels: SnapshotPixel[] = [];
-        let point: { offset: number; placed: number; at: number } | null = null;
+        let point: {
+            offset: number;
+            placed: number;
+            at: number;
+            count: number;
+        } | null = null;
         let window: {
             width: number;
             height: number;
@@ -1254,7 +1383,14 @@ export class RecordingService {
 
         let at = 0;
 
-        while (at + 4 <= bytes.length) {
+        /* Any chunk that does not parse makes the whole file a miss. This used
+         * to stop reading there and keep what came before - and since the
+         * point and the window come first, a snapshot cut inside its contents
+         * was accepted with whatever pixels preceded the cut, and the canvas
+         * came up missing the rest. See `pixel_count` in recover.proto. */
+        while (at < bytes.length) {
+            if (at + 4 > bytes.length) return null;
+
             const length = bytes.readUInt32BE(at);
             at += 4;
 
@@ -1263,13 +1399,13 @@ export class RecordingService {
                 length > MAX_CHUNK_SIZE ||
                 at + length > bytes.length
             )
-                break;
+                return null;
 
             let chunk;
             try {
                 chunk = RecoverChunk.decode(bytes.subarray(at, at + length));
             } catch {
-                break;
+                return null;
             }
             at += length;
 
@@ -1285,6 +1421,7 @@ export class RecordingService {
                      * applying the snapshot against any other instant silently
                      * relocates the whole season's placement times. */
                     at: Number(fromLong(chunk.point.timestamp) ?? 0n),
+                    count: Number(chunk.point.pixelCount ?? 0),
                 };
             }
 
@@ -1311,22 +1448,18 @@ export class RecordingService {
         if (
             !point ||
             !window ||
-            !Number.isInteger(window.width) ||
-            !Number.isInteger(window.height) ||
-            !Number.isInteger(window.minX) ||
-            !Number.isInteger(window.minY) ||
-            window.width <= 0 ||
-            window.height <= 0 ||
-            window.width * window.height > MAX_CANVAS_AREA ||
+            pixels.length !== point.count ||
             /* A corner this far out would put some pixel `contains()` still
              * accepts outside what `pack` can round-trip - the same failure
-             * `reframe()` now refuses immediately rather than have `restore()`
+             * `reframe()` refuses immediately rather than have `restore()`
              * throw on it later, applied here before the window ever reaches
              * `canvas.reset()`. */
-            window.minX < -COORDINATE_LIMIT ||
-            window.minY < -COORDINATE_LIMIT ||
-            window.minX + window.width > COORDINATE_LIMIT ||
-            window.minY + window.height > COORDINATE_LIMIT
+            !isValidWindow(
+                window.width,
+                window.height,
+                window.minX,
+                window.minY,
+            )
         )
             return null;
 
@@ -1566,6 +1699,9 @@ export class RecordingService {
         if (this.filename !== filename)
             throw new RollbackRecordingChangedError();
 
+        // Its rename must not land after the delete below.
+        await this.settleSnapshot();
+
         const filepath = join(config.recording.dir, this.filename);
         const stamp = Date.now();
         // Unique regardless of whether `stamp` repeats - see compactionSeq's
@@ -1735,6 +1871,13 @@ export class RecordingService {
             throw err;
         }
 
+        /* The rewrite was datasync'd before the swap, but the swap itself is a
+         * directory entry. Until the directory reaches the disk, a power loss
+         * can bring the pre-rollback file back under the live name - the
+         * offender's placements with it, after the moderator was told they
+         * were gone. */
+        await syncDirectory(config.recording.dir);
+
         /* Right after the swap, not after this whole method returns: every
          * step still left below (dropping the stale snapshot, closing and
          * reopening the write handle) is its own await, and a ReplaySession
@@ -1877,6 +2020,8 @@ export class RecordingService {
      * `finalize()` is the one that says otherwise.
      */
     async close() {
+        await this.settleSnapshot();
+
         if (!this.file) return;
 
         await this.file.datasync();

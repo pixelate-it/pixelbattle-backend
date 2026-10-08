@@ -4,6 +4,7 @@ import { EntityNotFoundError } from "@core/errors/api";
 import { GameStatus } from "@modules/game";
 import type { PlayerRef } from "./serialize";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 
 interface FlaggedEntry {
     user: bigint;
@@ -69,12 +70,7 @@ export const flagged: RouteOptions<
                 id: {
                     oneOf: [
                         { type: "string", const: "current" },
-                        {
-                            type: "string",
-                            minLength: 16,
-                            maxLength: 20,
-                            pattern: "^[1-9][0-9]*$",
-                        },
+                        SNOWFLAKE_PARAM,
                     ],
                 },
             },

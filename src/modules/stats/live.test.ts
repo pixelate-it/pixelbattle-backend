@@ -155,6 +155,26 @@ describe("LiveStats.record", () => {
     });
 });
 
+describe("LiveStats.restore", () => {
+    test("puts back what a reset dropped, heat map included", () => {
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 4);
+        stats.record(ALICE, 1, 1, 0xff0000, AT);
+        stats.heat.record(1, 1);
+
+        const snapshot = stats.capture();
+        stats.reset(2n, 8, 8);
+        stats.record(BOB, 2, 2, 0x00ff00, AT + 1000);
+
+        stats.restore(snapshot);
+
+        expect(stats.behaviorFor(ALICE)).not.toBe(null);
+        expect(stats.behaviorFor(BOB)).toBe(null);
+        expect(stats.heat.width).toBe(4);
+        expect(stats.heat.counts[1 * 4 + 1]).toBe(1);
+    });
+});
+
 describe("LiveStats.seed", () => {
     let dir: string;
     let previousDir: string;
@@ -241,6 +261,26 @@ describe("LiveStats.seed", () => {
         expect(behavior.fastReclaimCount).toBe(1);
     });
 
+    test("a mode's blot between a take and a repaint is not a reclaim after a restart either", async () => {
+        /* What the live path already gets right (above, through
+         * recordSystemWrite) and aggregate.ts too. The replay skipped the
+         * mode's pixel before moving ownership, so it still read Bob as the
+         * owner and Alice's repaint as taking it back from him. */
+        const name = await writeRecording("1.mltn", [
+            { at: AT, changes: [px(0, ALICE)] },
+            { at: AT + 10_000, changes: [px(0, BOB)] },
+            { at: AT + 20_000, changes: [px(0, INFECTION)] },
+            { at: AT + 30_000, changes: [px(0, ALICE)] },
+        ]);
+
+        const stats = new LiveStats();
+        await stats.seed(1n, name, { width: 4, height: 4, minX: 0, minY: 0 });
+
+        expect(stats.behaviorFor(ALICE)!.reclaimCount).toBe(0);
+        // Still not a player, for the board or the SPRT.
+        expect(stats.behaviorFor(INFECTION)).toBeNull();
+    });
+
     /**
      * The bug this guards: the replay used to store `at ?? 0` as the
      * acquisition time whenever a delta carried none - Bob's, here - so
@@ -280,7 +320,7 @@ describe("LiveStats.seed", () => {
      * ownership into the new season's maps - wrong standings, wrong SPRT triage,
      * wrong heat map, for the rest of the new season's run.
      */
-    test("abandons the replay when a new season resets underneath it", async () => {
+    test("keeps the replay out of a new season reset underneath it", async () => {
         const name = await writeRecording("1.mltn", [
             { at: AT, changes: [px(0, ALICE, 0xff0000)] },
             { at: AT + 1000, changes: [px(1, BOB, 0x00ff00)] },
@@ -306,6 +346,73 @@ describe("LiveStats.seed", () => {
         /* `total` is the cell count, so it is 8x8 either way - what matters is
          * that no cell was lit. Season 1's two placements would have landed at
          * (0,0) and (1,0), which season 2's grid also covers. */
+        expect([...stats.heat.counts].filter(Boolean)).toEqual([]);
+    });
+
+    /* Regression: the replay used to quit at the season change, so a start
+     * that then failed restored a season missing everything before the boot,
+     * with nothing left to reseed it. */
+    test.each([
+        ["after the replay finished", true],
+        ["while the replay is still running", false],
+    ])(
+        "hands the replay back to a season restored %s",
+        async (_, finishFirst) => {
+            const name = await writeRecording("1.mltn", [
+                { at: AT, changes: [px(0, ALICE, 0xff0000)] },
+                { at: AT + 1000, changes: [px(1, BOB, 0x00ff00)] },
+            ]);
+
+            const stats = new LiveStats();
+            const seeding = stats.seed(1n, name, {
+                width: 4,
+                height: 4,
+                minX: 0,
+                minY: 0,
+            });
+
+            // A season start: capture, then reset onto the new season.
+            const snapshot = stats.capture();
+            stats.reset(2n, 8, 8, 0, 0);
+
+            if (finishFirst) await seeding;
+            // ...which fails, and puts season 1 back.
+            stats.restore(snapshot);
+            await seeding;
+
+            expect(stats.behaviorFor(ALICE)).not.toBeNull();
+            expect(stats.behaviorFor(BOB)).not.toBeNull();
+            expect(stats.heat.width).toBe(4);
+            expect([...stats.heat.counts].filter(Boolean)).toEqual([1, 1]);
+        },
+    );
+
+    test("drops the replay of a season whose successor started for good", async () => {
+        /* The other side of the test above: once the start has gone through,
+         * nothing can restore season 1, so its replay is not kept around for
+         * the whole of season 2 - neither parked when it finishes nor folded
+         * into season 2's maps. */
+        const name = await writeRecording("1.mltn", [
+            { at: AT, changes: [px(0, ALICE, 0xff0000)] },
+            { at: AT + 1000, changes: [px(1, BOB, 0x00ff00)] },
+        ]);
+
+        const stats = new LiveStats();
+        const seeding = stats.seed(1n, name, {
+            width: 4,
+            height: 4,
+            minX: 0,
+            minY: 0,
+        });
+
+        const snapshot = stats.capture();
+        stats.reset(2n, 8, 8, 0, 0);
+        stats.settle();
+        await seeding;
+
+        // A restore that comes anyway has nothing parked to fold back in.
+        stats.restore(snapshot);
+        expect(stats.behaviorFor(ALICE)).toBeNull();
         expect([...stats.heat.counts].filter(Boolean)).toEqual([]);
     });
 

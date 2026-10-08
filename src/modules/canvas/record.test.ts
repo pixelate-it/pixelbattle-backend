@@ -984,6 +984,99 @@ describe("RecordingService snapshots", () => {
         });
     });
 
+    /* Its point and window come first, so a snapshot cut inside its contents
+     * - renamed into place before its blocks reached the disk - still parsed
+     * up to the cut. It used to be applied with whatever pixels preceded it,
+     * and the replay resumed past the offset, so the rest never came back. */
+    test("discards a snapshot cut inside its contents", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            await first.flush();
+
+            later(60);
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: 8n,
+                tag: null,
+            });
+            await first.flush();
+            await one.close();
+
+            const path = join(dir, (await only(dir, ".mltn.recover"))[0]!);
+            const bytes = await readFile(path);
+            await writeFile(path, bytes.subarray(0, bytes.length - 3));
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0x00ff00);
+        });
+    });
+
+    /* "Nobody" and "no tag" are null on the canvas. With implicit presence an
+     * omitted uint64 decoded as 0, so every snapshot boot handed untagged and
+     * authorless pixels back as `0n` - a tag the leaderboard counted and a
+     * player the live standings listed. */
+    test("a snapshot keeps a null author and tag null", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+            first.setPixel({
+                x: 2,
+                y: 2,
+                color: 0x00ff00,
+                author: null,
+                tag: null,
+            });
+            await first.flush();
+
+            later(60);
+            first.setPixel({
+                x: 3,
+                y: 3,
+                color: 0x0000ff,
+                author: 8n,
+                tag: 7n,
+            });
+            await first.flush();
+            await one.close();
+
+            /* Applied, the window says 9 wide; discarded, the recording puts
+             * it back at 4. Without it a full replay - which always kept
+             * null - would pass this test on its own. */
+            const path = join(dir, (await only(dir, ".mltn.recover"))[0]!);
+            await patchSnapshotChunk(path, "resize", () => ({ width: 9 }));
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.width).toBe(9);
+            expect(second.getPixel(1, 1)?.tag).toBeNull();
+            expect(second.getPixel(2, 2)?.author).toBeNull();
+            expect(second.getPixel(3, 3)?.tag).toBe(7n);
+        });
+    });
+
     /* The offset itself is the one field nothing but the recording can
      * confirm - a plausible-looking snapshot naming a byte offset that is
      * not actually where a chunk starts must not be trusted, since resuming
@@ -1847,7 +1940,17 @@ describe("RecordingService file handling", () => {
                     buffer.subarray(offset + 4, offset + 4 + length),
                 );
 
-                if (!chunk.contents)
+                /* The point has to agree with the contents swapped in below,
+                 * or the reader refuses the file as incomplete. */
+                if (chunk.point) {
+                    const body = RecoverChunk.encode({
+                        point: { ...chunk.point, pixelCount: PIXELS },
+                    }).finish();
+                    const frame = Buffer.allocUnsafe(4 + body.byteLength);
+                    frame.writeUInt32BE(body.byteLength);
+                    frame.set(body, 4);
+                    kept.push(frame);
+                } else if (!chunk.contents)
                     kept.push(
                         Buffer.from(
                             buffer.subarray(offset, offset + 4 + length),

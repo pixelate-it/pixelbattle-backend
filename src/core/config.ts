@@ -96,15 +96,31 @@ export const config = {
      * can otherwise wait indefinitely (`idleTimeout`, `ackTimeout`, ...).
      */
     databasePool: {
-        max: import.meta.env.POSTGRES_POOL_MAX
-            ? parseInt(import.meta.env.POSTGRES_POOL_MAX)
-            : 10,
-        idleTimeoutMs: import.meta.env.POSTGRES_POOL_IDLE_TIMEOUT_MS
-            ? parseInt(import.meta.env.POSTGRES_POOL_IDLE_TIMEOUT_MS)
-            : 10_000,
-        connectionTimeoutMs: import.meta.env.POSTGRES_POOL_CONNECTION_TIMEOUT_MS
-            ? parseInt(import.meta.env.POSTGRES_POOL_CONNECTION_TIMEOUT_MS)
-            : 10_000,
+        max: intEnv("POSTGRES_POOL_MAX", import.meta.env.POSTGRES_POOL_MAX, 10),
+        idleTimeoutMs: intEnv(
+            "POSTGRES_POOL_IDLE_TIMEOUT_MS",
+            import.meta.env.POSTGRES_POOL_IDLE_TIMEOUT_MS,
+            10_000,
+        ),
+        connectionTimeoutMs: intEnv(
+            "POSTGRES_POOL_CONNECTION_TIMEOUT_MS",
+            import.meta.env.POSTGRES_POOL_CONNECTION_TIMEOUT_MS,
+            10_000,
+        ),
+        /* The same argument one level down: a connection timeout bounds
+         * waiting *for* a client, nothing bounds what a client then waits on.
+         * A query stuck behind a lock or on a half-open socket held its pooled
+         * client forever, and ten of those were the whole pool - every
+         * `bindUser` and every placement's `authorize()` then failed on the
+         * connection timeout above. Server-side, so Postgres cancels the
+         * statement rather than the client walking away from a connection
+         * that is still busy. `migrate.ts` passes 0: an index build is
+         * allowed to take as long as it takes. */
+        statementTimeoutMs: intEnv(
+            "POSTGRES_STATEMENT_TIMEOUT_MS",
+            import.meta.env.POSTGRES_STATEMENT_TIMEOUT_MS,
+            5_000,
+        ),
     },
     webhook: {
         moderation: webhookUrl(import.meta.env.DISCORD_MODERATION_WEBHOOK_URL),
@@ -175,6 +191,15 @@ export const config = {
         pollMs: import.meta.env.STATS_POLL_MS
             ? parseInt(import.meta.env.STATS_POLL_MS)
             : 60_000,
+        /* The statement timeout on the stats tables' own pool. The shared
+         * pool's 5s is sized for a request; a season's rollup groups every
+         * player in it and its upserts write them all, and on a large season
+         * either outlasts 5s every time - read as an outage, retried for six
+         * hours and then given up on. Still bounded, so a statement that
+         * truly hangs is not waited on forever. */
+        statementTimeoutMs: import.meta.env.STATS_STATEMENT_TIMEOUT_MS
+            ? parseInt(import.meta.env.STATS_STATEMENT_TIMEOUT_MS)
+            : 120_000,
         // A claim older than this is assumed to belong to a crashed run and
         // is taken over. Comfortably longer than the slowest plausible replay.
         staleClaimMs: import.meta.env.STATS_STALE_CLAIM_MS

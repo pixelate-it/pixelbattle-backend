@@ -17,8 +17,29 @@ export abstract class AuthHelper<T extends SocialAccount> {
             },
         );
 
+        /* A provider answering with an error - GitHub's 403 rate limit, a 5xx
+         * - still sends JSON, just not an account. Read as one, its missing id
+         * became the string "undefined": a 500 today, and the same external
+         * id for every failed login the day anything stops throwing on the
+         * missing username. Thrown here, inside the callback's own catch, it
+         * is the login error it actually is. */
+        if (!response.ok)
+            throw new Error(
+                `userinfo request failed with status ${response.status}`,
+            );
+
         const data = (await response.json()) as T;
-        this.userId = String(data.id);
+
+        const id = this.accountId(data);
+        if (id === undefined || id === null || id === "")
+            throw new Error("userinfo response carries no account id");
+
+        this.userId = String(id);
         return data;
+    }
+
+    /** Where the provider's response keeps the account id. */
+    protected accountId(data: unknown): unknown {
+        return (data as { id?: unknown } | null)?.id;
     }
 }
