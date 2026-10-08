@@ -204,7 +204,13 @@ export class BaseRepository<
         for (const key of this.secondaryKeys) {
             const val = document[key];
             if (val != null) {
-                this.cache.del(`${String(key)}:${val}`);
+                const secondaryKey = `${String(key)}:${val}`;
+                /* Stamped as well as dropped, as `saveToCache` stamps it:
+                 * otherwise a miss for this value issued before the write and
+                 * answered after it still passes `admitWrite`, and caches "no
+                 * such row" for a value a row now has. */
+                this.admitWrite(secondaryKey, seq);
+                this.cache.del(secondaryKey);
             }
         }
     }
@@ -509,13 +515,60 @@ export class BaseRepository<
 
     // == Update methods ===
 
+    /**
+     * Where the sequence stands now - taken just before a write is sent, and
+     * handed to `settleWrite` once its row comes back. Not a ticket of its
+     * own, just a watermark.
+     */
+    protected writeWatermark(): number {
+        return this.writeSeq;
+    }
+
+    /**
+     * Caches the row a write produced - unless another write to the same row
+     * settled while this one was in flight.
+     *
+     * Responses arrive in whatever order the pool's connections return them,
+     * not in commit order, so there is no telling which `RETURNING` row is
+     * the newer one - and caching the older pinned a row the database no
+     * longer held for a full TTL: an update racing a delete put a deleted
+     * session back, an update racing an update kept the loser's columns.
+     * Evicted instead; the next read asks the database, which does know.
+     *
+     * Every write that caches its own `RETURNING` row goes through this - a
+     * subclass's raw statement (an increment, a lock-guarded transaction) as
+     * much as `updateOne`, or it reopens the race this closes.
+     */
+    protected settleWrite(
+        document: Selectable<DB[TB]>,
+        issuedAt: number,
+    ): Selectable<DB[TB]> {
+        const seq = this.nextSeq();
+        const masterKey = this.masterKeyOf(document);
+
+        const last = this.docSeq.get(masterKey);
+        if (last && last.seq > issuedAt) {
+            /* The cached copy's keys as well as this row's, as `swapCache`
+             * does. The two can disagree on a secondary key - a rename racing
+             * another write to the row - and a pointer left behind by the
+             * cached copy outlives its master: `resolveCached` reads a missing
+             * master as "no such row", for that name, for a full TTL. */
+            const cached = this.cache.get(masterKey);
+            if (cached && typeof cached === "object")
+                this.evictCache(cached as Selectable<DB[TB]>, seq);
+
+            this.evictCache(document, seq);
+            return document;
+        }
+
+        return this.swapCache(document, seq);
+    }
+
     async updateOne(
         filter: WhereFilter<DB, TB>,
         data: Updateable<DB[TB]>,
     ): Promise<Selectable<DB[TB]> | null> {
-        /* Where the sequence stood when this write was sent - not a ticket of
-         * its own, just a watermark to compare against below. */
-        const issuedAt = this.writeSeq;
+        const issuedAt = this.writeWatermark();
 
         const result: Selectable<DB[TB]> | undefined = await applyWhere(
             (this.db.updateTable(this.table) as any).set(data),
@@ -526,24 +579,7 @@ export class BaseRepository<
 
         if (!result) return null;
 
-        const document = result as Selectable<DB[TB]>;
-        const seq = this.nextSeq();
-
-        /* Another write to this same row settled while this one was in
-         * flight. Responses arrive in whatever order the pool's connections
-         * return them, not in commit order, so there is no telling which
-         * `RETURNING` row is the newer one - and caching the older pinned a
-         * row the database no longer held for a full TTL: an update racing a
-         * delete put a deleted session back, an update racing an update kept
-         * the loser's columns. Evicted instead; the next read asks the
-         * database, which does know. */
-        const last = this.docSeq.get(this.masterKeyOf(document));
-        if (last && last.seq > issuedAt) {
-            this.evictCache(document, seq);
-            return document;
-        }
-
-        return this.swapCache(document, seq);
+        return this.settleWrite(result as Selectable<DB[TB]>, issuedAt);
     }
 
     /**

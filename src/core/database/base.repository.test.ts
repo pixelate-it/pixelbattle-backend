@@ -257,6 +257,54 @@ describe("BaseRepository", () => {
         expect((await repo.findById(1))?.name).toBe("B");
     });
 
+    /* Regression: the evicting write dropped only its own row's secondary
+     * keys, so the pointer the other write had cached for the new name stayed
+     * behind with no master - and a missing master reads as "not found". */
+    it("does not leave a renamed row unfindable by its new name after two concurrent writes", async () => {
+        const { repo, db, delay } = await makeRepo(["id", "name"]);
+        await db
+            .insertInto("docs")
+            .values({ id: 1, name: "start", email: null })
+            .execute();
+
+        // A commits first and still names "start"; the rename's response
+        // arrives first and is cached under "renamed".
+        delay.queueDelay(20); // A's response
+        delay.queueDelay(5); // the rename's response
+
+        const a = repo.updateOne({ id: 1 }, { email: "a@example.com" });
+        const rename = repo.updateOne({ id: 1 }, { name: "renamed" });
+        await Promise.all([a, rename]);
+
+        expect((await repo.findByField("name", "renamed"))?.id).toBe(1);
+    });
+
+    /* Regression: the evicting write stamped only the master key, so a miss
+     * for the new name issued before the rename and answered after it still
+     * passed admitWrite and cached "not found" for a name a row now had. */
+    it("does not cache a stale miss for a value two concurrent writes just gave a row", async () => {
+        const { repo, db, delay } = await makeRepo(["id", "name"]);
+        await db
+            .insertInto("docs")
+            .values({ id: 1, name: "start", email: null })
+            .execute();
+
+        /* A lands first and answers first, still naming "start"; the
+         * rename's answer then finds A settled in its flight and evicts -
+         * the branch that left "renamed" unstamped. */
+        delay.queueDelay(60); // the miss for "renamed", answered last
+        delay.queueDelay(5); // A's response
+        delay.queueDelay(20); // the rename's response
+
+        const miss = repo.findByField("name", "renamed");
+        const a = repo.updateOne({ id: 1 }, { email: "a@example.com" });
+        const rename = repo.updateOne({ id: 1 }, { name: "renamed" });
+        await Promise.all([a, rename]);
+        expect(await miss).toBeNull();
+
+        expect((await repo.findByField("name", "renamed"))?.id).toBe(1);
+    });
+
     it("does not let a stale cache read (in flight before a delete) resurrect the document after eviction", async () => {
         const { repo, db, delay } = await makeRepo();
         await db

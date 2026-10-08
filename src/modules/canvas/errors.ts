@@ -38,6 +38,23 @@ export class RollbackRecordingDefectError extends ApiError {
     }
 }
 
+/**
+ * The recording a replay is reading names something its writer could never
+ * have produced - a bit flip in a `Resize` - so the frame cannot be drawn.
+ * The replay's counterpart to `RollbackRecordingDefectError`, refused the same
+ * way rather than as a bare 500.
+ */
+export class ReplayRecordingDefectError extends ApiError {
+    public statusCode = 409;
+    public message =
+        "The recording could not be read at this moment - it may be corrupt";
+
+    constructor(defect: string, detail: Record<string, unknown>) {
+        super();
+        this.data = { defect, detail };
+    }
+}
+
 export class ReplaySessionInvalidatedError extends ApiError {
     public statusCode = 409;
     public message =

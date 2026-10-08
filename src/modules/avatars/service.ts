@@ -8,14 +8,18 @@ import {
     utimes,
     writeFile,
 } from "fs/promises";
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { join } from "path";
+import { SerialQueue } from "@utils";
 
 export class AvatarService {
     private interval?: Timer;
 
     // See cleanup().
     private static readonly graceMs = 10 * 60 * 1000;
+
+    /** Orders a save's check-and-touch against the cleanup's stat-and-unlink. */
+    private readonly files = new SerialQueue();
 
     private constructor(
         private readonly app: FastifyInstance,
@@ -49,23 +53,41 @@ export class AvatarService {
 
         await mkdir(subdir, { recursive: true });
 
+        return this.files.run(() => this.place(filepath, hash, buffer));
+    }
+
+    private async place(
+        filepath: string,
+        hash: string,
+        buffer: Buffer,
+    ): Promise<string> {
         /* Already there - the same canvas region cropped by somebody else, or
          * by the same player again. Rewriting it in place truncated a file
          * that is being served as immutable for a year, and a request landing
          * inside the rewrite could be cached empty. Touched instead, so the
-         * cleanup's grace period counts from this save. */
+         * cleanup's grace period counts from this save.
+         *
+         * Only when it is whole, though: a file the old in-place write left
+         * cut short by a crash has the right name and the wrong bytes, and
+         * trusting the name alone would keep it that way for good. */
+        const existing = await stat(filepath).catch(() => null);
         const now = new Date();
         if (
-            await utimes(filepath, now, now).then(
+            existing?.size === buffer.length &&
+            // Gone since the stat (the cleanup) - written afresh below.
+            (await utimes(filepath, now, now).then(
                 () => true,
                 () => false,
-            )
+            ))
         )
             return hash;
 
         /* Written aside and renamed in, so the path only ever names a complete
-         * file. Same directory, so the rename cannot cross a filesystem. */
-        const temporary = `${filepath}.${process.pid}.${Date.now()}.tmp`;
+         * file. Same directory, so the rename cannot cross a filesystem. A
+         * random suffix, not the time: two saves of the same crop in one
+         * millisecond (a double submit) shared a temporary path, and the
+         * second rename found it already gone. */
+        const temporary = `${filepath}.${randomUUID()}.tmp`;
         try {
             await writeFile(temporary, buffer);
             await rename(temporary, filepath);
@@ -105,15 +127,23 @@ export class AvatarService {
 
                 const path = join(this.dir, subdir.name, file);
 
-                /* A missing file is already the outcome we wanted, and a
-                 * failed stat must not be read as "old enough to delete". */
-                const mtimeMs = await stat(path)
-                    .then((stats) => stats.mtimeMs)
-                    .catch(() => null);
+                /* The stat and the unlink as one turn of `files`, which a
+                 * save's own check-and-touch also takes. Apart, a save could
+                 * land between them: it saw the file, touched it and returned
+                 * its hash, and the unlink then removed it on the strength of
+                 * the mtime read before the touch - a profile pointing at a
+                 * 404 a CDN keeps for a year. */
+                await this.files.run(async () => {
+                    /* A missing file is already the outcome we wanted, and a
+                     * failed stat must not be read as "old enough to delete". */
+                    const mtimeMs = await stat(path)
+                        .then((stats) => stats.mtimeMs)
+                        .catch(() => null);
 
-                if (mtimeMs === null || mtimeMs >= startedAt) continue;
+                    if (mtimeMs === null || mtimeMs >= startedAt) return;
 
-                await unlink(path).catch(() => {});
+                    await unlink(path).catch(() => {});
+                });
             }
         }
     }

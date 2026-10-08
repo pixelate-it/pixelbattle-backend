@@ -9,6 +9,7 @@ import { EntityNotFoundError } from "@core/errors/api";
 import { MAX_TIMESTAMP } from "@modules/game/entity";
 import { issueBan, liveBan } from "../issue";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 
 export const post: RouteOptions<
     Server,
@@ -23,12 +24,7 @@ export const post: RouteOptions<
             type: "object",
             required: ["id", "reason"],
             properties: {
-                id: {
-                    type: "string",
-                    minLength: 16,
-                    maxLength: 20,
-                    pattern: "^[1-9][0-9]*$",
-                },
+                id: SNOWFLAKE_PARAM,
                 reason: {
                     type: "string",
                     minLength: 1,
@@ -61,7 +57,7 @@ export const post: RouteOptions<
         if (player.role >= request.user!.role) throw new NotAllowedError(id);
         const current = await liveBan(request.server, player);
         if (current)
-            throw new AlreadyBannedError(id, current.until?.getTime() ?? 0);
+            throw new AlreadyBannedError(id, current.until?.getTime() ?? null);
 
         const ban = await issueBan(request.server, {
             player,

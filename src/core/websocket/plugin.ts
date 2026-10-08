@@ -109,6 +109,13 @@ const BUFFER_SAMPLE_MS = 200;
  */
 const backpressureWarnAt = config.security.websocket.maxBufferedBytes * 0.5;
 
+/* fast-jwt's codes for a well-signed token used outside its validity window. */
+const TIME_WINDOW_CODES = new Set(["FAST_JWT_EXPIRED", "FAST_JWT_INACTIVE"]);
+
+function isTimeWindowError(err: unknown) {
+    return TIME_WINDOW_CODES.has((err as { code?: string } | null)?.code ?? "");
+}
+
 /**
  * Resolves the player behind an upgrade request.
  *
@@ -121,13 +128,6 @@ const backpressureWarnAt = config.security.websocket.maxBufferedBytes * 0.5;
  * that opens with an expired cookie is unauthenticated for its whole life,
  * which is what `CLIENT_REAUTH` exists to let the client fix.
  */
-/* fast-jwt's codes for a well-signed token used outside its validity window. */
-const TIME_WINDOW_CODES = new Set(["FAST_JWT_EXPIRED", "FAST_JWT_INACTIVE"]);
-
-function isTimeWindowError(err: unknown) {
-    return TIME_WINDOW_CODES.has((err as { code?: string } | null)?.code ?? "");
-}
-
 async function resolveUser(
     app: FastifyInstance,
     cookieHeader: string | null,

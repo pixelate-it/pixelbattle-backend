@@ -4,6 +4,7 @@ import { UserRole } from "@modules/users";
 import { EntityNotFoundError } from "@core/errors/api";
 import { NotEnoughPrivilegesError } from "@modules/users/errors";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 
 export const get: RouteOptions<
     Server,
@@ -17,12 +18,7 @@ export const get: RouteOptions<
         params: {
             type: "object",
             properties: {
-                id: {
-                    type: "string",
-                    minLength: 16,
-                    maxLength: 20,
-                    pattern: "^[1-9][0-9]*$",
-                },
+                id: SNOWFLAKE_PARAM,
             },
         },
     },

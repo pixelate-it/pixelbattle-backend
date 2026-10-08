@@ -33,8 +33,7 @@ import {
     readRecording,
     type RecordingDefect,
 } from "./reader";
-import { COORDINATE_LIMIT, unpackX, unpackY } from "./coordinates";
-import { MAX_CANVAS_AREA } from "./types";
+import { isValidWindow, unpackX, unpackY } from "./coordinates";
 import { invalidateReplaySession } from "./replay";
 
 /* molten.ore. 2 -> 3 when the header gained the game parameters, 3 -> 4 when
@@ -228,6 +227,9 @@ export class RecordingService {
     /* When the last snapshot was taken, so `snapshotMs` means what it says
      * regardless of how often a flush happens to land. */
     private snapshotAt = 0;
+
+    // The snapshot being written off the lock, if any - see writeSnapshot().
+    private snapshotWrite: Promise<void> | null = null;
 
     /**
      * Whether this file's `Footer` has been written.
@@ -1039,7 +1041,7 @@ export class RecordingService {
             config.recording.snapshotMs &&
             timestamp - this.snapshotAt >= config.recording.snapshotMs
         )
-            await this.writeSnapshot();
+            this.writeSnapshot();
     }
 
     /**
@@ -1144,8 +1146,13 @@ export class RecordingService {
      * slower boot and nothing else, which is the whole reason this is safe to
      * put on the flush path at all.
      */
-    private async writeSnapshot() {
+    private writeSnapshot() {
         if (!this.filename || !config.recording.snapshotMs) return;
+
+        /* One at a time. A write still in flight when the next one falls due
+         * - a slow disk - leaves `snapshotAt` alone, so the next flush tries
+         * again. */
+        if (this.snapshotWrite) return;
 
         const path = join(config.recording.dir, this.filename);
         const offset = this.writtenBytes;
@@ -1163,6 +1170,44 @@ export class RecordingService {
 
         this.snapshotAt = timestamp;
 
+        /* Not awaited. Everything it needs from the canvas is copied above;
+         * the encode, the write and the two fsyncs are the slow part, and they
+         * used to run inside the caller's `exclusive()` hold - every
+         * `snapshotMs`, the next flush, the mode sweeps, a season's end or
+         * start and a rollback all queued behind a datasync of up to 64 MiB.
+         * What does touch the snapshot file - `compact`, `close` and so
+         * `roll` - waits for it first (`settleSnapshot`). */
+        this.snapshotWrite = this.persistSnapshot(
+            path,
+            offset,
+            placed,
+            timestamp,
+            pixels,
+            window,
+        ).finally(() => {
+            this.snapshotWrite = null;
+        });
+    }
+
+    /**
+     * Waits for a snapshot write in flight. Before anything that replaces,
+     * deletes or stops describing the file it is written beside - a rename
+     * landing after `compact` deleted the snapshot would put back one naming
+     * the old file's offsets. Public for the tests, which read the file.
+     */
+    public async settleSnapshot() {
+        await this.snapshotWrite;
+    }
+
+    /** The slow half of `writeSnapshot`, off the canvas lock. Never rejects. */
+    private async persistSnapshot(
+        path: string,
+        offset: number,
+        placed: number,
+        timestamp: number,
+        pixels: ReturnType<RecordingService["snapshotPixels"]>,
+        window: { width: number; height: number; minX: number; minY: number },
+    ) {
         const temporary = `${this.recoverPath(path)}.${timestamp}`;
 
         try {
@@ -1239,14 +1284,16 @@ export class RecordingService {
                 }
             }
 
-            const framed = chunks.map((chunk) => {
-                const buf = Buffer.allocUnsafe(4 + chunk.byteLength);
-
-                buf.writeUInt32BE(chunk.byteLength);
-                buf.set(chunk, 4);
-
-                return buf;
-            });
+            /* Framed straight into one buffer of the size already summed above,
+             * rather than a framed copy of every chunk and then a concat of
+             * those - two full copies of up to 64 MiB per snapshot. */
+            const framed = Buffer.allocUnsafe(totalSize);
+            let position = 0;
+            for (const chunk of chunks) {
+                framed.writeUInt32BE(chunk.byteLength, position);
+                framed.set(chunk, position + 4);
+                position += 4 + chunk.byteLength;
+            }
 
             /* Durable before it is visible, and the rename durable after.
              * Without the first, a power loss could leave the rename journaled
@@ -1256,7 +1303,7 @@ export class RecordingService {
              * crash needs neither; a rename is atomic to the kernel. */
             const handle = await open(temporary, "w");
             try {
-                await handle.writeFile(Buffer.concat(framed));
+                await handle.writeFile(framed);
                 await handle.datasync();
             } finally {
                 await handle.close();
@@ -1402,22 +1449,17 @@ export class RecordingService {
             !point ||
             !window ||
             pixels.length !== point.count ||
-            !Number.isInteger(window.width) ||
-            !Number.isInteger(window.height) ||
-            !Number.isInteger(window.minX) ||
-            !Number.isInteger(window.minY) ||
-            window.width <= 0 ||
-            window.height <= 0 ||
-            window.width * window.height > MAX_CANVAS_AREA ||
             /* A corner this far out would put some pixel `contains()` still
              * accepts outside what `pack` can round-trip - the same failure
-             * `reframe()` now refuses immediately rather than have `restore()`
+             * `reframe()` refuses immediately rather than have `restore()`
              * throw on it later, applied here before the window ever reaches
              * `canvas.reset()`. */
-            window.minX < -COORDINATE_LIMIT ||
-            window.minY < -COORDINATE_LIMIT ||
-            window.minX + window.width > COORDINATE_LIMIT ||
-            window.minY + window.height > COORDINATE_LIMIT
+            !isValidWindow(
+                window.width,
+                window.height,
+                window.minX,
+                window.minY,
+            )
         )
             return null;
 
@@ -1656,6 +1698,9 @@ export class RecordingService {
         if (!this.filename) throw new RollbackUnavailableError();
         if (this.filename !== filename)
             throw new RollbackRecordingChangedError();
+
+        // Its rename must not land after the delete below.
+        await this.settleSnapshot();
 
         const filepath = join(config.recording.dir, this.filename);
         const stamp = Date.now();
@@ -1975,6 +2020,8 @@ export class RecordingService {
      * `finalize()` is the one that says otherwise.
      */
     async close() {
+        await this.settleSnapshot();
+
         if (!this.file) return;
 
         await this.file.datasync();

@@ -1,6 +1,7 @@
 import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
-import { requireOwnedOrModeratedTag, SNOWFLAKE_PARAM } from "../types";
+import { requireOwnedOrModeratedTag } from "../types";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 import { disband } from "../service";
 import { webhook } from "@utils";
 import { limit } from "@core/rate-limit";

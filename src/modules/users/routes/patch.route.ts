@@ -17,6 +17,7 @@ import {
 } from "../username";
 import { serializeProfile } from "./serialize";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 
 /** Generous for a profile picture, far below a full-canvas (4096) encode. */
 const MAX_AVATAR_SIZE = 512;
@@ -53,12 +54,7 @@ export const patch: RouteOptions<
                             type: "string",
                             const: "me",
                         },
-                        {
-                            type: "string",
-                            minLength: 16,
-                            maxLength: 20,
-                            pattern: "^[1-9][0-9]*$",
-                        },
+                        SNOWFLAKE_PARAM,
                     ],
                 },
             },

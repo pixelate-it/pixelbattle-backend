@@ -1,4 +1,4 @@
-import type { Point } from "./types";
+import { MAX_CANVAS_AREA, type Point } from "./types";
 
 /**
  * The canvas' coordinate primitives.
@@ -38,6 +38,36 @@ const STRIDE = 1 << 16;
  * key that wraps lands on another pixel rather than erroring.
  */
 export const COORDINATE_LIMIT = BIAS;
+
+/**
+ * Whether a size and a corner describe a window the canvas could ever have:
+ * an allocation under `MAX_CANVAS_AREA`, and every pixel in it inside what
+ * `pack` can round-trip.
+ *
+ * One test for every place a window arrives from disk unchecked - a replayed
+ * `Resize`, a snapshot's own window, the live canvas' `reframe` - so a
+ * corrupted one is refused the same way wherever it turns up.
+ */
+export function isValidWindow(
+    width: number,
+    height: number,
+    minX: number,
+    minY: number,
+): boolean {
+    return (
+        Number.isInteger(width) &&
+        Number.isInteger(height) &&
+        Number.isInteger(minX) &&
+        Number.isInteger(minY) &&
+        width > 0 &&
+        height > 0 &&
+        width * height <= MAX_CANVAS_AREA &&
+        minX >= -COORDINATE_LIMIT &&
+        minY >= -COORDINATE_LIMIT &&
+        minX + width <= COORDINATE_LIMIT &&
+        minY + height <= COORDINATE_LIMIT
+    );
+}
 
 /**
  * One number naming a coordinate, stable across every resize.

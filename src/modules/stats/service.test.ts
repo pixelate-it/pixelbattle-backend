@@ -387,6 +387,63 @@ describe("StatsService.runPending", () => {
         expect(games.get(1n)!.statsComputedAt).toBeInstanceOf(Date);
     });
 
+    describe("repeated failures", () => {
+        const fail = async (error: unknown, times = 3) => {
+            const recording = await writeRecording("1.mltn", [
+                { at: NOW + 1000, changes: [px(0, who(7n))] },
+            ]);
+            const { app, games } = makeApp([makeGame({ recording })]);
+
+            app.repository.seasonStats.writeSeason = async () => {
+                throw error;
+            };
+
+            const service = makeService(app);
+
+            for (let attempt = 0; attempt < times; attempt++) {
+                await expect(service.runPending()).rejects.toBe(error);
+                // The claim ageing out, as the next poll would find it.
+                games.set(1n, { ...games.get(1n)!, statsStartedAt: null });
+            }
+
+            return games.get(1n)!;
+        };
+
+        test("abandon a season whose aggregation keeps throwing", async () => {
+            const game = await fail(new Error("boom"));
+
+            expect(game.statsError).toBe("aggregation_failed");
+            expect(game.statsComputedAt).toBeInstanceOf(Date);
+        });
+
+        /* Regression: an outage failed every attempt the same way, and the
+         * season's stats were given up on for good. */
+        test("do not count a database outage", async () => {
+            const game = await fail(
+                Object.assign(new Error("canceling statement"), {
+                    code: "57014",
+                }),
+            );
+
+            expect(game.statsError).toBeNull();
+            expect(game.statsComputedAt).toBeNull();
+        });
+
+        /* Regression: every connection carries a statement timeout, so a
+         * statement that always outlasts it read as an endless outage and
+         * the season was retried forever. */
+        test("abandon a season that keeps timing out, eventually", async () => {
+            const timeout = Object.assign(new Error("canceling statement"), {
+                code: "57014",
+            });
+
+            expect((await fail(timeout, 35)).statsError).toBeNull();
+            expect((await fail(timeout, 36)).statsError).toBe(
+                "aggregation_failed",
+            );
+        });
+    });
+
     test("abandons a season that never had a recording", async () => {
         const { app, games } = makeApp([makeGame({ recording: null })]);
 

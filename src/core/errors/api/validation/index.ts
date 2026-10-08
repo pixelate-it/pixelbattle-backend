@@ -26,12 +26,6 @@ export class AvatarTooLargeError extends ApiError {
     }
 }
 
-/** A value the database could not hold - see `isOutOfRangeError`. */
-export class ValueOutOfRangeError extends ApiError {
-    public statusCode = 400;
-    public message = "Value out of range";
-}
-
 export class ValidationError extends ApiError {
     public statusCode = 400;
     public message = "Validation error";

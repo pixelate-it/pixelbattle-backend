@@ -3,7 +3,11 @@ import type { Database } from "@core/database/schema";
 import { sql, type Kysely } from "kysely";
 import { createdAt, snowflake } from "@utils";
 import { config } from "@core/config";
+import type { MongoUser } from "@modules/users/entity";
 import { TagJoinMode, type MongoTag } from "./entity";
+
+/** `found()`'s rollback signal: the founder joined a tag meanwhile. */
+const FOUNDER_MOVED = Symbol("founder moved");
 
 /* Biggest first, oldest breaking the tie - shared by the listing and the
  * search so a tag does not jump around depending on how it was reached.
@@ -68,32 +72,35 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
      * anyone saddle a stranger with the cooldown by transferring a tag to them.
      */
     async lastDisbandedBy(owner: bigint): Promise<Date | null> {
-        const [tag] = await this.findMany(
-            (eb) =>
-                eb.and([
-                    eb("owner", "=", owner),
-                    eb("disbandedAt", "is not", null),
-                ]),
-            { orderBy: ["disbandedAt", "desc"], limit: 1 },
-        );
-
         /* Keyed on the owner alone, the cooldown cost one extra account:
          * found a tag, hand it to an alt, have the alt dissolve it, and the
          * founder could found the next name at once. So a tag this user
          * *founded* counts too - but only one that was dissolved within the
          * cooldown of its own founding, which is what name churn looks like.
          * A tag handed on and dissolved by its new owner months later is not
-         * charged to whoever started it, which keeps the reason above. */
+         * charged to whoever started it, which keeps the reason above.
+         *
+         * Two independent reads, so issued together. */
         const window = config.tags.disbandCooldownMs;
-        const founded = await this.findMany(
-            (eb) =>
-                eb.and([
-                    eb("creator", "=", owner),
-                    eb("owner", "!=", owner),
-                    eb("disbandedAt", ">", new Date(Date.now() - window)),
-                ]),
-            { orderBy: ["disbandedAt", "desc"], limit: 10 },
-        );
+        const [[tag], founded] = await Promise.all([
+            this.findMany(
+                (eb) =>
+                    eb.and([
+                        eb("owner", "=", owner),
+                        eb("disbandedAt", "is not", null),
+                    ]),
+                { orderBy: ["disbandedAt", "desc"], limit: 1 },
+            ),
+            this.findMany(
+                (eb) =>
+                    eb.and([
+                        eb("creator", "=", owner),
+                        eb("owner", "!=", owner),
+                        eb("disbandedAt", ">", new Date(Date.now() - window)),
+                    ]),
+                { orderBy: ["disbandedAt", "desc"], limit: 10 },
+            ),
+        ]);
 
         const churned = founded.find(
             (row) =>
@@ -111,23 +118,69 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
             : null;
     }
 
-    async create(data: {
+    /**
+     * Founds a tag and moves its founder into it, in one transaction - or does
+     * neither, and returns null, when the founder is in a tag by then.
+     *
+     * Two statements used to run one after the other: the insert, then the
+     * founder's move, with the new row deleted outright when the move found
+     * them already in a tag (a join of their own landing in between). But the
+     * tag was visible from the insert on, so somebody could join it or ask to
+     * in that gap, and the delete then broke their foreign key - a 500, and a
+     * live tag owned by a founder who was not in it. Uncommitted, the row is
+     * there for nobody to join.
+     *
+     * The `users` row this returns is the caller's to settle in that
+     * repository's cache; this one has no business writing it.
+     */
+    async found(data: {
         name: string;
         creator: bigint;
         joinMode: TagJoinMode;
         color: string | null;
-    }) {
-        return this.insertOne({
-            id: snowflake.generate(),
-            name: data.name,
-            creator: data.creator,
-            owner: data.creator,
-            joinMode: data.joinMode,
-            color: data.color,
-            // The founder is its first member, joined in the same flow.
-            memberCount: 1,
-            disbandedAt: null,
-        });
+    }): Promise<{ tag: MongoTag; founder: MongoUser } | null> {
+        const id = snowflake.generate();
+
+        const result = await this.db
+            .transaction()
+            .execute(async (trx) => {
+                const tag = await trx
+                    .insertInto("tags")
+                    .values({
+                        id,
+                        name: data.name,
+                        creator: data.creator,
+                        owner: data.creator,
+                        joinMode: data.joinMode,
+                        color: data.color,
+                        // The founder is its first member, moved below.
+                        memberCount: 1,
+                        disbandedAt: null,
+                    })
+                    .returningAll()
+                    .executeTakeFirstOrThrow();
+
+                const founder = await trx
+                    .updateTable("users")
+                    .set({ tag: id })
+                    .where("id", "=", data.creator)
+                    .where("tag", "is", null)
+                    .returningAll()
+                    .executeTakeFirst();
+
+                // Thrown to roll the insert back with it.
+                if (!founder) throw FOUNDER_MOVED;
+
+                return { tag, founder };
+            })
+            .catch((err) => {
+                if (err === FOUNDER_MOVED) return null;
+                throw err;
+            });
+
+        if (!result) return null;
+
+        return { tag: this.saveToCache(result.tag)!, founder: result.founder };
     }
 
     /** Live tags, biggest first. */
@@ -174,6 +227,8 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
      * whose count says zero, which reads as corruption.
      */
     async bumpMembers(id: bigint, by: number) {
+        const issuedAt = this.writeWatermark();
+
         const result = await this.db
             .updateTable("tags")
             .set((eb) => ({ memberCount: eb("memberCount", "+", by) }))
@@ -190,7 +245,7 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
         // here (an atomic increment isn't expressible through its flat
         // Updateable shape) must not also mean bypassing what it does for
         // the cache.
-        return this.swapCache(result);
+        return this.settleWrite(result, issuedAt);
     }
 
     /**
@@ -212,13 +267,16 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
          * each consistent with its own snapshot, together a non-member owner.
          * With the lock taken first, the membership check below is a fresh
          * statement that sees whichever of the two committed first. */
+        const issuedAt = this.writeWatermark();
+
         const result = await this.db.transaction().execute(async (trx) => {
             const locked = await trx
                 .selectFrom("tags")
                 .select("id")
                 .where("id", "=", id)
                 .where("disbandedAt", "is", null)
-                .forUpdate()
+                // NO KEY, as in leaveTag - see there.
+                .forNoKeyUpdate()
                 .executeTakeFirst();
 
             if (!locked) return null;
@@ -242,7 +300,7 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
 
         if (!result) return null;
 
-        return this.swapCache(result);
+        return this.settleWrite(result, issuedAt);
     }
 
     /** Overwrites the cached count with a freshly measured one. */

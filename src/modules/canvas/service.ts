@@ -2,13 +2,12 @@ import sharp, { type Channels } from "sharp";
 import type { FastifyBaseLogger } from "fastify";
 import {
     anchorOffset,
-    MAX_CANVAS_AREA,
     type CanvasAnchor,
     type Pixel,
     type PixelMeta,
     type Point,
 } from "./types";
-import { COORDINATE_LIMIT, pack, unpackX, unpackY } from "./coordinates";
+import { isValidWindow, pack, unpackX, unpackY } from "./coordinates";
 import { SerialQueue, translate } from "@utils";
 import { config } from "@core/config";
 import type { RecordingService } from "./record";
@@ -210,19 +209,7 @@ export class CanvasService {
         minX: number,
         minY: number,
     ) {
-        if (
-            !Number.isInteger(width) ||
-            !Number.isInteger(height) ||
-            !Number.isInteger(minX) ||
-            !Number.isInteger(minY) ||
-            width <= 0 ||
-            height <= 0 ||
-            width * height > MAX_CANVAS_AREA ||
-            minX < -COORDINATE_LIMIT ||
-            minY < -COORDINATE_LIMIT ||
-            minX + width > COORDINATE_LIMIT ||
-            minY + height > COORDINATE_LIMIT
-        )
+        if (!isValidWindow(width, height, minX, minY))
             throw new RangeError(
                 `canvas window out of bounds: ${width}x${height} @ ${minX},${minY}`,
             );

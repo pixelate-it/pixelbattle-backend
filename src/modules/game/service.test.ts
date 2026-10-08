@@ -344,7 +344,7 @@ describe("GameService scheduling", () => {
         await service.attach(canvas);
         canvas.calls.length = 0;
 
-        return { service, store, canvas };
+        return { service, store, canvas, app };
     };
 
     test("adopts the recording it is being played on", async () => {
@@ -627,6 +627,47 @@ describe("GameService scheduling", () => {
         expect(canvas.calls).toContain("restoreSnapshot");
     });
 
+    /* Regression: the rollback reset the live totals onto the previous season
+     * instead of restoring them, so its heat map - still served between
+     * seasons - went empty until the next start. */
+    test("a failed start hands the ended season its live stats back", async () => {
+        const canvas = makeCanvas(64, 32);
+        const { service, app } = await attach(
+            [
+                makeGame({
+                    id: 1n,
+                    status: GameStatus.Ended,
+                    startsAt: new Date(NOW - 10 * MINUTE),
+                }),
+                makeGame({ id: 2n, startsAt: new Date(NOW - MINUTE) }),
+            ],
+            canvas,
+        );
+
+        const snapshot = { held: "previous season" };
+        const calls: unknown[] = [];
+        (app as unknown as { stats: unknown }).stats = {
+            live: {
+                capture: () => (calls.push("capture"), snapshot),
+                restore: (taken: unknown) => calls.push(["restore", taken]),
+            },
+            onSeasonStart: (game: MongoGame) => calls.push(["start", game.id]),
+        };
+
+        (canvas.recording as unknown as { roll: () => Promise<string> }).roll =
+            async () => {
+                throw new Error("no space left on device");
+            };
+
+        await tick(service);
+
+        expect(calls).toEqual([
+            "capture",
+            ["start", 2n],
+            ["restore", snapshot],
+        ]);
+    });
+
     test("reconciles a canvas recovered at a larger size than stored", async () => {
         const { app, store } = makeApp([
             makeGame({ id: 1n, status: GameStatus.Running }),
@@ -779,6 +820,51 @@ describe("GameService.expand", () => {
         expect(modesExpanded).toBe(1);
         expect(store.get(1n)!.width).toBe(200);
         expect(service.current.height).toBe(150);
+    });
+
+    /* Regression: the row write runs inside the lock, after the canvas and
+     * the recording have moved, and a throw from it skipped the image, the
+     * broadcast and `current` - clients stayed on the old window until the
+     * next state broadcast, and the row until a restart. */
+    test("a failed row write still moves current, and the tick saves it later", async () => {
+        const { app, store } = makeApp([
+            makeGame({ id: 1n, status: GameStatus.Running }),
+        ]);
+
+        const games = app.repository.games as unknown as {
+            updateOne(...args: unknown[]): Promise<unknown>;
+        };
+        const updateOne = games.updateOne.bind(games);
+        let down = false;
+        games.updateOne = async (...args) => {
+            if (down) throw new Error("Connection terminated");
+            return updateOne(...args);
+        };
+
+        const service = track(await GameService.create(app));
+        const canvas = makeCanvas();
+        await service.attach(canvas);
+        canvas.calls.length = 0;
+        down = true;
+
+        await expect(service.expand(200, 150, "center")).rejects.toThrow(
+            "Connection terminated",
+        );
+
+        expect(canvas.calls).toContain("buildImage");
+        expect(service.current.width).toBe(200);
+        expect(service.state().canvas.minX).toBe(-50);
+        expect(store.get(1n)!.width).toBe(100);
+
+        // Still down: the tick leaves it owed rather than giving up.
+        await tick(service);
+        expect(store.get(1n)!.width).toBe(100);
+
+        down = false;
+        await tick(service);
+
+        expect(store.get(1n)!.width).toBe(200);
+        expect(store.get(1n)!.minX).toBe(-50);
     });
 
     test("mirrors the canvas' corner onto the document", async () => {

@@ -7,6 +7,7 @@ import { UserRole } from "../entity";
 import { notifyRoleChange } from "../notify";
 import { serializeProfile } from "./serialize";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 import { SerialQueue } from "@utils";
 
 // See the handler.
@@ -36,12 +37,7 @@ export const patchRole: RouteOptions<
             type: "object",
             required: ["id"],
             properties: {
-                id: {
-                    type: "string",
-                    minLength: 16,
-                    maxLength: 20,
-                    pattern: "^[1-9][0-9]*$",
-                },
+                id: SNOWFLAKE_PARAM,
             },
         },
         body: {

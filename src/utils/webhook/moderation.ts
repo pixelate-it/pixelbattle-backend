@@ -90,6 +90,7 @@ class ModerationWebhook extends DiscordWebhook {
         hours,
         pixels,
         ban,
+        existingBan = null,
         archived,
     }: {
         moderator: MongoUser;
@@ -97,6 +98,8 @@ class ModerationWebhook extends DiscordWebhook {
         hours: number;
         pixels: number;
         ban: MongoBan | null;
+        /** Already live when `ban` was asked for, so none was issued. */
+        existingBan?: MongoBan | null;
         archived: boolean;
     }) {
         return this.send({
@@ -117,7 +120,9 @@ class ModerationWebhook extends DiscordWebhook {
                         safe`Пикселей: \`${pixels}\``,
                         ban
                             ? safe`Блокировка: \`${ban.id}\``
-                            : safe`Блокировка: нет`,
+                            : existingBan
+                              ? safe`Блокировка: уже была, \`${existingBan.id}\``
+                              : safe`Блокировка: нет`,
                     ),
                 },
                 /* Only when the archive rewrite was actually skipped - the

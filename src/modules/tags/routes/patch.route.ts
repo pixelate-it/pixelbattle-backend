@@ -9,8 +9,8 @@ import {
     JOIN_MODE_SCHEMA,
     NAME_SCHEMA,
     requireOwnedOrModeratedTag,
-    SNOWFLAKE_PARAM,
 } from "../types";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 import { serializeTag } from "./serialize";
 import { renameCooldown } from "../cooldown";
 import { webhook } from "@utils";

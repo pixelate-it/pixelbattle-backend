@@ -11,6 +11,7 @@ import {
     routes,
 } from "@core/app";
 import { websocket } from "@core/websocket/plugin";
+import { webhook } from "@utils";
 
 /* Each domain registers itself, and this is the one file allowed to reach for
  * a plugin: a plugin is wiring, not part of what a module offers other
@@ -45,6 +46,9 @@ const app = fastify({
               },
     pluginTimeout: 120000,
 });
+
+/* Every webhook post is fire-and-forget; this is where a failed one is told. */
+webhook.DiscordWebhook.useLogger(app.log);
 
 /* Registered by hand and in order, because a later plugin reads decorators an
  * earlier one attached. The `dependencies` each declares is what enforces it;

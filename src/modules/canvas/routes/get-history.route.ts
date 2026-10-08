@@ -4,6 +4,7 @@ import { EntityNotFoundError } from "@core/errors/api";
 import { GameStatus } from "@modules/game";
 import { getReplaySession } from "../replay";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 import { getClientKey } from "@utils";
 
 export const getHistory: RouteOptions<
@@ -22,12 +23,7 @@ export const getHistory: RouteOptions<
             properties: {
                 // Epoch ms, matching every other timestamp on the API.
                 at: { type: "integer", minimum: 0 },
-                game: {
-                    type: "string",
-                    minLength: 16,
-                    maxLength: 20,
-                    pattern: "^[1-9][0-9]*$",
-                },
+                game: SNOWFLAKE_PARAM,
             },
         },
     },

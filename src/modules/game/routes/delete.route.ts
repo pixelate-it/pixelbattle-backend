@@ -5,6 +5,7 @@ import { EntityNotFoundError } from "@core/errors/api";
 import { GameStatus } from "../entity";
 import { serializeGame } from "./serialize";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 
 /**
  * Cancels a scheduled game. Games that already ran are kept - their recording
@@ -23,12 +24,7 @@ export const remove: RouteOptions<
             type: "object",
             required: ["id"],
             properties: {
-                id: {
-                    type: "string",
-                    minLength: 16,
-                    maxLength: 20,
-                    pattern: "^[1-9][0-9]*$",
-                },
+                id: SNOWFLAKE_PARAM,
             },
         },
     },

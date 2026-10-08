@@ -92,6 +92,8 @@ export class UserRepository extends BaseRepository<
      * different table.
      */
     async claimTagMembership(user: bigint, tag: bigint) {
+        const issuedAt = this.writeWatermark();
+
         const result = await this.db
             .updateTable("users")
             .set({ tag })
@@ -111,7 +113,7 @@ export class UserRepository extends BaseRepository<
 
         if (!result) return null;
 
-        return this.swapCache(result);
+        return this.settleWrite(result, issuedAt);
     }
 
     /**
@@ -130,12 +132,17 @@ export class UserRepository extends BaseRepository<
         user: bigint,
         tag: bigint,
     ): Promise<MongoUser | "owner" | null> {
+        const issuedAt = this.writeWatermark();
+
         const result = await this.db.transaction().execute(async (trx) => {
             const locked = await trx
                 .selectFrom("tags")
                 .select("owner")
                 .where("id", "=", tag)
-                .forUpdate()
+                /* NO KEY: still exclusive against transferOwnership's own
+                 * lock, but not against the KEY SHARE a join's users.tag
+                 * foreign-key check takes - those need not queue here. */
+                .forNoKeyUpdate()
                 .executeTakeFirst();
 
             if (locked?.owner === user) return "owner" as const;
@@ -153,7 +160,7 @@ export class UserRepository extends BaseRepository<
 
         if (result === "owner" || result === null) return result;
 
-        return this.swapCache(result);
+        return this.settleWrite(result, issuedAt);
     }
 
     /**

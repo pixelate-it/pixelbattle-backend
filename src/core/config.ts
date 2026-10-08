@@ -191,6 +191,15 @@ export const config = {
         pollMs: import.meta.env.STATS_POLL_MS
             ? parseInt(import.meta.env.STATS_POLL_MS)
             : 60_000,
+        /* The statement timeout on the stats tables' own pool. The shared
+         * pool's 5s is sized for a request; a season's rollup groups every
+         * player in it and its upserts write them all, and on a large season
+         * either outlasts 5s every time - read as an outage, retried for six
+         * hours and then given up on. Still bounded, so a statement that
+         * truly hangs is not waited on forever. */
+        statementTimeoutMs: import.meta.env.STATS_STATEMENT_TIMEOUT_MS
+            ? parseInt(import.meta.env.STATS_STATEMENT_TIMEOUT_MS)
+            : 120_000,
         // A claim older than this is assumed to belong to a crashed run and
         // is taken over. Comfortably longer than the slowest plausible replay.
         staleClaimMs: import.meta.env.STATS_STALE_CLAIM_MS

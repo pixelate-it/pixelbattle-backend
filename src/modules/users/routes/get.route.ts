@@ -4,6 +4,7 @@ import { EntityNotFoundError } from "@core/errors/api";
 import { NotAuthorizedError } from "@modules/auth/errors";
 import { serializeProfile } from "./serialize";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 
 export const get: RouteOptions<
     Server,
@@ -24,12 +25,7 @@ export const get: RouteOptions<
                             type: "string",
                             const: "me",
                         },
-                        {
-                            type: "string",
-                            minLength: 16,
-                            maxLength: 20,
-                            pattern: "^[1-9][0-9]*$",
-                        },
+                        SNOWFLAKE_PARAM,
                     ],
                 },
             },

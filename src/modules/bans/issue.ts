@@ -79,7 +79,7 @@ async function createLiveBan(
     if (live && (live.until === null || live.until > new Date()))
         throw new AlreadyBannedError(
             player.id.toString(),
-            live.until?.getTime() ?? 0,
+            live.until?.getTime() ?? null,
         );
 
     if (live)
@@ -93,8 +93,14 @@ async function createLiveBan(
     } catch (err) {
         if (!isDuplicateKeyError(err, "bans_player_live_uidx")) throw err;
 
-        // Somebody else's ban won the slot the expired one freed.
-        throw new AlreadyBannedError(player.id.toString(), 0);
+        /* Somebody else's ban won the slot the expired one freed - reported
+         * with its own term. It used to be a bare 0, the very value the branch
+         * above sends for a permanent ban. */
+        const winner = await app.repository.bans.findActiveByPlayer(player.id);
+        throw new AlreadyBannedError(
+            player.id.toString(),
+            winner?.until?.getTime() ?? null,
+        );
     }
 }
 

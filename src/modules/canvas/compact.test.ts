@@ -339,6 +339,8 @@ describe("rollback compaction", () => {
 
             const filename = recording.filename!;
 
+            // Written off the canvas lock, after the flush returns.
+            await recording.settleSnapshot();
             expect(
                 (await readdir(dir)).some((name) => name.endsWith(".recover")),
             ).toBe(true);

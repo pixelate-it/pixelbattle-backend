@@ -70,8 +70,10 @@ export const canvas = fp(
             /* The game scheduler first. Its own plugin closes after this one,
              * so left alone a tick could end a season once the recording below
              * had been closed - and `finalize()` without a file handle seals
-             * nothing. See `GameService.destroy`. */
-            app.games.destroy();
+             * nothing. Awaited: it lets a tick already in flight finish its
+             * database writes while the pool is still open. See
+             * `GameService.destroy`. */
+            await app.games.destroy();
 
             /* Before the final sync below, so no interval tick can run a
              * second one against the recording once it has been closed. */

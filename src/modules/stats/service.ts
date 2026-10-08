@@ -1,6 +1,7 @@
 import { access } from "fs/promises";
 import type { FastifyInstance } from "fastify";
 import { config } from "@core/config";
+import { isTransientDatabaseError } from "@core/database";
 import { readRecordingEvents, recordingPath } from "@modules/canvas";
 import type { CanvasService } from "@modules/canvas";
 import { GameStatus, type MongoGame } from "@modules/game";
@@ -162,17 +163,41 @@ export class StatsService {
         try {
             await this.aggregate(claimed);
             this.failures.delete(claimed.id);
+            this.transientFailures.delete(claimed.id);
         } catch (err) {
             /* Only a missing recording used to be given up on. Any other
              * failure left the claim to go stale and the same season - always
              * the oldest pending one - was retried every `staleClaimMs`
              * forever, holding back every season that ended after it. A
-             * failure that repeats this often is not transient. */
-            const failures = (this.failures.get(claimed.id) ?? 0) + 1;
-            this.failures.set(claimed.id, failures);
+             * failure that repeats this often is not transient.
+             *
+             * Unless it says it is: a database that is down or timing out
+             * fails every attempt the same way, and counting those abandoned
+             * the season - its stats and achievements lost for good - over an
+             * outage. The claim goes stale and it is retried once the database
+             * is back; the seasons behind it wait, which they would anyway.
+             *
+             * Not forever, though. A statement timeout (57014) is on the
+             * transient list, and with every pooled connection carrying one
+             * a statement that always outlasts it fails every attempt as an
+             * "outage" - back to the season that is retried forever. So
+             * transient failures get a cap of their own, sized for an outage
+             * rather than a bug: `maxTransientAttempts` stale claims apart.
+             * An outage that takes the database down entirely rarely gets
+             * this far anyway - the claim above fails first and counts
+             * nothing. */
+            const transient = isTransientDatabaseError(err);
+            const counts = transient ? this.transientFailures : this.failures;
+            const limit = transient
+                ? StatsService.maxTransientAttempts
+                : StatsService.maxAttempts;
 
-            if (failures >= StatsService.maxAttempts) {
+            const failures = (counts.get(claimed.id) ?? 0) + 1;
+            counts.set(claimed.id, failures);
+
+            if (failures >= limit) {
                 this.failures.delete(claimed.id);
+                this.transientFailures.delete(claimed.id);
                 await this.abandon(claimed, "aggregation_failed");
             }
 
@@ -184,6 +209,11 @@ export class StatsService {
      * starting the count over costs a few more attempts, nothing else. */
     private readonly failures = new Map<bigint, number>();
     private static readonly maxAttempts = 3;
+
+    /* Transient failures counted apart, against a cap measured in hours of
+     * `staleClaimMs` retries rather than three tries. */
+    private readonly transientFailures = new Map<bigint, number>();
+    private static readonly maxTransientAttempts = 36;
 
     private async aggregate(game: MongoGame) {
         const started = Date.now();

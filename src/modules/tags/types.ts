@@ -6,14 +6,6 @@ import { TagJoinMode, type MongoTag } from "./entity";
 
 export type TagFilter = Partial<Pick<MongoTag, "id" | "name">>;
 
-/** Snowflake-shaped path parameter, matching the other modules' routes. */
-export const SNOWFLAKE_PARAM = {
-    type: "string",
-    minLength: 16,
-    maxLength: 20,
-    pattern: "^[1-9][0-9]*$",
-} as const;
-
 /**
  * Tag names are short and ASCII so they read cleanly as a `#chip` beside a
  * username, and so no two can differ only by invisible characters.

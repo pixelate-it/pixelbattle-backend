@@ -3,6 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from "http";
 import { EntityNotFoundError } from "@core/errors/api";
 import { config } from "@core/config";
 import { limit } from "@core/rate-limit";
+import { SNOWFLAKE_PARAM } from "@core/schemas";
 
 /**
  * The last render, kept until the canvas actually changes.
@@ -44,12 +45,7 @@ export const heatmap: RouteOptions<
             type: "object",
             additionalProperties: false,
             properties: {
-                game: {
-                    type: "string",
-                    minLength: 16,
-                    maxLength: 20,
-                    pattern: "^[1-9][0-9]*$",
-                },
+                game: SNOWFLAKE_PARAM,
             },
         },
     },

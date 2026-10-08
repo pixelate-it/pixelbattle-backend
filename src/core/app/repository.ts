@@ -31,8 +31,20 @@ export const repository = fp(
             config.databasePool,
             (err) => app.log.error({ err }, "db.idle_client_error"),
         );
+        /* The stats tables get a pool of their own, for its statement
+         * timeout - see `config.stats.statementTimeoutMs`. Small: only the
+         * aggregation job writes here, one season at a time. */
+        const statsPostgres = createDatabase(
+            config.database,
+            {
+                ...config.databasePool,
+                max: 2,
+                statementTimeoutMs: config.stats.statementTimeoutMs,
+            },
+            (err) => app.log.error({ err }, "db.idle_client_error"),
+        );
         app.addHook("onClose", async () => {
-            await postgres.destroy();
+            await Promise.all([postgres.destroy(), statsPostgres.destroy()]);
         });
 
         const [
@@ -49,8 +61,8 @@ export const repository = fp(
             UserRepository.init(postgres),
             TagRepository.init(postgres),
             TagRequestRepository.init(postgres),
-            SeasonStatsRepository.init(postgres),
-            UserStatsRepository.init(postgres),
+            SeasonStatsRepository.init(statsPostgres),
+            UserStatsRepository.init(statsPostgres),
             BanRepository.init(postgres),
             SessionRepository.init(postgres),
         ]);
