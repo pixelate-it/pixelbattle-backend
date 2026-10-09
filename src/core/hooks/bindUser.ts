@@ -1,5 +1,6 @@
 import fp from "fastify-plugin";
 import { getIpAddress } from "@utils";
+import type { MongoUser } from "@modules/users/entity";
 
 type jwt = {
     sub: string;
@@ -23,12 +24,21 @@ declare module "fastify" {
          * time it connected then threw a TypeError out of the pixel handler
          * on every placement. */
         auth: jwt | null;
+
+        /* The player behind a live session who is banned, whom `user` leaves
+         * null like any other refusal. Kept so the two places that have to
+         * tell "banned" from "signed out" can: `authRequired` refuses with
+         * `TokenBanned` rather than a 401 the client answers by refreshing a
+         * token that is fine, and `GET /users/me` still returns the profile,
+         * whose `banned` is the only way the client learns of the ban at all. */
+        banned: MongoUser | null;
     }
 }
 
 export const bindUser = fp(
     async function bindUser(app) {
         app.decorateRequest("user", null);
+        app.decorateRequest("banned", null);
 
         app.addHook("preHandler", async (request) => {
             /**
@@ -135,6 +145,7 @@ export const bindUser = fp(
 
             if (user.banned) {
                 reject("user_banned");
+                request.banned = user;
                 return;
             }
 

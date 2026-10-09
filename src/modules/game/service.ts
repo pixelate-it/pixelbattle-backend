@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import Long from "long";
 import { config } from "@core/config";
 import { toJsonb } from "@core/database";
 import { LagMonitor, SerialQueue, snowflake } from "@utils";
@@ -712,7 +713,7 @@ export class GameService {
                 return;
             }
 
-            await canvas.buildImage();
+            await canvas.buildImage({ fresh: true });
 
             /* Inside the `try`, so a failure here is a failed start like any
              * other. It used to run after it, past the rollback: one database
@@ -1091,7 +1092,7 @@ export class GameService {
             },
         );
 
-        await canvas.buildImage();
+        await canvas.buildImage({ fresh: true });
 
         /* The row as written when the write landed - `writeWindow` published
          * it - and the canvas' own window over the old row when it did not. */
@@ -1375,12 +1376,16 @@ export class GameService {
         const since =
             Date.now() - config.moderation.rollback.maxHours * 60 * 60 * 1000;
 
+        /* Compacted, like the moderator rollback: an append-only revert left
+         * the mode's placements in the log, so the heat map stayed lit where
+         * they had been cleared and a restart's replay painted them back. */
         const outcome = await revertPixels(
             this.app,
             author,
             since,
             filename,
             true,
+            { compact: true },
         );
 
         return outcome.pixels;
@@ -1566,6 +1571,15 @@ export class GameService {
              * on or stopped. Optional because the modes plugin is registered
              * after this one, so `state()` can be reached before it exists. */
             modes: this.app.modes?.states() ?? [],
+            /* What a client otherwise only learns from `GET /game` at page
+             * load. A tab left open across a season change kept the old
+             * season's id, time range and tags setting until it reloaded -
+             * the timeline scrubbed the last season's range against the new
+             * recording, and a season started without tags kept the panel. */
+            id: Long.fromBigInt(this.current.id, true),
+            startedAt: this.current.startedAt?.getTime(),
+            endedAt: this.current.endedAt?.getTime(),
+            tagsEnabled: this.current.tagsEnabled !== false,
         };
     }
 

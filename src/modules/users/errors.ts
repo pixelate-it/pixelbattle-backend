@@ -11,7 +11,7 @@ export class NotEnoughPrivilegesError extends ApiError {
 }
 
 export class TokenBannedError extends ApiError {
-    public statusCode = 400;
+    public statusCode = 403;
     public message = "You are banned from PixelBattle";
 }
 

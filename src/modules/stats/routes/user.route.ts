@@ -29,9 +29,11 @@ export const user: RouteOptions<
     config: { rateLimit: limit("read") },
     async handler(request, response) {
         const isSelf = request.params.id === "me";
-        if (isSelf && !request.user) throw new NotAuthorizedError();
+        // A banned player's own stats stay theirs - see `GET /users/me`.
+        const self = request.user ?? request.banned;
+        if (isSelf && !self) throw new NotAuthorizedError();
 
-        const id = isSelf ? request.user!.id : BigInt(request.params.id);
+        const id = isSelf ? self!.id : BigInt(request.params.id);
 
         const player = await request.server.repository.users.findById(id);
         if (!player) throw new EntityNotFoundError("user");

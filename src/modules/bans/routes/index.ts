@@ -6,9 +6,10 @@ import { post } from "./post.route";
 import { remove } from "./delete.route";
 
 export async function banRoutes(app: FastifyInstance) {
+    /* No authRequired: it refuses a banned player outright, and the ban's
+     * own player is who this route exists for - the handler checks. */
     await app.register(async (app) => {
         await app.register(bindUser);
-        await app.register(authRequired);
 
         app.route(get);
     });

@@ -49,7 +49,7 @@ export const getHistory: RouteOptions<
 
         // Charged to the address - see CALLER_BUDGET_MS in replay.ts.
         const caller = getClientKey(request);
-        const png = await getReplaySession(filename, caller).render(
+        const frame = await getReplaySession(filename, caller).renderFrame(
             request.query.at,
             caller,
         );
@@ -57,6 +57,11 @@ export const getHistory: RouteOptions<
         return (
             response
                 .header("Content-Type", "image/png")
+                /* Where the frame's top-left pixel sits on the plane - see
+                 * `renderFrame`. The image says how big the window was, not
+                 * where; exposed to the frontend's origin in `plugins`. */
+                .header("X-Canvas-Min-X", String(frame.minX))
+                .header("X-Canvas-Min-Y", String(frame.minY))
                 /* A past moment of a finished season never changes, so it caches
                  * hard. The current season's recent history is still growing. */
                 .header(
@@ -66,7 +71,7 @@ export const getHistory: RouteOptions<
                         : "public, max-age=86400",
                 )
                 .code(200)
-                .send(png)
+                .send(frame.png)
         );
     },
 };

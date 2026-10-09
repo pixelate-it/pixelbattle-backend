@@ -537,34 +537,69 @@ export class CanvasService {
      * last one. Between seasons nothing may be placed, so without this guard
      * the server re-encodes a byte-identical image once a second forever.
      */
-    public async buildImage() {
+    public async buildImage({ fresh = false }: { fresh?: boolean } = {}) {
         /* One render at a time. `sharp`'s encode is hundreds of milliseconds on
          * a large canvas and this runs on a 1s interval, so two could overlap -
          * two full-canvas PNG encodes competing for CPU, and `cachedImage`
          * assigned by whichever finished last rather than whichever started
          * last. The `dirty` flag already handles catching up: whatever the
          * in-flight render does not cover leaves the canvas dirty for the next
-         * tick. */
-        if (!this.dirty || this.rendering) return;
+         * tick.
+         *
+         * That is enough for the tick and not for a caller that is about to
+         * tell every client the canvas changed (`fresh`): a resize or a season
+         * start landing mid-render used to return at once, the broadcast went
+         * out, and every client refetched the in-flight render's image - the
+         * old size, read from the old buffer - and then dropped every live
+         * pixel as not matching the window it had just been told about. Such a
+         * caller waits the outstanding render out and renders again. */
+        while (this.rendering) {
+            if (!fresh) return;
+            await this.rendering.catch(() => {});
+        }
+
+        if (!this.dirty) return;
 
         /* Cleared before the await, not after: a pixel placed while sharp is
          * working has to leave the canvas dirty for the next tick rather than
          * be swallowed by the render that was already in flight. */
         this.dirty = false;
-        this.rendering = true;
+        const startedAt = Date.now();
+        this.rendering = this.render();
 
         try {
-            await this.render();
+            await this.rendering;
+            this.cachedImageAt = startedAt;
         } catch (err) {
             this.dirty = true;
             throw err;
         } finally {
-            this.rendering = false;
+            this.rendering = null;
         }
     }
 
-    /* Whether a render is outstanding - see buildImage(). */
-    private rendering = false;
+    /* The render outstanding, if any - see buildImage(). */
+    private rendering: Promise<void> | null = null;
+
+    /** When the render behind `cachedImage` started - see `imageCurrentAt`. */
+    private cachedImageAt = 0;
+
+    /**
+     * The moment `cachedImage` is known to be complete up to: every change
+     * made before it is in the image.
+     *
+     * A client resyncing after a reconnect or a resize has to know this. It
+     * replays the live stream from the moment it subscribed on top of the
+     * snapshot, so a snapshot rendered *before* that moment loses whatever was
+     * published in between - in neither the image nor the stream. A render
+     * reads the buffer from its start onwards, so everything written before
+     * the start is in it and that start is the answer, unless
+     * nothing has changed since: then the image is current as of now, which
+     * is what keeps a quiet canvas from looking stale forever.
+     */
+    public imageCurrentAt(): number {
+        return this.dirty || this.rendering ? this.cachedImageAt : Date.now();
+    }
 
     private async render() {
         this.cachedImage = await sharp(this.colors, {

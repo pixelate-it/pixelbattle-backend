@@ -34,10 +34,13 @@ export const get: RouteOptions<
     config: { rateLimit: limit("read") },
     async handler(request, response) {
         const isSelf = request.params.id === "me";
-        if (isSelf && !request.user) throw new NotAuthorizedError();
+        /* A banned player still gets their own profile: its `banned` is how
+         * the client learns of the ban, and a 401 here read as signed out. */
+        const self = request.user ?? request.banned;
+        if (isSelf && !self) throw new NotAuthorizedError();
 
         const user = isSelf
-            ? request.user!
+            ? self!
             : await request.server.repository.users.findById(
                   BigInt(request.params.id),
               );

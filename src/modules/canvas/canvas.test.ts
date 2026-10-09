@@ -245,6 +245,42 @@ describe("CanvasService.buildImage", () => {
             await renders(canvas, () => canvas.resize(16, 16, "center")),
         ).toBe(true);
     });
+
+    test("imageCurrentAt is the render's start while dirty, and now when not", async () => {
+        const canvas = makeCanvas(8, 8);
+
+        const before = Date.now();
+        await canvas.buildImage();
+        const rendered = canvas.imageCurrentAt();
+        // Clean: current as of the call, not of the render.
+        expect(rendered).toBeGreaterThanOrEqual(before);
+
+        canvas.setPixel({ x: 1, y: 1, color: 0xff, author: 1n, tag: null });
+        const stamped = canvas.imageCurrentAt();
+        // Dirty: no later than the render's start, and frozen there.
+        expect(stamped).toBeLessThanOrEqual(rendered);
+        expect(canvas.imageCurrentAt()).toBe(stamped);
+    });
+
+    test("a fresh render waits out the one in flight and covers the resize", async () => {
+        const canvas = makeCanvas(8, 8);
+        canvas.setPixel({ x: 0, y: 0, color: 0xff0000, author: 1n, tag: null });
+
+        // The tick's render, started against the 8x8 buffer.
+        const tick = canvas.buildImage();
+        canvas.resize(16, 16, "top-left");
+
+        // A plain call still skips while one is outstanding...
+        await canvas.buildImage();
+        // ...a fresh one does not return until the image is the new size.
+        await canvas.buildImage({ fresh: true });
+        await tick;
+
+        const header = canvas.cachedImage!;
+        // PNG IHDR: width and height are big-endian at bytes 16 and 20.
+        expect(header.readUInt32BE(16)).toBe(16);
+        expect(header.readUInt32BE(20)).toBe(16);
+    });
 });
 
 describe("CanvasService.flush", () => {

@@ -583,10 +583,30 @@ export function openSocket(socket: AppSocket, state: SocketState) {
     // server-side decision the client had no say in. Punishing it means every
     // phone that misses the window feeds the very signal that raises the
     // difficulty further. The unsolved socket costs one connection slot, which
-    // `maxConnectionsPerIp` already bounds.
+    // `maxConnectionsPerIp` already bounds. `TRY_AGAIN`, not 1008: the client
+    // reads 1008 as a breach and gives up, and the next challenge has the
+    // same odds as this one, so it should simply be asked again.
     state.powTimer = setTimeout(() => {
-        if (!state.solved) socket.close(1008, "pow timeout");
+        if (!state.solved)
+            socket.close(SocketCloseCode.TRY_AGAIN, "pow timeout");
     }, pow.TIMEOUT);
+}
+
+/** How far either side of `rotation.intervalMs` a connection's rotation falls. */
+const ROTATION_JITTER = 0.2;
+
+/**
+ * When this connection rotates: the configured interval, jittered.
+ *
+ * A fixed interval kept a deploy's cohort together for good - everybody
+ * reconnects within seconds of the restart, solves within seconds of each
+ * other, and so rotated within seconds of each other every interval after,
+ * a reconnect, a proof of work, a snapshot fetch and a `register()` each, all
+ * at once. Spread over ±20%, the herd thins out on its first rotation.
+ */
+export function rotationDelay(random = Math.random): number {
+    const base = config.security.websocket.rotation.intervalMs;
+    return Math.round(base * (1 + ROTATION_JITTER * (random() * 2 - 1)));
 }
 
 /**
@@ -641,7 +661,7 @@ export function handleHandshake(
                     "session rotation",
                 ),
             );
-    }, config.security.websocket.rotation.intervalMs);
+    }, rotationDelay());
 
     return true;
 }
@@ -673,13 +693,17 @@ function enforceRate(
          * one that caused it - so it is closed and counted, and left off the
          * lockout counter, which would otherwise arm against a whole shared
          * address for what a crowd did between them. */
-        if (strike) violation(ip, address, "rate_limit", log);
-        else {
+        /* The code says which of the two it was, since the client has to
+         * know: a breach is not retried, the crowd's limit is. */
+        if (strike) {
+            violation(ip, address, "rate_limit", log);
+            socket.close(1008, "rate limit");
+        } else {
             metrics.ws.ipRateCloses.inc();
             log.warn({ ip, limit }, "ws.ip_rate_limited");
+            socket.close(SocketCloseCode.TRY_AGAIN, "rate limit");
         }
 
-        socket.close(1008, "rate limit");
         return true;
     }
 
@@ -821,15 +845,16 @@ export function handleEnvelope(
          *
          * Closed, not struck: a backend the player has never heard of being slow
          * is not something they control, the same rule that keeps the clock check
-         * and the origin mismatch off the violation counter. 1008 is what the
-         * connection cap already uses. */
+         * and the origin mismatch off the violation counter. `TRY_AGAIN`, like
+         * the connection cap, so the client reconnects instead of reading a
+         * breach into it. */
         if (state.pending.depth >= MAX_PENDING_OPERATIONS) {
             log.warn(
                 { ip, op, depth: state.pending.depth },
                 "ws.operation_backlog",
             );
 
-            socket.close(1008, "operation backlog");
+            socket.close(SocketCloseCode.TRY_AGAIN, "operation backlog");
             return;
         }
 

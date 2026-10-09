@@ -53,6 +53,18 @@ export const plugins = fp(
             credentials: true,
             methods: ["GET", "PUT", "POST", "PATCH", "DELETE", "OPTIONS"],
             allowedHeaders: ["Content-Type"],
+            /* A cross-origin `fetch` sees only the CORS-safelisted response
+             * headers unless told otherwise - the history frame's corner
+             * (`GET /pixels/history.png`), the snapshot's freshness
+             * (`GET /pixels.png`) and the heat map's version, which the
+             * client compares to skip redrawing an unchanged one, would all
+             * arrive as null. */
+            exposedHeaders: [
+                "X-Canvas-Min-X",
+                "X-Canvas-Min-Y",
+                "X-Image-Current-At",
+                "ETag",
+            ],
             preflightContinue: false,
             hideOptionsRoute: true,
         });

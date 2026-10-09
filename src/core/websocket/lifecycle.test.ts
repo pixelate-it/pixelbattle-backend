@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, setSystemTime } from "bun:test";
 import { config } from "@core/config";
 import { Envelope } from "@proto";
+import { SocketCloseCode } from "@protocol";
 import {
     acquireIpSlot,
     admitAttempt,
@@ -10,9 +11,21 @@ import {
     ipConnectionCount,
     ipLockout,
     releaseIpSlot,
+    rotationDelay,
     type SocketState,
 } from "./lifecycle";
 import type { AppSocket, WebSocketOperationsMap } from "./types";
+
+/* A fixed interval kept a deploy's cohort rotating together for good. */
+describe("rotationDelay", () => {
+    const base = config.security.websocket.rotation.intervalMs;
+
+    it("spreads rotations over ±20% of the interval", () => {
+        expect(rotationDelay(() => 0)).toBe(Math.round(base * 0.8));
+        expect(rotationDelay(() => 0.5)).toBe(base);
+        expect(rotationDelay(() => 0.999999)).toBeLessThanOrEqual(base * 1.2);
+    });
+});
 
 const log = {
     info: () => {},
@@ -468,8 +481,9 @@ describe("the address-wide message rate", () => {
         }
 
         const closed = senders.find((c) => c.ws.closed.length);
+        // Not 1008: that is the per-socket breach, which the client does not retry.
         expect(closed?.ws.closed.at(-1)).toEqual({
-            code: 1008,
+            code: SocketCloseCode.TRY_AGAIN,
             reason: "rate limit",
         });
         // The aggregate limit, not the per-socket one.

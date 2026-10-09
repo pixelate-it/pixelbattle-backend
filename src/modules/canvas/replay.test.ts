@@ -238,6 +238,26 @@ describe("ReplaySession", () => {
         expect(meta.height).toBe(2);
     });
 
+    test("a frame carries the corner of its own moment, not the live one", async () => {
+        const name = await write("corner.mltn", [
+            header(),
+            sized(2, 2),
+            delta(NOW + MINUTE, [px(0, 0, 0xff0000)]),
+            sized(4, 4, NOW + 1.5 * MINUTE, -2, -2),
+            delta(NOW + 2 * MINUTE, [px(1, 0, 0x00ff00)]),
+        ]);
+
+        const session = ReplaySession.open(name);
+
+        const after = await session.renderFrame(NOW + 2 * MINUTE);
+        expect([after.minX, after.minY]).toEqual([-2, -2]);
+
+        /* Rewound past the expansion: the frame is the 2x2 one, drawn from
+         * (0, 0) - read against the live (-2, -2) it lands two pixels off. */
+        const before = await session.renderFrame(NOW + MINUTE);
+        expect([before.minX, before.minY]).toEqual([0, 0]);
+    });
+
     test("applies only the pixels of a delta placed at or before the target", async () => {
         /* One flush carrying three placements spread across its window. A
          * target inside that window must show the canvas as it was then, not

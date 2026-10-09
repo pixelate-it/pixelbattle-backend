@@ -141,6 +141,13 @@ export function resetRenderBudget() {
     totalCosts.spent(Number.POSITIVE_INFINITY);
 }
 
+/** A rendered moment, and where on the plane its top-left pixel is. */
+export interface ReplayFrame {
+    png: Buffer;
+    minX: number;
+    minY: number;
+}
+
 interface Checkpoint {
     at: number;
     offset: number;
@@ -182,7 +189,7 @@ export class ReplaySession {
     private offset = 0;
 
     private checkpoints: Checkpoint[] = [];
-    private frames = new Map<number, Buffer>();
+    private frames = new Map<number, ReplayFrame>();
 
     /** Serialises seeks - two concurrent requests would corrupt the cursor. */
     private queue = new SerialQueue();
@@ -227,7 +234,21 @@ export class ReplaySession {
      * `caller` is whose render budget this is charged to: the requesting
      * address (see `CALLER_BUDGET_MS`).
      */
-    public render(target: number, caller?: string): Promise<Buffer> {
+    public async render(target: number, caller?: string): Promise<Buffer> {
+        return (await this.renderFrame(target, caller)).png;
+    }
+
+    /**
+     * `render`, with the corner the frame was drawn from.
+     *
+     * A past moment's window is its own - an expansion anchored left or up,
+     * or any season whose canvas moves, puts the corner somewhere other than
+     * where the live one is - and a PNG says how big it is but not where on
+     * the plane it starts. A client handed only the image read it against the
+     * live corner, so hovering, the coordinate readout and a shared link were
+     * all off by however far the canvas had moved since.
+     */
+    public renderFrame(target: number, caller?: string): Promise<ReplayFrame> {
         if (this.invalidated)
             return Promise.reject(new ReplaySessionInvalidatedError());
 
@@ -246,7 +267,7 @@ export class ReplaySession {
     private async renderExclusive(
         target: number,
         caller?: string,
-    ): Promise<Buffer> {
+    ): Promise<ReplayFrame> {
         /* Checked again here, not just in render(): this call may have sat
          * behind another one in the queue, and a compaction can have swapped
          * the file out from under it while it waited. */
@@ -269,7 +290,7 @@ export class ReplaySession {
         }
     }
 
-    private async draw(target: number): Promise<Buffer> {
+    private async draw(target: number): Promise<ReplayFrame> {
         const settled = await this.seek(target);
 
         /* No canvas at all. The opening keyframe is applied whatever the target
@@ -303,8 +324,10 @@ export class ReplaySession {
          * order) or the recording is sealed. Anything else is simply rendered
          * again, which from a cursor already at the end costs an encode and no
          * replay. */
+        const frame: ReplayFrame = { png, minX: this.minX, minY: this.minY };
+
         if (settled || this.sealed) {
-            this.frames.set(target, png);
+            this.frames.set(target, frame);
 
             // Oldest-inserted out first; Map preserves insertion order.
             if (this.frames.size > MAX_FRAMES) {
@@ -312,7 +335,7 @@ export class ReplaySession {
             }
         }
 
-        return png;
+        return frame;
     }
 
     /**

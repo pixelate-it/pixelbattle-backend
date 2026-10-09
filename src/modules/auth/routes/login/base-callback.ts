@@ -4,6 +4,22 @@ import { AuthLoginError, NotVerifiedEmailError } from "../../errors";
 import { generator, getIpAddress, snowflake } from "@utils";
 import { accessTokenParameters, refreshTokenParameters } from "../../constants";
 import { config } from "@core/config";
+import { ApiError } from "@core/errors";
+
+/**
+ * What a provider's redirect back may carry. `code` is not required: a player
+ * who declines comes back with `error` instead, and requiring `code` turned
+ * that into a validation error rendered as raw JSON - see `handle`.
+ */
+export const CALLBACK_QUERYSTRING = {
+    type: "object",
+    properties: {
+        code: { type: "string" },
+        state: { type: "string" },
+        error: { type: "string" },
+    },
+    additionalProperties: false,
+} as const;
 
 export abstract class BaseOAuthHandler<
     T extends { id: string; email?: string },
@@ -26,9 +42,47 @@ export abstract class BaseOAuthHandler<
         verified?: boolean;
     };
 
+    /**
+     * The callback, answered with a redirect back to the frontend whichever
+     * way it goes.
+     *
+     * A refusal used to be thrown like any route's, and this is not any
+     * route: the browser arrives here by the provider's redirect, not by the
+     * frontend's `fetch`, so the error body *was* the page - a player with an
+     * unverified Discord email, or one who pressed "cancel", was left staring
+     * at `{"statusCode":401,...}` on the API's hostname. The frontend reads
+     * `login_error` (the same code an API error carries) and says it in words.
+     */
     handle = async (request: FastifyRequest, response: FastifyReply) => {
+        try {
+            return await this.login(request, response);
+        } catch (err) {
+            const code =
+                err instanceof ApiError
+                    ? err.constructor.name.slice(0, -5)
+                    : "AuthLogin";
+
+            if (!(err instanceof ApiError))
+                request.server.log.error(
+                    { err, method: this.providerName },
+                    "auth.login_failed",
+                );
+
+            const target = new URL(config.frontend.href);
+            target.searchParams.set("login_error", code);
+
+            return response.redirect(target.href);
+        }
+    };
+
+    private login = async (request: FastifyRequest, response: FastifyReply) => {
         this.request = request;
         this.server = request.server;
+
+        /* No code is how a provider says the player declined - it sends
+         * `error=access_denied` instead. */
+        if (!(request.query as { code?: string }).code)
+            throw new AuthLoginError();
 
         const token = await this.getOAuthToken(request).catch((err) => {
             this.server.log.error(

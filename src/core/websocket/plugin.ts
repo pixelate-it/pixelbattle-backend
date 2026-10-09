@@ -158,7 +158,12 @@ async function resolveUser(
          * signed by us and is held by an honest browser that reconnected
          * across the expiry - the exact case `CLIENT_REAUTH` exists for - and
          * the rule here is that nothing a player does not control is a
-         * strike. It is simply not signed in, as `bindUser` treats it. */
+         * strike. It is simply not signed in, as `bindUser` treats it.
+         *
+         * A bad signature stays a strike only while nothing honest can carry
+         * one. Two things would change that: a second environment sharing
+         * this cookie's domain (its tokens fail here as a forgery does), and
+         * rotating the JWT key (every live cookie fails until it expires). */
         if (!isTimeWindowError(err)) violation(ip, address, "jwt_invalid", log);
         return { user: null, auth: null };
     }
@@ -438,7 +443,10 @@ export const websocket = fp(
                      * to do unconditionally for every socket. */
                     if (!state.slotHeld) {
                         if (!acquireIpSlot(ip)) {
-                            ws.close(1008, "too many connections");
+                            ws.close(
+                                SocketCloseCode.TRY_AGAIN,
+                                "too many connections",
+                            );
                             return;
                         }
                         state.slotHeld = true;

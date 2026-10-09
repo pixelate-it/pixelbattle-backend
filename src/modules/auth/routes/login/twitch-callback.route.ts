@@ -1,7 +1,7 @@
 import type { FastifyRequest, RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { TwitchAuthHelper } from "../../helpers/twitch.helper";
-import { BaseOAuthHandler } from "./base-callback";
+import { BaseOAuthHandler, CALLBACK_QUERYSTRING } from "./base-callback";
 import type { TwitchUser } from "@types";
 import { limit } from "@core/rate-limit";
 
@@ -9,20 +9,12 @@ export const twitchCallback: RouteOptions<
     Server,
     IncomingMessage,
     ServerResponse,
-    { Querystring: { code: string } }
+    { Querystring: { code?: string } }
 > = {
     method: "GET",
     url: "/twitch/callback",
     schema: {
-        querystring: {
-            type: "object",
-            properties: {
-                code: { type: "string" },
-                state: { type: "string" },
-            },
-            required: ["code", "state"],
-            additionalProperties: false,
-        },
+        querystring: CALLBACK_QUERYSTRING,
     },
     config: { rateLimit: limit("auth") },
     handler: new (class extends BaseOAuthHandler<TwitchUser> {
