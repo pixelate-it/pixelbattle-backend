@@ -4,11 +4,16 @@ services:
     hostname: pixelbattle
     build: .
     restart: always
+    # Loopback only. Both listeners trust `cf-connecting-ip` outright, which
+    # is sound only while cloudflared is the one way in - published on every
+    # interface, anybody reaching the port directly could name any address
+    # they liked and spend its lockout strikes, connection cap and rate
+    # limits. Docker-published ports also bypass the host firewall.
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
       # The WebSocket listener (SOCKET_PORT) - its own Bun.serve, not a
       # Fastify route, so the HTTP port does not carry it.
-      - "4080:4080"
+      - "127.0.0.1:4080:4080"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
