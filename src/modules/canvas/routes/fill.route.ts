@@ -98,8 +98,15 @@ export const fill: RouteOptions<
              * the next flush would drop the delta - the fill visible on a
              * finished season that its own archive, footer checksum and season
              * stats never saw. `GameService.resizeCanvas` re-checks in the same
-             * place for the same reason. */
-            if (request.server.game.status !== GameStatus.Running)
+             * place for the same reason.
+             *
+             * `writable` too: `end()` seals before its status write, and if
+             * that write fails the status stays Running over a sealed file
+             * until the tick's retry - see `pixel.op.ts`'s same check. */
+            if (
+                request.server.game.status !== GameStatus.Running ||
+                (canvas.recording && !canvas.recording.writable)
+            )
                 throw new EndedError();
 
             if (outOfBounds()) throw new FillOutOfBoundsError();

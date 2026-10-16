@@ -77,6 +77,7 @@ function makeApp(seed: MongoGame[]) {
                 .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
                 .slice(0, limit),
         findMissingDiscordEvent: async () => [],
+        findCancelledWithDiscordEvent: async () => [],
         findById: async (id: bigint) => store.get(id) ?? null,
         insertOne: async (game: MongoGame & { modes: unknown }) => {
             /* Real Postgres round-trips `modes` through JSON (see
@@ -625,6 +626,79 @@ describe("GameService scheduling", () => {
         expect(canvas.colors[0]).toBe(42);
         expect(canvas.pixels).toBe(previousPixels);
         expect(canvas.calls).toContain("restoreSnapshot");
+    });
+
+    /* Regression: the unwind awaited `recording.close()` before the status
+     * write, so a close that rejected skipped it and left the row Running -
+     * every later start then hit `games_one_running_uidx`. */
+    test("puts a failed start back even when closing its recording fails", async () => {
+        const { service, store, canvas } = await attach([
+            makeGame({
+                id: 1n,
+                status: GameStatus.Ended,
+                startsAt: new Date(NOW - 10 * MINUTE),
+            }),
+            makeGame({ id: 2n, startsAt: new Date(NOW - MINUTE) }),
+        ]);
+
+        const recording = canvas.recording as unknown as {
+            roll: () => Promise<string>;
+            close: () => Promise<void>;
+        };
+        recording.roll = async () => {
+            throw new Error("no space left on device");
+        };
+        recording.close = async () => {
+            throw new Error("input/output error");
+        };
+
+        await tick(service);
+
+        expect(store.get(2n)!.status).toBe(GameStatus.Scheduled);
+        expect(service.current.id).toBe(1n);
+    });
+
+    /* The unwind runs while the database may be what failed, so its own
+     * write failing too is the likely case - it used to be logged and
+     * forgotten, leaving the row Running with nothing to ever retry it. */
+    test("retries a rollback the database refused on the next tick", async () => {
+        const { service, store, canvas, app } = await attach([
+            makeGame({
+                id: 1n,
+                status: GameStatus.Ended,
+                startsAt: new Date(NOW - 10 * MINUTE),
+            }),
+            makeGame({ id: 2n, startsAt: new Date(NOW - MINUTE) }),
+        ]);
+
+        const games = app.repository.games as unknown as {
+            updateOne: (...args: unknown[]) => Promise<MongoGame | null>;
+        };
+        const updateOne = games.updateOne;
+        let down = false;
+        games.updateOne = async (...args) => {
+            if (down) throw new Error("connection terminated");
+            return updateOne(...args);
+        };
+
+        (canvas.recording as unknown as { roll: () => Promise<string> }).roll =
+            async () => {
+                down = true;
+                throw new Error("no space left on device");
+            };
+
+        await tick(service);
+        expect(store.get(2n)!.status).toBe(GameStatus.Running);
+
+        down = false;
+        (canvas.recording as unknown as { roll: () => Promise<string> }).roll =
+            async () => "1753531200000.mltn";
+        await tick(service);
+
+        /* Put back first, then started again by the same tick, now that
+         * nothing stands in its way. */
+        expect(store.get(2n)!.status).toBe(GameStatus.Running);
+        expect(service.current.id).toBe(2n);
     });
 
     /* Regression: the rollback reset the live totals onto the previous season
@@ -1370,6 +1444,31 @@ describe("GameService mode trials", () => {
         setSystemTime(new Date(NOW + 24 * 60 * MINUTE));
         await tick(service);
 
+        expect(store.get(1n)!.modes[0]!.disabledAt).toBeNull();
+    });
+
+    /* Between seasons `current` is the last one to end, whose trial was
+     * still on when it did. `disableMode` refuses a season that is not
+     * Running, so every tick of the gap used to log an expiry and do
+     * nothing. */
+    test("leaves a finished season's trial alone", async () => {
+        const game = {
+            ...withTrial(new Date(NOW + MINUTE)),
+            status: GameStatus.Ended,
+            endedAt: new Date(NOW),
+        };
+        const { app, store } = makeApp([game]);
+        const warned: string[] = [];
+        (app.log as unknown as { warn: (o: unknown, m: string) => void }).warn =
+            (_, message) => warned.push(message);
+
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        setSystemTime(new Date(NOW + 2 * MINUTE));
+        await tick(service);
+
+        expect(warned).not.toContain("game.mode_trial_expired");
         expect(store.get(1n)!.modes[0]!.disabledAt).toBeNull();
     });
 

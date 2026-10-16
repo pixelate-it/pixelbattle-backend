@@ -548,8 +548,15 @@ export class ModeService {
              * paint a season whose file handle is already null. The pixels
              * would reach every client and then be dropped by the next flush,
              * leaving the between-seasons canvas showing artwork its own
-             * archive, footer checksum and season stats never saw. */
-            if (this.app.game.status !== GameStatus.Running)
+             * archive, footer checksum and season stats never saw.
+             *
+             * `writable` for the window where `end()` sealed the file but its
+             * status write failed - see `pixel.op.ts`'s same check. */
+            const recording = this.app.canvas.recording;
+            if (
+                this.app.game.status !== GameStatus.Running ||
+                (recording && !recording.writable)
+            )
                 return new Set<number>();
 
             this.painter = painter;
