@@ -285,6 +285,51 @@ describe("rollback compaction", () => {
         ]);
     });
 
+    /**
+     * A bot that repaints its own artwork. The plan falls back past its earlier
+     * pass on every coordinate the window reaches, so the file has to lose that
+     * pass too - the restore is not recorded, and a file still holding the
+     * earlier pass brought it back on the next boot.
+     */
+    test("takes the offender's earlier work out wherever the window reaches", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+        canvas.recording = recording;
+
+        await paint(canvas, NOW - 3 * HOUR, [
+            { x: 1, y: 1, color: 0x00ff00, author: HUMAN },
+        ]);
+        await paint(canvas, NOW - 2 * HOUR, [
+            { x: 1, y: 1, color: 0xff0000, author: BOT },
+            { x: 2, y: 2, color: 0xff0000, author: BOT },
+        ]);
+        await paint(canvas, NOW - 30 * 60_000, [
+            { x: 1, y: 1, color: 0xff0000, author: BOT },
+        ]);
+
+        const filename = recording.filename!;
+        setSystemTime(new Date(NOW));
+
+        const outcome = await revertPixels(
+            { canvas, ...RUNNING } as unknown as FastifyInstance,
+            BOT,
+            NOW - HOUR,
+            filename,
+            true,
+            { compact: true },
+        );
+
+        expect(outcome.removed).toBe(2);
+        expect(canvas.getColor(1, 1)).toBe(0x00ff00);
+        expect(canvas.getPixel(1, 1)?.author).toBe(HUMAN);
+
+        // (2, 2) is outside what the window reaches, so it stands.
+        expect(await placements(filename)).toEqual([
+            { x: 1, y: 1, author: HUMAN },
+            { x: 2, y: 2, author: BOT },
+        ]);
+    });
+
     /* A pixel the offender painted before the window is theirs to keep, and
      * the log has to go on saying so - the window is what a moderator chose. */
     test("leaves placements outside the window in the file", async () => {
@@ -477,7 +522,7 @@ describe("rollback compaction", () => {
         expect(recording.filename).not.toBe(staleFilename);
 
         await expect(
-            recording.compact(BOT, NOW - HOUR, 100, staleFilename),
+            recording.compact(BOT, NOW - HOUR, 100, staleFilename, new Set()),
         ).rejects.toThrow(RollbackRecordingChangedError);
 
         // The guard fires before any bytes move - the new season's own file
@@ -578,7 +623,13 @@ describe("rollback compaction", () => {
         const filename = recording.filename!;
 
         // Rollback A runs first and reshapes the file.
-        const resultA = await recording.compact(BOT_A, since, untilA, filename);
+        const resultA = await recording.compact(
+            BOT_A,
+            since,
+            untilA,
+            filename,
+            new Set(),
+        );
         expect(resultA.removed).toBe(1);
 
         // Only now, after A's rewrite, does BOT_B place something new - never
@@ -589,7 +640,13 @@ describe("rollback compaction", () => {
         ]);
 
         // Rollback B runs next, with its stale, pre-reshape `untilB`.
-        const resultB = await recording.compact(BOT_B, since, untilB, filename);
+        const resultB = await recording.compact(
+            BOT_B,
+            since,
+            untilB,
+            filename,
+            new Set(),
+        );
 
         // The bug: BOT_B's brand-new placement, which neither plan ever
         // evaluated, gets caught by the filter anyway and reported removed.
@@ -629,6 +686,7 @@ describe("rollback compaction", () => {
                     since,
                     until,
                     recording!.filename!,
+                    new Set(),
                 );
             });
 
@@ -702,6 +760,7 @@ describe("rollback compaction", () => {
             NOW - 3_600_000,
             recording.length,
             recording.filename!,
+            new Set(),
         );
         stop = true;
         await hammer;

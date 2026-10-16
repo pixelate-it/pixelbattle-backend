@@ -180,7 +180,7 @@ export const rollback: RouteOptions<
                 { compact: true },
             );
         } catch (err) {
-            /* The ban above already landed - sessions revoked, webhook
+            /* The ban above already landed - player marked, webhook
              * posted. The error this still throws is real (nothing was
              * reverted), but without a line naming the ban a moderator seeing
              * only the error cannot tell this from a request that did nothing

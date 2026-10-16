@@ -3,13 +3,13 @@ import { discordCallback } from "./discord-callback.route";
 import { githubCallback } from "./github-callback.route";
 import { googleCallback } from "./google-callback.route";
 import { twitchCallback } from "./twitch-callback.route";
-import { config } from "@core/config";
+import { isProviderConfigured } from "../../providers";
 
 export async function loginRoutes(app: FastifyInstance) {
-    if (config.oauth2.discord.bot.id) app.route(discordCallback);
-    if (config.oauth2.github.id) app.route(githubCallback);
-    if (config.oauth2.google.id) app.route(googleCallback);
-    if (config.oauth2.twitch.id) app.route(twitchCallback);
+    if (isProviderConfigured("discord")) app.route(discordCallback);
+    if (isProviderConfigured("github")) app.route(githubCallback);
+    if (isProviderConfigured("google")) app.route(googleCallback);
+    if (isProviderConfigured("twitch")) app.route(twitchCallback);
 }
 
 export { discordCallback, githubCallback, googleCallback, twitchCallback };

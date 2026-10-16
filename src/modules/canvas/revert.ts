@@ -20,10 +20,15 @@ export interface RevertOptions {
      * Rewrite the recording without the offender's placements, rather than
      * appending the repair on top of them.
      *
-     * Off by default, and deliberately: this is the one operation here that
+     * Asked for rather than assumed: this is the one operation here that
      * edits the season's archive, and the season's timelapse stops showing
-     * that the artwork was ever there. A moderator reverting a vandal has
-     * decided that; a mode being switched off has not.
+     * that the artwork was ever there - a new caller should have to decide
+     * that, not inherit it. Both callers today do opt in - a moderator
+     * reverting a vandal, and a mode switched off with `behaviour=revert`,
+     * whose append-only repair left its placements in the log for the heat
+     * map and the season stats to go on counting. The price is the same for
+     * both: the timelapse loses the reverted work, and each compaction keeps
+     * a full `.pre-rollback-*` copy of the season's file beside it.
      */
     compact?: boolean;
 }
@@ -196,8 +201,9 @@ export async function revertPixels(
              * here, and `live.record()` counts it.
              *
              * `compact()` has always re-checked this, which is why only the
-             * compacting path was safe - and `revertMode()` (a mode's "revert"
-             * on disable) is the one caller that does not compact. Compared by
+             * compacting path was safe - and a revert that does not compact,
+             * a preview's plan or a file this process is not writing, needs
+             * it here. Compared by
              * identity rather than by name so a revert against a file this
              * process never held (`recording === null`, replay-only, nothing to
              * append) still passes, while a `roll()` or a `finalize()` - both
@@ -233,6 +239,7 @@ export async function revertPixels(
                     since,
                     until,
                     filename,
+                    plan.reaches,
                 ));
             }
 
@@ -398,8 +405,8 @@ export async function revertPixels(
      * in between left it reading the rewritten file up to an offset measured
      * in the old one. The reader stops cleanly at a bound it cannot reach, so
      * that was a plan short of the placements it should have undone, and
-     * nothing said so. (`revertMode` is the caller: disabling a mode with
-     * `behaviour=revert` while a moderator rolls somebody back.)
+     * nothing said so. (No caller reverts append-only today - `revertMode`
+     * compacts too - but the option is still there.)
      *
      * Gated on `apply`: a preview writes nothing, so a stale plan costs it
      * at most a count that is off by what the compaction removed. The route's own

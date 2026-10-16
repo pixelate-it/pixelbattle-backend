@@ -1,6 +1,7 @@
 import type { FastifyRequest } from "fastify";
 import type { RateLimitOptions } from "@fastify/rate-limit";
 import { getClientKey, metrics } from "@utils";
+import { selfOf } from "@core/hooks/self";
 
 /**
  * Every HTTP rate limit in the app, as a short list of named tiers.
@@ -132,8 +133,14 @@ export type RateLimitTier = keyof typeof TIERS;
  * an unauthenticated request never reaches a `user`-keyed limiter on a route
  * that requires a player, because the auth hook refuses it first (see `limit`).
  */
-const userKey = (request: FastifyRequest) =>
-    request.user ? `user:${request.user.id}` : `ip:${getClientKey(request)}`;
+const userKey = (request: FastifyRequest) => {
+    /* A banned player too: the reads they are still owed (`GET /bans/:id`)
+     * sit on user-keyed tiers, and keyed by address they would spend the
+     * budget of everybody behind it. */
+    const self = selfOf(request);
+
+    return self ? `user:${self.id}` : `ip:${getClientKey(request)}`;
+};
 
 /**
  * The `config.rateLimit` for a route in this tier.
