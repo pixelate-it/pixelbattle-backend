@@ -1,7 +1,7 @@
 import type { FastifyRequest } from "fastify";
 import type { RateLimitOptions } from "@fastify/rate-limit";
 import { getClientKey, metrics } from "@utils";
-import { selfOf } from "@core/hooks";
+import { selfOf } from "@core/hooks/self";
 
 /**
  * Every HTTP rate limit in the app, as a short list of named tiers.

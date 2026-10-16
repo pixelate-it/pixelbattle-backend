@@ -1,5 +1,4 @@
 import fp from "fastify-plugin";
-import type { FastifyRequest } from "fastify";
 import { getIpAddress } from "@utils";
 import type { MongoUser } from "@modules/users/entity";
 
@@ -35,14 +34,6 @@ declare module "fastify" {
         banned: MongoUser | null;
     }
 }
-
-/**
- * The player a request is from, banned or not - for the few reads a banned
- * player is still owed: their own profile, stats and ban. Grants nothing:
- * every check of what a player may *do* reads `request.user`.
- */
-export const selfOf = (request: FastifyRequest): MongoUser | null =>
-    request.user ?? request.banned;
 
 export const bindUser = fp(
     async function bindUser(app) {

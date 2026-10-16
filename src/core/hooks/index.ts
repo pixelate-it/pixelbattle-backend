@@ -1,3 +1,4 @@
 export { authRequired } from "./authRequired";
-export { bindUser, selfOf } from "./bindUser";
+export { bindUser } from "./bindUser";
+export { selfOf } from "./self";
 export { minUserRole } from "./minUserRole";
