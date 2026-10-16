@@ -132,21 +132,17 @@ export async function issueBan(
 
     await app.repository.users.updateOne({ id: player.id }, { banned: ban.id });
 
-    /* Revoke every live session so a refresh token issued before the ban
-     * can't keep minting fresh access tokens against a since-banned account -
-     * bindUser's own session check closes the rest of the gap, but a
-     * banned player's refresh_token would otherwise still pass it (a fresh
-     * session, re-checked, is a *live* one) for as long as that cookie's
-     * 30-day lifetime. One at a time through deleteOne, not a bulk delete,
-     * so each row's cache entry is evicted individually rather than left to
-     * expire on its own TTL. */
-    const sessions = await app.repository.sessions.findMany({
-        userId: player.id,
-    });
-    for (const session of sessions) {
-        await app.repository.sessions.deleteOne({ id: session.id });
-    }
-
+    /* The player's sessions are deliberately left alone. Every path that
+     * grants anything re-reads the user row - `bindUser` and `authRequired`
+     * on HTTP, `authorize()` on the socket - so a token minted from one of
+     * them is refused while the ban stands, whatever the session says.
+     *
+     * Deleting them used to be the belt to that brace, and it is what kept
+     * the ban out of sight: both checks look at the session first, so a
+     * banned player read as signed out - a 401 the client answers by
+     * refreshing, a refresh that fails, a sign-out - and `TokenBanned`, the
+     * profile's `banned` and the player's own `GET /bans/:id` were never
+     * reached. Kept, they are; and a lifted ban needs no fresh login. */
     notifyBanChange(player.id, ban.id);
 
     // Fire-and-forget: Discord being down must not fail a moderation action.

@@ -5,6 +5,7 @@ import { NotAuthorizedError } from "@modules/auth/errors";
 import { serializeLifetime, serializeSeasonRow } from "./serialize";
 import { limit } from "@core/rate-limit";
 import { SNOWFLAKE_PARAM } from "@core/schemas";
+import { selfOf } from "@core/hooks";
 
 export const user: RouteOptions<
     Server,
@@ -30,7 +31,7 @@ export const user: RouteOptions<
     async handler(request, response) {
         const isSelf = request.params.id === "me";
         // A banned player's own stats stay theirs - see `GET /users/me`.
-        const self = request.user ?? request.banned;
+        const self = selfOf(request);
         if (isSelf && !self) throw new NotAuthorizedError();
 
         const id = isSelf ? self!.id : BigInt(request.params.id);

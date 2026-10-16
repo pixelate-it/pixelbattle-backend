@@ -5,6 +5,7 @@ import { NotAuthorizedError } from "@modules/auth/errors";
 import { serializeProfile } from "./serialize";
 import { limit } from "@core/rate-limit";
 import { SNOWFLAKE_PARAM } from "@core/schemas";
+import { selfOf } from "@core/hooks";
 
 export const get: RouteOptions<
     Server,
@@ -36,7 +37,7 @@ export const get: RouteOptions<
         const isSelf = request.params.id === "me";
         /* A banned player still gets their own profile: its `banned` is how
          * the client learns of the ban, and a 401 here read as signed out. */
-        const self = request.user ?? request.banned;
+        const self = selfOf(request);
         if (isSelf && !self) throw new NotAuthorizedError();
 
         const user = isSelf
