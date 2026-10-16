@@ -4,6 +4,7 @@ import { BanChangedError, NotAllowedError } from "../errors";
 import { EntityNotFoundError } from "@core/errors/api";
 import { webhook } from "@utils";
 import { notifyBanChange } from "../notify";
+import { endSessions } from "../issue";
 import { limit } from "@core/rate-limit";
 import { SNOWFLAKE_PARAM } from "@core/schemas";
 
@@ -57,6 +58,7 @@ export const remove: RouteOptions<
             { revokedBy: request.user!.id, revokedAt: new Date() },
         );
 
+        await endSessions(request.server, player.id);
         notifyBanChange(player.id, null);
 
         webhook.moderation

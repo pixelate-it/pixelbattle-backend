@@ -2,7 +2,6 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { UserRole } from "@modules/users";
 import { EntityNotFoundError } from "@core/errors/api";
-import { NotEnoughPrivilegesError } from "@modules/users/errors";
 import { NotAuthorizedError } from "@modules/auth/errors";
 import { limit } from "@core/rate-limit";
 import { SNOWFLAKE_PARAM } from "@core/schemas";
@@ -43,10 +42,11 @@ export const get: RouteOptions<
         const ban = await request.server.repository.bans.findById(BigInt(id));
         if (!ban) throw new EntityNotFoundError("ban");
 
+        /* Somebody else's ban reads as no ban at all. A refusal here told any
+         * signed-in player which ids exist, the same oracle as above. */
         const isSelf = viewer.id === ban.player;
         const isModerator = (request.user?.role ?? 0) >= UserRole.Academy;
-        if (!isSelf && !isModerator)
-            throw new NotEnoughPrivilegesError(UserRole.Academy);
+        if (!isSelf && !isModerator) throw new EntityNotFoundError("ban");
 
         /* Not who issued it or lifted it, to the player it bans: a staff
          * member's id is staff's business, and the client shows nothing from

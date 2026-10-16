@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { notifyBanChange } from "./notify";
+import { endSessions } from "./issue";
 
 export class BanService {
     private interval?: Timer;
@@ -56,7 +57,10 @@ export class BanService {
             /* Only when this sweep is what actually unbanned them. A newer ban
              * holds the pointer otherwise, and telling that player's socket
              * they are clear would be a lie the next placement corrects. */
-            if (cleared) notifyBanChange(ban.player, null);
+            if (cleared) {
+                await endSessions(this.app, ban.player);
+                notifyBanChange(ban.player, null);
+            }
         }
     }
 

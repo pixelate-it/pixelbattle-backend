@@ -28,6 +28,27 @@ export async function liveBan(
 }
 
 /**
+ * Signs the player out everywhere, once a ban of theirs has ended.
+ *
+ * `issueBan` keeps the sessions so the player can be told they are banned, and
+ * `/auth/refresh` does not look at bans - so a refresh token held through the
+ * ban, a bot's or a thief's, kept working and was good as new the moment the
+ * ban was over. Ending them here makes the lift the point everybody holding
+ * one has to log in again. The ban row itself stays: it is the history.
+ *
+ * One at a time through `deleteOne`, not a bulk delete, so each row's cache
+ * entry is evicted rather than left to its TTL.
+ */
+export async function endSessions(app: FastifyInstance, player: bigint) {
+    const sessions = await app.repository.sessions.findMany({
+        userId: player,
+    });
+
+    for (const session of sessions)
+        await app.repository.sessions.deleteOne({ id: session.id });
+}
+
+/**
  * Inserts the ban row, which `bans_player_live_uidx` (migration 008) allows only
  * while the player has no other live one.
  *
@@ -142,7 +163,7 @@ export async function issueBan(
      * banned player read as signed out - a 401 the client answers by
      * refreshing, a refresh that fails, a sign-out - and `TokenBanned`, the
      * profile's `banned` and the player's own `GET /bans/:id` were never
-     * reached. Kept, they are; and a lifted ban needs no fresh login. */
+     * reached. Kept, they are - until the ban ends, see `endSessions`. */
     notifyBanChange(player.id, ban.id);
 
     // Fire-and-forget: Discord being down must not fail a moderation action.

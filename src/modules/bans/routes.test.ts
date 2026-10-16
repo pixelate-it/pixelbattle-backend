@@ -5,6 +5,9 @@ import { webhook } from "@utils";
 import { BanChangedError } from "./errors";
 import { liveBan } from "./issue";
 import { remove } from "./routes/delete.route";
+import { get } from "./routes/get.route";
+import { EntityNotFoundError } from "@core/errors/api";
+import { NotAuthorizedError } from "@modules/auth/errors";
 
 /* The route posts the unban to the moderation webhook, whose URL comes from
  * `.env` - a developer's local one can be the real channel. */
@@ -43,6 +46,8 @@ function makeApp(initial: MongoUser) {
         [NEW_BAN, { id: NEW_BAN, revokedAt: null }],
     ]);
 
+    const sessions = new Set([1n, 2n]);
+
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
 
@@ -69,6 +74,11 @@ function makeApp(initial: MongoUser) {
     const app = {
         log: { info() {}, warn() {}, error() {} },
         repository: {
+            sessions: {
+                findMany: async () => [...sessions].map((id) => ({ id })),
+                deleteOne: async ({ id }: { id: bigint }) =>
+                    sessions.delete(id),
+            },
             users: {
                 async findById(id: bigint) {
                     const row = users.get(id);
@@ -94,7 +104,7 @@ function makeApp(initial: MongoUser) {
         },
     };
 
-    return { app, users, bans, release };
+    return { app, users, bans, sessions, release };
 }
 
 function lift(app: unknown) {
@@ -127,7 +137,9 @@ function lift(app: unknown) {
 
 describe("DELETE /bans/:id", () => {
     test("lifts the ban the player carries", async () => {
-        const { app, users, bans, release } = makeApp(makePlayer(OLD_BAN));
+        const { app, users, bans, sessions, release } = makeApp(
+            makePlayer(OLD_BAN),
+        );
         const { handled, status } = lift(app);
 
         release();
@@ -136,6 +148,8 @@ describe("DELETE /bans/:id", () => {
         expect(status()).toBe(204);
         expect(users.get(PLAYER)!.banned).toBeNull();
         expect(bans.get(OLD_BAN)!.revokedAt).not.toBeNull();
+        // Signed out everywhere, so a token held through the ban is spent.
+        expect(sessions.size).toBe(0);
     });
 
     /* Regression: the clear used to be `updateOne({ id }, { banned: null })`,
@@ -143,7 +157,9 @@ describe("DELETE /bans/:id", () => {
      * nulled - the player unbanned while that ban's row still read as active.
      * `BanService.expire()` had already been fixed for exactly this. */
     test("leaves a newer ban alone when one lands mid-request", async () => {
-        const { app, users, bans, release } = makeApp(makePlayer(OLD_BAN));
+        const { app, users, bans, sessions, release } = makeApp(
+            makePlayer(OLD_BAN),
+        );
         const { handled } = lift(app);
 
         // A second moderator's POST /bans, while this request is reading.
@@ -156,6 +172,85 @@ describe("DELETE /bans/:id", () => {
         expect(bans.get(NEW_BAN)!.revokedAt).toBeNull();
         // Not the one this request meant to lift either - it did nothing.
         expect(bans.get(OLD_BAN)!.revokedAt).toBeNull();
+        expect(sessions.size).toBe(2);
+    });
+});
+
+describe("GET /bans/:id", () => {
+    const BAN = {
+        id: OLD_BAN,
+        player: PLAYER,
+        moderator: MODERATOR,
+        reason: null,
+        until: null,
+        revokedBy: null,
+        revokedAt: null,
+    };
+
+    function read(viewer: {
+        user?: Partial<MongoUser> | null;
+        banned?: Partial<MongoUser> | null;
+    }) {
+        let reads = 0;
+        let body: unknown;
+        const reply = {
+            code: () => reply,
+            send(value: unknown) {
+                body = value;
+                return reply;
+            },
+        };
+        const request = {
+            params: { id: OLD_BAN.toString() },
+            user: viewer.user ?? null,
+            banned: viewer.banned ?? null,
+            server: {
+                repository: {
+                    bans: {
+                        async findById() {
+                            reads++;
+                            return BAN;
+                        },
+                    },
+                },
+            },
+        };
+
+        const handled = (
+            get.handler as unknown as (
+                request: FastifyRequest,
+                reply: FastifyReply,
+            ) => Promise<unknown>
+        )(request as never, reply as never);
+
+        return { handled, reads: () => reads, body: () => body };
+    }
+
+    test("refuses an anonymous caller before reading anything", async () => {
+        const { handled, reads } = read({});
+
+        await expect(handled).rejects.toBeInstanceOf(NotAuthorizedError);
+        expect(reads()).toBe(0);
+    });
+
+    /* A refusal of its own told a signed-in player which ids exist. */
+    test("answers somebody else's ban as no ban at all", async () => {
+        const { handled } = read({
+            user: { id: 77n, role: UserRole.User },
+        });
+
+        await expect(handled).rejects.toBeInstanceOf(EntityNotFoundError);
+    });
+
+    test("lets the banned player read their own, without staff ids", async () => {
+        const { handled, body } = read({
+            banned: { id: PLAYER, role: UserRole.User },
+        });
+
+        await handled;
+        expect(body()).not.toHaveProperty("moderator");
+        expect(body()).not.toHaveProperty("revokedBy");
+        expect(body()).toHaveProperty("id", OLD_BAN);
     });
 });
 
