@@ -144,7 +144,13 @@ function makeCanvas(
             const keys = new Set<number>();
             watchers.add(keys);
 
-            return { keys, stop: () => void watchers.delete(keys) };
+            /* Nothing is ever pending in this stand-in - `flush` writes no
+             * file - so what the flush leaves unwritten is nothing. */
+            return {
+                keys,
+                stop: () => void watchers.delete(keys),
+                rebase: () => keys.clear(),
+            };
         },
         /* A player placing a pixel, as opposed to the revert's own write:
          * only this is something `watchWrites` reports. */

@@ -1642,9 +1642,16 @@ export class RecordingService {
      * work out for itself is the window.
      */
     private async writeWindow() {
+        /* Thrown, not logged and skipped like a delta: the canvas has already
+         * moved in memory, and a resize with no chunk is undone at the next
+         * boot - the replay rebuilds the old window and `attach()` follows it.
+         * `resizeCanvas` reports a rejection here as the write failure it is,
+         * rather than answering an expansion with success. */
         if (!this.file) {
             this.logger.error({}, "recording.write_skipped_no_file_handle");
-            return;
+            throw new Error(
+                "recording has no file handle to write a resize to",
+            );
         }
 
         await this.writeChunk(

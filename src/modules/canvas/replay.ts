@@ -401,8 +401,20 @@ export class ReplaySession {
             }
 
             if (event.type === "resize") {
+                const opening = this.width === 0;
+
                 this.reframe(event);
                 this.offset = offset + size;
+
+                /* The cursor now holds this window, so it is at least this
+                 * late. Only deltas used to move `at`, and a recording ending
+                 * on a resize left it at the delta before: a later request
+                 * for a moment between the two read as "forward", skipped the
+                 * rewind and drew the future window - cached for a day on a
+                 * finished season. Not for the opening resize, which is
+                 * applied early on purpose (see above). */
+                if (!opening && event.at !== null)
+                    this.at = Math.max(this.at, event.at);
                 continue;
             }
 

@@ -216,6 +216,37 @@ describe("PlacementPublisher throttling", () => {
         ]);
     });
 
+    /* The retry used to re-arm the throttle from inside the call the throttle
+     * was making, and es-toolkit clears its pending call after that returns:
+     * a batch failing on a quiet canvas's leading edge waited for somebody
+     * else to paint. */
+    it("retries a failed leading-edge send on its own", async () => {
+        const sent: Uint8Array[] = [];
+        let failed = false;
+        const socket = {
+            OPEN: 1,
+            readyState: 1,
+            bufferedAmount: 0,
+            send: (message: Uint8Array) => {
+                if (!failed) {
+                    failed = true;
+                    throw new Error("transport hiccup");
+                }
+                sent.push(message);
+            },
+            close: () => {},
+        };
+        clients.all.add(socket as never);
+
+        const publisher = new PlacementPublisher(canvas().service, 30);
+        publisher.add(key(1));
+
+        await sleep(90);
+
+        expect(publisher.size).toBe(0);
+        expect(sent).toHaveLength(1);
+    });
+
     it("clear() also cancels a flush the window still owes", async () => {
         const client = listener();
         const publisher = new PlacementPublisher(canvas().service, 30);

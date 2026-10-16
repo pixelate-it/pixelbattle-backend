@@ -14,6 +14,7 @@ import { planRollback } from "./rollback";
 import { readRecordingEvents, recordingPath } from "./reader";
 import { BROADCAST_CHUNK } from "./types";
 import { pack } from "./coordinates";
+import type { CanvasService } from "./service";
 
 export interface RevertOptions {
     /**
@@ -89,14 +90,24 @@ export async function revertPixels(
      * began - see `run` below for why the plan cannot see those itself.
      */
     const execute = async (
-        written: ReadonlySet<number>,
+        watch: ReturnType<CanvasService["watchWrites"]>,
     ): Promise<RevertOutcome> => {
+        const written = watch.keys;
+
         /* The replay reads the file, so everything placed since the last
          * flush has to be in it - otherwise the last few seconds of ordinary
          * play read as differences to undo. Taken under the lock the writes
          * will use, so nothing can slip in between. */
         const until = await canvas.exclusive(async () => {
             await canvas.flush();
+
+            /* The watch began before this lock was granted, so it also holds
+             * writes the flush just put in the file below `until`. Those the
+             * plan sees, and an offender's among them `compact()` removes -
+             * left in `written`, the restore skipped them as a player's later
+             * placement, and the offender's pixel stayed on the canvas while
+             * the file no longer had it. */
+            watch.rebase();
 
             /* Where the plan is about to be computed against. A `sync()` can
              * land between here and the compaction, and what it appends is a
@@ -384,7 +395,7 @@ export async function revertPixels(
         const watch = canvas.watchWrites();
 
         try {
-            return await execute(watch.keys);
+            return await execute(watch);
         } finally {
             watch.stop();
         }

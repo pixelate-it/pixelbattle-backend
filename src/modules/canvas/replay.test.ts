@@ -333,6 +333,28 @@ describe("ReplaySession", () => {
             await pixelAt(await session.render(NOW + 99 * MINUTE), 0, 0, 2),
         ).toEqual([0, 0, 255]);
     });
+
+    /* Only deltas used to move the cursor's time, so a file ending on a
+     * resize - a quiet canvas after an expansion - left it at the delta
+     * before. A moment between the two then read as "forward", skipped the
+     * rewind and was drawn in the window that came later. */
+    test("rewinds past a resize that ends the file", async () => {
+        const session = ReplaySession.open(
+            await write("trailing-resize.mltn", [
+                header(),
+                sized(2, 2),
+                delta(NOW + MINUTE, [px(0, 0, 0xff0000)]),
+                sized(4, 4, NOW + 10 * MINUTE, -2, -2),
+            ]),
+        );
+
+        const late = await session.renderFrame(NOW + 11 * MINUTE);
+        expect((await sharp(late.png).metadata()).width).toBe(4);
+
+        const early = await session.renderFrame(NOW + 5 * MINUTE);
+        expect((await sharp(early.png).metadata()).width).toBe(2);
+        expect([early.minX, early.minY]).toEqual([0, 0]);
+    });
 });
 
 /* A running season's file keeps growing, so a frame for a moment at or past its

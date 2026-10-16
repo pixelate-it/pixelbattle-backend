@@ -756,12 +756,28 @@ export class CanvasService {
      * `changes` - `pack(x, y)` names one. Every watch has to be stopped, or it
      * grows for as long as the process runs.
      */
-    public watchWrites(): { keys: ReadonlySet<number>; stop: () => void } {
+    public watchWrites(): {
+        keys: ReadonlySet<number>;
+        stop: () => void;
+        rebase: () => void;
+    } {
         const keys = new Set<number>();
 
         this.writeWatchers.add(keys);
 
-        return { keys, stop: () => void this.writeWatchers.delete(keys) };
+        return {
+            keys,
+            stop: () => void this.writeWatchers.delete(keys),
+            /* Narrows the set to what the recording does not hold yet: the
+             * writes since the last flush. Called under the lock straight
+             * after a flush, it turns "written since the watch began" into
+             * "written since the file was measured" - a write the flush took
+             * to disk is in the file, and whoever reads the file sees it. */
+            rebase: () => {
+                keys.clear();
+                for (const key of this.changes) keys.add(key);
+            },
+        };
     }
 
     public fillRegion(
