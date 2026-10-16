@@ -3,6 +3,7 @@ import { fastifyOauth2, type OAuth2Namespace } from "@fastify/oauth2";
 import { config } from "@core/config";
 import { SessionCleanupService } from "./service";
 import { isProd } from "./constants";
+import { isProviderConfigured } from "./providers";
 
 import {
     discordCallback,
@@ -22,7 +23,7 @@ declare module "fastify" {
 
 export const oauth2 = fp(
     async function OAuth2(app) {
-        if (config.oauth2.discord.bot.id)
+        if (isProviderConfigured("discord"))
             app.register(fastifyOauth2, {
                 name: "discordOauth2",
                 scope: ["identify", "guilds.join", "email"],
@@ -45,7 +46,7 @@ export const oauth2 = fp(
                 ).href,
             });
 
-        if (config.oauth2.google.id)
+        if (isProviderConfigured("google"))
             app.register(fastifyOauth2, {
                 name: "googleOauth2",
                 scope: ["profile", "email"],
@@ -68,7 +69,7 @@ export const oauth2 = fp(
                 ).href,
             });
 
-        if (config.oauth2.twitch.id)
+        if (isProviderConfigured("twitch"))
             app.register(fastifyOauth2, {
                 name: "twitchOauth2",
                 scope: ["user:read:email"],
@@ -95,7 +96,7 @@ export const oauth2 = fp(
                 },
             });
 
-        if (config.oauth2.github.id)
+        if (isProviderConfigured("github"))
             app.register(fastifyOauth2, {
                 name: "githubOauth2",
                 scope: ["user:email"],
