@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import Long from "long";
 import type { PixelData } from "@proto";
 import type { RecordingEvent } from "./reader";
-import { BLANK_COLOR, planRollback, type LiveCanvas } from "./rollback";
+import {
+    BLANK_COLOR,
+    omitsPlacement,
+    planRollback,
+    type LiveCanvas,
+} from "./rollback";
 import { pack, unpackX, unpackY } from "./coordinates";
 import type { PixelMeta } from "./types";
 
@@ -433,6 +438,39 @@ describe("planRollback", () => {
             expect(omitted.get(pack(1, 1))).toBe(2);
             expect(omitted.get(pack(2, 2))).toBe(1);
             expect(omitted.size).toBe(2);
+        });
+
+        /* The plan falls back past the offender's earlier work on a coordinate
+         * the window reaches, so the rewrite takes that work out too - and its
+         * windows with it. Elsewhere the earlier work stands. */
+        test("counts the offender's earlier windows where the window reaches", async () => {
+            const events: RecordingEvent[] = [
+                {
+                    type: "delta",
+                    at: CUTOFF - 60_000,
+                    changes: [px(1, 1, 0xff0000, BOT), px(2, 2, 0xff0000, BOT)],
+                },
+                {
+                    type: "delta",
+                    at: CUTOFF + 10_000,
+                    changes: [px(1, 1, 0x000000, BOT)],
+                },
+            ];
+
+            const result = await plan(events, BOT);
+            const omitted = new Map(result.omittedWindows());
+
+            expect(omitted.get(pack(1, 1))).toBe(2);
+            expect(omitted.has(pack(2, 2))).toBe(false);
+            expect([...result.reaches]).toEqual([pack(1, 1)]);
+
+            const omits = omitsPlacement(BOT, CUTOFF, result.reaches);
+
+            expect(omits(BOT, 1, 1, CUTOFF - 60_000)).toBe(true);
+            expect(omits(BOT, 1, 1, null)).toBe(true);
+            expect(omits(BOT, 2, 2, CUTOFF - 60_000)).toBe(false);
+            expect(omits(BOT, 2, 2, CUTOFF + 1)).toBe(true);
+            expect(omits(HUMAN, 1, 1, CUTOFF + 1)).toBe(false);
         });
 
         test("names nothing for an offender with no placements in the window", async () => {

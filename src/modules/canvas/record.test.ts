@@ -888,6 +888,58 @@ describe("RecordingService snapshots", () => {
         });
     });
 
+    /* `setPixel` never takes the lock, so a placement can land while the delta
+     * a snapshot rides on is still being written. It is not in that delta, so
+     * it must not be in the snapshot either: a boot restores the snapshot and
+     * replays only what follows it, and no delta past its offset carries the
+     * placement until the next flush. */
+    test("leaves out a placement made while its delta was being written", async () => {
+        await withSnapshots(1, async () => {
+            const first = makeCanvas(4, 4);
+            const one = await attach(first);
+
+            later(60);
+            first.setPixel({
+                x: 1,
+                y: 1,
+                color: 0xff0000,
+                author: 9n,
+                tag: null,
+            });
+
+            const service = one as unknown as {
+                writeChunk: (body: Uint8Array) => Promise<void>;
+            };
+            const writeChunk = service.writeChunk.bind(one);
+
+            service.writeChunk = async (body) => {
+                first.setPixel({
+                    x: 2,
+                    y: 2,
+                    color: 0x00ff00,
+                    author: 8n,
+                    tag: null,
+                });
+
+                await writeChunk(body);
+            };
+
+            await first.flush();
+            await one.settleSnapshot();
+            // A crash: the placement above is never flushed.
+            await one.close();
+
+            expect((await only(dir, ".mltn.recover")).length).toBe(1);
+
+            const second = makeCanvas(1, 1);
+            await attach(second);
+
+            expect(second.getColor(1, 1)).toBe(0xff0000);
+            expect(second.getColor(2, 2)).toBe(0xffffff);
+            expect(second.getPixel(2, 2)).toBeUndefined();
+        });
+    });
+
     /* A snapshot is a cache, so every doubt about it costs a full replay and
      * nothing else. That asymmetry is what makes it safe to have at all. */
     test("falls back to a full replay when the snapshot is unusable", async () => {

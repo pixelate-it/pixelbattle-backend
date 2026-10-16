@@ -35,6 +35,7 @@ import {
 } from "./reader";
 import { isValidWindow, unpackX, unpackY } from "./coordinates";
 import { invalidateReplaySession } from "./replay";
+import { omitsPlacement } from "./rollback";
 
 /* molten.ore. 2 -> 3 when the header gained the game parameters, 3 -> 4 when
  * keyframes gained an origin and a sealed recording gained a Footer, 4 -> 5
@@ -1000,6 +1001,20 @@ export class RecordingService {
             };
         });
 
+        /* Copied here, in the same synchronous turn the delta was built in,
+         * because this is the one moment the canvas is exactly what the file
+         * will say once the delta lands. `setPixel` never takes the lock, so a
+         * copy taken after the awaits below picked up placements made during
+         * them - inside a snapshot whose offset says they come before it,
+         * with no delta past it ever carrying them. A crash before the next
+         * flush then restored them unrecorded, for good. */
+        const due =
+            config.recording.snapshotMs &&
+            timestamp - this.snapshotAt >= config.recording.snapshotMs;
+        const captured = due
+            ? this.captureSnapshot(timestamp, changes.length)
+            : null;
+
         await this.writeChunk(
             RecordingChunk.encode({
                 timestamp: Long.fromNumber(timestamp),
@@ -1037,11 +1052,7 @@ export class RecordingService {
          * recording is already durable up to - a snapshot pointing past what
          * survived a crash would be discarded on the next boot, which is safe
          * but wastes the thing it exists for. */
-        if (
-            config.recording.snapshotMs &&
-            timestamp - this.snapshotAt >= config.recording.snapshotMs
-        )
-            this.writeSnapshot();
+        if (captured) this.writeSnapshot(captured);
     }
 
     /**
@@ -1131,11 +1142,12 @@ export class RecordingService {
      * Writes the canvas beside the recording, so the next boot replays only
      * what came after it.
      *
-     * Called from the flush path once `snapshotMs` has elapsed. Everything it
-     * reads off the canvas is read synchronously, under the caller's
-     * `exclusive()` hold, because a canvas half-written into a snapshot is a
-     * canvas that recovers wrong - and the encode and the write, which are the
-     * slow parts, happen after.
+     * Called from the flush path once `snapshotMs` has elapsed, with what
+     * `captureSnapshot` copied off the canvas synchronously, under the
+     * caller's `exclusive()` hold and before the delta's own awaits - because
+     * a canvas half-written into a snapshot is a canvas that recovers wrong -
+     * and the offset the delta it was taken with ends at. The encode and the
+     * write, which are the slow parts, happen after.
      *
      * Written to a temporary path and renamed over the old one. A snapshot
      * interrupted halfway is not a shorter snapshot, it is a plausible file
@@ -1146,27 +1158,49 @@ export class RecordingService {
      * slower boot and nothing else, which is the whole reason this is safe to
      * put on the flush path at all.
      */
-    private writeSnapshot() {
-        if (!this.filename || !config.recording.snapshotMs) return;
+    /**
+     * The canvas as it will stand once the delta being written lands, or null
+     * when no snapshot can be taken now. `pending` is how many placements that
+     * delta adds to the running total.
+     */
+    private captureSnapshot(timestamp: number, pending: number) {
+        if (!this.filename || !config.recording.snapshotMs) return null;
 
         /* One at a time. A write still in flight when the next one falls due
          * - a slow disk - leaves `snapshotAt` alone, so the next flush tries
          * again. */
-        if (this.snapshotWrite) return;
+        if (this.snapshotWrite) return null;
+
+        return {
+            filename: this.filename,
+            placed: this.totalPixelsPlaced + pending,
+            timestamp,
+            // Under the caller's lock; see writeSnapshot().
+            pixels: this.snapshotPixels(),
+            window: {
+                width: this.canvas.width,
+                height: this.canvas.height,
+                minX: this.canvas.minX,
+                minY: this.canvas.minY,
+            },
+        };
+    }
+
+    private writeSnapshot(
+        captured: NonNullable<ReturnType<RecordingService["captureSnapshot"]>>,
+    ) {
+        const { placed, timestamp, pixels, window } = captured;
+
+        /* The file was rolled, compacted or sealed under the delta's awaits -
+         * or another snapshot got going. Either way this one describes a
+         * moment nothing can use any more. */
+        if (this.filename !== captured.filename || this.snapshotWrite) return;
 
         const path = join(config.recording.dir, this.filename);
+        /* Exactly where the delta the copy was taken with ends: writeChunk is
+         * the only thing that advances this, and the caller still holds the
+         * lock every other writer takes. */
         const offset = this.writtenBytes;
-        const placed = this.totalPixelsPlaced;
-        const timestamp = Date.now();
-
-        // Under the caller's lock; see above.
-        const pixels = this.snapshotPixels();
-        const window = {
-            width: this.canvas.width,
-            height: this.canvas.height,
-            minX: this.canvas.minX,
-            minY: this.canvas.minY,
-        };
 
         this.snapshotAt = timestamp;
 
@@ -1688,12 +1722,18 @@ export class RecordingService {
      * rollover would otherwise have it rewrite the *new* season's recording
      * using offsets that only ever meant something for the old one. Checked
      * here, not left to the caller, so every caller is protected and not just
-     * the one that happened to remember to. */
+     * the one that happened to remember to.
+     *
+     * `reaches` is the plan's own (`RollbackPlan.reaches`): the coordinates
+     * where the plan fell back past every placement of the offender's, so the
+     * file has to lose their earlier work there too, not only what falls in
+     * the window. */
     public async compact(
         offender: bigint,
         since: number,
         until: number,
         filename: string,
+        reaches: ReadonlySet<number> = new Set(),
     ): Promise<{ removed: number }> {
         if (!this.filename) throw new RollbackUnavailableError();
         if (this.filename !== filename)
@@ -1710,6 +1750,7 @@ export class RecordingService {
         const temporary = `${filepath}.compacting.${unique}`;
 
         const handle = await open(temporary, "w");
+        const omits = omitsPlacement(offender, since, reaches);
 
         let removed = 0;
         let placed = 0;
@@ -1756,14 +1797,17 @@ export class RecordingService {
                     const author = fromLong(pixel.author);
                     if (author !== offender) return true;
 
-                    const placedAt = pixelPlacedAt(stampedAt, pixel);
-
                     /* The same predicate `planRollback` omitted them by, and
                      * it has to stay the same one: the plan decided what the
                      * canvas should look like, and this decides what the file
                      * says about it. Two spellings of one rule is how they
                      * come to disagree. */
-                    return placedAt === null || placedAt < since;
+                    return !omits(
+                        author,
+                        pixel.x ?? 0,
+                        pixel.y ?? 0,
+                        pixelPlacedAt(stampedAt, pixel),
+                    );
                 });
 
                 removed += changes.length - kept.length;

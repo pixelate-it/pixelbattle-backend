@@ -67,6 +67,41 @@ export interface RollbackPlan {
      * nothing. Subtracting what the plan omitted leaves those alone.
      */
     omittedWindows: () => Iterable<readonly [number, number]>;
+    /**
+     * The coordinates the window reaches, keyed by `pack(x, y)` - where the
+     * plan falls back past *every* placement of the offender's, not only the
+     * ones inside the window (see `Cell`).
+     *
+     * `RecordingService.compact` needs it to take out exactly what the plan
+     * left out. Filtering by the window alone kept the offender's earlier
+     * work on these coordinates in the file while the canvas was restored to
+     * what lies under it, unrecorded - so a restart, the history scrubber and
+     * the season stats all brought the earlier artwork back.
+     */
+    reaches: ReadonlySet<number>;
+}
+
+/**
+ * Whether a rollback leaves a placement out - the one rule `planRollback`
+ * replays by and `RecordingService.compact` filters by. Two spellings of it is
+ * how the canvas and the file came to disagree.
+ *
+ * The offender's work inside the window, and all of it - however old, or with
+ * no time at all - on a coordinate the window reaches.
+ */
+export function omitsPlacement(
+    offender: bigint,
+    since: number,
+    reaches: ReadonlySet<number>,
+) {
+    return (
+        author: bigint | null,
+        x: number,
+        y: number,
+        placedAt: number | null,
+    ) =>
+        author === offender &&
+        ((placedAt !== null && placedAt >= since) || reaches.has(pack(x, y)));
 }
 
 /** What the rollback compares its replay against. `CanvasService` satisfies it. */
@@ -215,6 +250,17 @@ export async function planRollback(
      */
     const definite = new Set<number>();
 
+    /**
+     * The offender's placements from before the window, in how many delta
+     * chunks each coordinate turned up.
+     *
+     * Wherever the window reaches, the plan falls back past these as well, so
+     * the rewrite takes them out of the file too - and the heat map has to
+     * give their windows back with the rest. Elsewhere they stand and are
+     * never reported.
+     */
+    const earlier = new Map<number, number>();
+
     const apply = (pixel: PixelData, at: number | null) => {
         if (!frame || pixel.x == null || pixel.y == null) return;
 
@@ -258,6 +304,8 @@ export async function planRollback(
 
             return;
         }
+
+        if (mine) earlier.set(key, (earlier.get(key) ?? 0) + 1);
 
         const record: Recorded = {
             color: pixel.color ?? BLANK_COLOR,
@@ -321,6 +369,8 @@ export async function planRollback(
             for (const key of touched.keys())
                 if (outside(key)) touched.delete(key);
             for (const key of definite) if (outside(key)) definite.delete(key);
+            for (const key of earlier.keys())
+                if (outside(key)) earlier.delete(key);
 
             continue;
         }
@@ -331,11 +381,16 @@ export async function planRollback(
             apply(pixel, pixelPlacedAt(event.at, pixel));
     }
 
+    /* The offender's earlier windows on a coordinate the window reaches go
+     * with the rest: the rewrite takes those placements out as well. */
     const omittedWindows = function* (): Iterable<readonly [number, number]> {
-        for (const entry of touched) yield entry;
+        for (const [key, windows] of touched)
+            yield [key, windows + (earlier.get(key) ?? 0)] as const;
     };
 
-    if (!frame) return { restore: [], omittedWindows };
+    const reaches: ReadonlySet<number> = new Set(touched.keys());
+
+    if (!frame) return { restore: [], omittedWindows, reaches };
 
     const restore: RestoredPixel[] = [];
 
@@ -396,5 +451,5 @@ export async function planRollback(
         });
     }
 
-    return { restore, omittedWindows };
+    return { restore, omittedWindows, reaches };
 }
