@@ -1416,54 +1416,69 @@ export class GameService {
              * forecloses ever reverting. Stopping is still one click away under
              * its own name.
              */
-            const reverted =
-                behaviour === "revert" ? await this.revertMode(id) : 0;
-
-            /* revertMode can run for seconds - long enough for the season to
-             * have ended underneath it. Nothing else can have queued a mode
-             * change in that window (this whole task is serialized against
-             * enableMode/disableMode), but `modes` still has to be read fresh
-             * here rather than off the `game` captured above, or this write
-             * would blindly overwrite anything else that touched the game
-             * document while the revert was running. */
-            if (
-                this.current.id !== game.id ||
-                this.current.status !== GameStatus.Running
-            )
-                return null;
-
-            const modes = (this.current.modes ?? []).map((mode) =>
-                mode.id === id ? { ...mode, disabledAt: new Date() } : mode,
-            );
-
-            // Conditional for the same reason as in `enableMode`.
-            const seq = this.nextWriteSeq();
-            const updated = await this.app.repository.games.updateOne(
-                { id: game.id, status: GameStatus.Running },
-                serializeModesForUpdate({ modes }),
-            );
-            if (!updated) return null;
-            this.publishCurrent(updated, seq);
-
-            const released =
-                (await this.app.modes?.stop(
-                    id,
-                    behaviour === "freeze" ? "freeze" : "release",
-                )) ?? 0;
-
-            this.app.log.warn(
-                {
-                    game: updated.id.toString(),
-                    mode: id,
-                    behaviour,
-                    released,
-                    reverted,
-                },
-                "game.mode_disabled",
-            );
-
-            return { game: updated, released, reverted };
+            /* Held off its tick from before the undo until it is stopped, so
+             * nothing it paints meanwhile survives the revert as an ownerless
+             * pixel - see `ModeService.pause`. */
+            if (behaviour === "revert") this.app.modes?.pause(id);
+            try {
+                return await this.stopMode(game, id, behaviour);
+            } finally {
+                this.app.modes?.unpause(id);
+            }
         });
+    }
+
+    private async stopMode(
+        game: MongoGame,
+        id: ModeId,
+        behaviour: ModeStopBehaviour,
+    ) {
+        const reverted = behaviour === "revert" ? await this.revertMode(id) : 0;
+
+        /* revertMode can run for seconds - long enough for the season to
+         * have ended underneath it. Nothing else can have queued a mode
+         * change in that window (this whole task is serialized against
+         * enableMode/disableMode), but `modes` still has to be read fresh
+         * here rather than off the `game` captured above, or this write
+         * would blindly overwrite anything else that touched the game
+         * document while the revert was running. */
+        if (
+            this.current.id !== game.id ||
+            this.current.status !== GameStatus.Running
+        )
+            return null;
+
+        const modes = (this.current.modes ?? []).map((mode) =>
+            mode.id === id ? { ...mode, disabledAt: new Date() } : mode,
+        );
+
+        // Conditional for the same reason as in `enableMode`.
+        const seq = this.nextWriteSeq();
+        const updated = await this.app.repository.games.updateOne(
+            { id: game.id, status: GameStatus.Running },
+            serializeModesForUpdate({ modes }),
+        );
+        if (!updated) return null;
+        this.publishCurrent(updated, seq);
+
+        const released =
+            (await this.app.modes?.stop(
+                id,
+                behaviour === "freeze" ? "freeze" : "release",
+            )) ?? 0;
+
+        this.app.log.warn(
+            {
+                game: updated.id.toString(),
+                mode: id,
+                behaviour,
+                released,
+                reverted,
+            },
+            "game.mode_disabled",
+        );
+
+        return { game: updated, released, reverted };
     }
 
     /**

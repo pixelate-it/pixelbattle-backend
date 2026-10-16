@@ -1054,6 +1054,8 @@ describe("GameService mode revert", () => {
                 order.push(`stop:${behaviour}`);
                 return 0;
             },
+            pause: () => order.push("pause"),
+            unpause: () => order.push("unpause"),
             notify: () => {},
         };
         (service as unknown as { revertMode(): Promise<number> }).revertMode =
@@ -1068,8 +1070,10 @@ describe("GameService mode revert", () => {
         );
 
         expect(result).not.toBeNull();
-        // Released after the undo, so nothing is left owned by a dead mode.
-        expect(order).toEqual(["revert", "stop:release"]);
+        /* Released after the undo, so nothing is left owned by a dead mode -
+         * and held off its tick throughout, so it paints nothing the undo
+         * would mistake for a player's placement. */
+        expect(order).toEqual(["pause", "revert", "stop:release", "unpause"]);
         expect(
             asDate(store.get(1n)!.modes[0]!.disabledAt).getTime(),
         ).not.toBeNaN();
@@ -1092,6 +1096,8 @@ describe("GameService mode revert", () => {
                 stopped = true;
                 return 0;
             },
+            pause: () => {},
+            unpause: () => {},
             notify: () => {},
         };
         (service as unknown as { revertMode(): Promise<number> }).revertMode =
@@ -1142,6 +1148,8 @@ describe("GameService mode revert", () => {
                 stopped = true;
                 return 0;
             },
+            pause: () => {},
+            unpause: () => {},
             notify: () => {},
         };
         let reverted = false;
@@ -1180,6 +1188,8 @@ describe("GameService mode revert", () => {
         (app as unknown as { modes: unknown }).modes = {
             stop: async () => 0,
             resume: () => {},
+            pause: () => {},
+            unpause: () => {},
             notify: () => {},
         };
 

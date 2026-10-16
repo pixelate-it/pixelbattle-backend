@@ -22,6 +22,15 @@ interface Slot {
     nextTickAt: number;
 }
 
+/** The `tickMs` a season's mode entry was configured with, if any. */
+function configuredTickMs(config: unknown): number | undefined {
+    const value = (config as { tickMs?: unknown } | null)?.tickMs;
+
+    return typeof value === "number" && Number.isFinite(value)
+        ? value
+        : undefined;
+}
+
 /**
  * Runs the season's modes: binds them to the game they belong to, gives them a
  * turn on a timer, and is the only place their writes reach the canvas.
@@ -44,6 +53,10 @@ export class ModeService {
     private boundTo: bigint | null = null;
     /** Set by `reload`: the season's mode list changed under the binding. */
     private stale = false;
+
+    /* Modes held off their tick while something undoes their work - see
+     * `pause`. */
+    private readonly paused = new Set<ModeId>();
 
     /** Live painter, only while a sweep is in progress. */
     private painter: Painter | null = null;
@@ -244,9 +257,18 @@ export class ModeService {
                 overrides,
                 /* Rounded up to the sweep: a mode asking for less than the
                  * resolution would otherwise fire every sweep and quietly run
-                 * faster than it declared. */
+                 * faster than it declared.
+                 *
+                 * The season's own `tickMs` first - the manifests make it an
+                 * admin setting, "less often, bigger steps". Only the
+                 * implementation's default used to be read, so a mode set to
+                 * tick once a minute still ticked every second, and infection,
+                 * which sizes each step by its configured `tickMs`, grew sixty
+                 * times faster than it was told to. */
                 tickMs: Math.max(
-                    def.tickMs ?? config.modes.sweepMs,
+                    configuredTickMs(entry.config) ??
+                        def.tickMs ??
+                        config.modes.sweepMs,
                     config.modes.sweepMs,
                 ),
                 /* Carried too, or a mode could be made to tick faster than it
@@ -262,6 +284,10 @@ export class ModeService {
     public start() {
         // Whatever the last season asked for is not this one's business.
         this.pendingResize = null;
+        /* Bound by game id, and a pre-scheduled first season is `current`
+         * - and bound - from boot, under the same id it starts with: its
+         * modes as they were at boot, not as an edit since left them. */
+        this.reload();
         this.forEach((slot) => slot.bound.def.onStart?.(slot.bound.ctx));
     }
 
@@ -327,6 +353,26 @@ export class ModeService {
 
             return releasePixels(this.app.canvas, author);
         });
+    }
+
+    /**
+     * Holds a mode off its tick without stopping it, for as long as its
+     * pixels are being reverted - see `GameService.disableMode`.
+     *
+     * A revert takes seconds to minutes on a real season and the mode kept
+     * painting through it. Its writes go through `setPixel`, so the revert's
+     * `watchWrites` took them for players' placements and left them, and the
+     * release that follows then stripped their author: up to a few thousand
+     * ownerless pixels over the art the revert was meant to bring back, with
+     * no way left to target them. In memory only - nothing about the season
+     * changes, and `resume` undoes it.
+     */
+    public pause(id: ModeId) {
+        this.paused.add(id);
+    }
+
+    public unpause(id: ModeId) {
+        this.paused.delete(id);
     }
 
     /**
@@ -506,6 +552,13 @@ export class ModeService {
          * lock re-checks that the season it captured is still the live one. */
         if (wanted.game !== this.app.game.id) return;
 
+        /* Nor for a mode stopped since it asked - `stop()` withdraws its
+         * request, and this is the same rule read off the document. */
+        const asking = (this.app.game.modes ?? []).find(
+            (mode) => mode.id === wanted.mode,
+        );
+        if (!asking || asking.disabledAt) return;
+
         const canvas = this.app.canvas;
         if (wanted.width === canvas.width && wanted.height === canvas.height)
             return;
@@ -527,12 +580,13 @@ export class ModeService {
 
     /** Gives every mode whose turn has come its turn, in one exclusive hold. */
     private async paintDue(now: number) {
-        this.active();
+        const isDue = (slot: Slot) =>
+            slot.bound.def.onTick !== undefined &&
+            now >= slot.nextTickAt &&
+            !this.paused.has(slot.bound.def.id);
 
-        const due = this.slots.filter(
-            (slot) => slot.bound.def.onTick && now >= slot.nextTickAt,
-        );
-        if (!due.length) return;
+        this.active();
+        if (!this.slots.some(isDue)) return;
 
         const painter = new Painter(
             this.app.canvas,
@@ -558,6 +612,13 @@ export class ModeService {
                 (recording && !recording.writable)
             )
                 return new Set<number>();
+
+            /* Which modes are due is decided here too, not before queueing:
+             * a `stop()` landing while this waited for the lock left a stopped
+             * mode in the list, and its tick could still ask for a resize that
+             * the sweep then carried out. */
+            this.active();
+            const due = this.slots.filter(isDue);
 
             this.painter = painter;
 
