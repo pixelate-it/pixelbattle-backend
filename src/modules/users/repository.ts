@@ -293,10 +293,12 @@ export class UserRepository extends BaseRepository<
                             .onConflict((oc) =>
                                 oc
                                     .columns(["user_id", "provider"])
+                                    /* Not `visible`: that is the owner's
+                                     * choice, and every login used to set it
+                                     * back to public. */
                                     .doUpdateSet({
                                         external_id: data.id,
                                         username: data.username,
-                                        visible: true,
                                     }),
                             )
                             .execute();
