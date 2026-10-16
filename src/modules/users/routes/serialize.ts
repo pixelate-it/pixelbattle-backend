@@ -17,6 +17,12 @@ import type { MongoUser } from "../entity";
  * - `connections` holds entries the owner marked private. They may only leave
  *   the server for the owner themselves.
  *
+ * - `banned` is the id of the ban the player is under. Sent to everyone, it
+ *   made every ban public - and `GET /bans/:id`'s 404 for somebody else's ban
+ *   pointless, since the profile had already said it. Only the player and
+ *   staff (Academy+, who triage the flagged list) see it, which is exactly
+ *   who the client shows it to.
+ *
  * `PATCH /users/:id` used to send the document straight through and got both
  * wrong: a moderator clearing someone's avatar blanked the tag chip in their
  * own view and received connections that user had hidden.
@@ -26,6 +32,8 @@ export async function serializeProfile(
     user: MongoUser,
     /** Whether the recipient is the user themselves. */
     isSelf: boolean,
+    /** Whether the recipient may know the user is banned - self or staff. */
+    canSeeBan: boolean = isSelf,
 ) {
     // Null when the tag was disbanded out from under the membership.
     const [tag, connections] = await Promise.all([
@@ -35,6 +43,7 @@ export async function serializeProfile(
 
     return {
         ...user,
+        banned: canSeeBan ? user.banned : null,
         tag: tag ? serializeTagRef(tag) : null,
         connections: pickBy(
             connections,
