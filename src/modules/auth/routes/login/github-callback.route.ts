@@ -1,7 +1,11 @@
 import type { FastifyRequest, RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { GithubAuthHelper } from "../../helpers/github.helper";
-import { BaseOAuthHandler, CALLBACK_QUERYSTRING } from "./base-callback";
+import {
+    BaseOAuthHandler,
+    CALLBACK_QUERYSTRING,
+    callbackErrorHandler,
+} from "./base-callback";
 import type { GithubUser } from "@types";
 import { limit } from "@core/rate-limit";
 
@@ -16,6 +20,7 @@ export const githubCallback: RouteOptions<
         querystring: CALLBACK_QUERYSTRING,
     },
     config: { rateLimit: limit("auth") },
+    errorHandler: callbackErrorHandler,
     handler: new //@ts-ignore
     (class extends BaseOAuthHandler<GithubUser> {
         providerName = "github" as const;

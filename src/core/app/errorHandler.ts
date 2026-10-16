@@ -1,6 +1,7 @@
 import fp from "fastify-plugin";
 import type { FastifyInstance } from "fastify";
 import {
+    apiErrorCode,
     ApiError,
     NotFoundError,
     ValidationError,
@@ -18,15 +19,22 @@ export const errorHandler = fp(
             return new ValidationError([errors, data]);
         });
 
-        app.setErrorHandler<ApiError>(async (error, _request, response) => {
+        app.setErrorHandler<ApiError>(async (error, request, response) => {
             const isDev = config.isDev;
             if (isDev) console.error(error);
 
             const statusCode = error.statusCode ?? 500;
 
+            /* A custom handler replaces Fastify's own, and with it the only
+             * thing that logged a failure - so a 500 in production was a bare
+             * "request completed" line, with no error and no stack, and the
+             * client is told nothing on purpose. */
+            if (statusCode >= 500)
+                request.log.error({ err: error }, "http.request_failed");
+
             const payload: ApiErrorResponse = {
                 statusCode,
-                code: error.constructor.name.slice(0, -"Error".length),
+                code: apiErrorCode(error),
                 message: error.message ?? "Internal Server Error",
                 details: error.data,
             };

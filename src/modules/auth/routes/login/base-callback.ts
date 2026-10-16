@@ -4,7 +4,7 @@ import { AuthLoginError, NotVerifiedEmailError } from "../../errors";
 import { generator, getIpAddress, snowflake } from "@utils";
 import { accessTokenParameters, refreshTokenParameters } from "../../constants";
 import { config } from "@core/config";
-import { ApiError } from "@core/errors";
+import { ApiError, apiErrorCode } from "@core/errors/api";
 
 /**
  * What a provider's redirect back may carry. `code` is not required: a player
@@ -20,6 +20,44 @@ export const CALLBACK_QUERYSTRING = {
     },
     additionalProperties: false,
 } as const;
+
+/**
+ * Sends the browser back to the frontend with `login_error` set to the code an
+ * API error would carry, so the frontend can say it in words.
+ *
+ * The browser arrives at a callback by the provider's redirect, not by the
+ * frontend's `fetch`, so whatever the response is *is* the page: a refusal
+ * answered as JSON left the player staring at `{"statusCode":401,...}` on the
+ * API's hostname.
+ */
+function redirectLoginError(
+    request: FastifyRequest,
+    response: FastifyReply,
+    err: unknown,
+    provider: string | null,
+) {
+    const code = err instanceof ApiError ? apiErrorCode(err) : "AuthLogin";
+
+    if (!(err instanceof ApiError))
+        request.log.error({ err, method: provider }, "auth.login_failed");
+
+    const target = new URL(config.frontend.href);
+    target.searchParams.set("login_error", code);
+
+    return response.redirect(target.href);
+}
+
+/**
+ * The callback routes' own `errorHandler`, for what is thrown before the
+ * handler runs - a rate limit, the address-wide ceiling, a malformed query.
+ * `handle` only covers the handler, and a crowd behind one NAT signing in at
+ * once is exactly who meets the `auth` tier.
+ */
+export const callbackErrorHandler = (
+    err: unknown,
+    request: FastifyRequest,
+    response: FastifyReply,
+) => redirectLoginError(request, response, err, null);
 
 export abstract class BaseOAuthHandler<
     T extends { id: string; email?: string },
@@ -44,34 +82,20 @@ export abstract class BaseOAuthHandler<
 
     /**
      * The callback, answered with a redirect back to the frontend whichever
-     * way it goes.
-     *
-     * A refusal used to be thrown like any route's, and this is not any
-     * route: the browser arrives here by the provider's redirect, not by the
-     * frontend's `fetch`, so the error body *was* the page - a player with an
-     * unverified Discord email, or one who pressed "cancel", was left staring
-     * at `{"statusCode":401,...}` on the API's hostname. The frontend reads
-     * `login_error` (the same code an API error carries) and says it in words.
+     * way it goes - see `redirectLoginError`. A player with an unverified
+     * Discord email, or one who pressed "cancel", used to get a JSON body for
+     * a page. What a hook throws first is `callbackErrorHandler`'s.
      */
     handle = async (request: FastifyRequest, response: FastifyReply) => {
         try {
             return await this.login(request, response);
         } catch (err) {
-            const code =
-                err instanceof ApiError
-                    ? err.constructor.name.slice(0, -5)
-                    : "AuthLogin";
-
-            if (!(err instanceof ApiError))
-                request.server.log.error(
-                    { err, method: this.providerName },
-                    "auth.login_failed",
-                );
-
-            const target = new URL(config.frontend.href);
-            target.searchParams.set("login_error", code);
-
-            return response.redirect(target.href);
+            return redirectLoginError(
+                request,
+                response,
+                err,
+                this.providerName,
+            );
         }
     };
 
