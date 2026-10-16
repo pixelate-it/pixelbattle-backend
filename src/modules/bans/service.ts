@@ -1,6 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { notifyBanChange } from "./notify";
-import { endSessions } from "./issue";
+import { liftBan } from "./issue";
 
 export class BanService {
     private interval?: Timer;
@@ -40,26 +39,35 @@ export class BanService {
              * the whole gate: bindUser refuses to populate `request.user` on
              * it, and pixel.op.ts throws UserBannedError on it. Clearing it
              * would silently unban an actively-banned account. */
-            const cleared = await this.app.repository.users.updateOne(
-                { id: ban.player, banned: ban.id },
-                { banned: null },
-            );
+            try {
+                /* The sessions end and the player is told only when this
+                 * sweep is what actually unbanned them - see `liftBan`. A
+                 * newer ban holds the pointer otherwise. */
+                const lifted = await liftBan(
+                    this.app,
+                    ban.player,
+                    ban.id,
+                    null,
+                );
 
-            /* Conditional for the same reason as the pointer above: a
-             * moderator's unban landing after `expired()` read the list has
-             * already written who lifted it and when, and an unconditional
-             * write here replaced that with "nobody, just now". */
-            await this.app.repository.bans.updateOne(
-                { id: ban.id, revokedAt: null },
-                { revokedBy: null, revokedAt: new Date() },
-            );
-
-            /* Only when this sweep is what actually unbanned them. A newer ban
-             * holds the pointer otherwise, and telling that player's socket
-             * they are clear would be a lie the next placement corrects. */
-            if (cleared) {
-                await endSessions(this.app, ban.player);
-                notifyBanChange(ban.player, null);
+                /* Not ours to lift, but expired all the same - and a live row
+                 * nobody points at, which a failed lift leaves behind, is one
+                 * too. Conditional: a moderator's unban landing after
+                 * `expired()` read the list has already written who lifted it
+                 * and when, and an unconditional write here replaced that with
+                 * "nobody, just now". */
+                if (!lifted)
+                    await this.app.repository.bans.updateOne(
+                        { id: ban.id, revokedAt: null },
+                        { revokedBy: null, revokedAt: new Date() },
+                    );
+            } catch (err) {
+                /* One ban failing must not hold up the rest of the list. Left
+                 * unrevoked, so the next sweep lists it again. */
+                this.app.log.error(
+                    { err, ban: ban.id.toString() },
+                    "bans.expire_one_failed",
+                );
             }
         }
     }

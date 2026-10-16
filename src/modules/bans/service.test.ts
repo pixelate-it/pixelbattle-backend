@@ -36,6 +36,7 @@ function makeApp(expired: MongoBan[], banned: bigint | null) {
     const userUpdates: UserUpdate[] = [];
     const banUpdates: UserUpdate[] = [];
     const sessions = new Set([1n, 2n]);
+    let current = banned;
 
     const app = {
         log: { error: () => {}, warn: () => {}, info: () => {} },
@@ -56,16 +57,18 @@ function makeApp(expired: MongoBan[], banned: bigint | null) {
                 },
             },
             users: {
+                findById: async () => ({ id: PLAYER, banned: current }),
                 updateOne: async (
                     filter: Record<string, unknown>,
                     data: Record<string, unknown>,
                 ) => {
                     userUpdates.push({ filter, data });
 
-                    if ("banned" in filter && filter.banned !== banned)
+                    if ("banned" in filter && filter.banned !== current)
                         return null;
 
-                    return { id: PLAYER, banned: data.banned ?? null };
+                    current = (data.banned as bigint | null) ?? null;
+                    return { id: PLAYER, banned: current };
                 },
             },
         },
