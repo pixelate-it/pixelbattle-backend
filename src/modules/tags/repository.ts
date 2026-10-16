@@ -259,7 +259,13 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
      * this one. What it conditions on lives on `users`, which the flat filter
      * `updateOne` takes cannot reach.
      */
-    async transferOwnership(id: bigint, target: bigint) {
+    /**
+     * Hands the tag to `target`, if it is still owned by `owner` - the caller
+     * whose ownership the route checked against a cached row. Two transfers
+     * from one owner both passed that check, and the second quietly
+     * overrode the first after its target had been told they owned it.
+     */
+    async transferOwnership(id: bigint, target: bigint, owner: bigint) {
         /* Behind the tag row's lock, which `UserRepository.leaveTag` takes as
          * well. One statement was not enough on its own: a leave or a kick
          * clearing the target's membership while this ran saw the *old* owner
@@ -275,6 +281,7 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
                 .select("id")
                 .where("id", "=", id)
                 .where("disbandedAt", "is", null)
+                .where("owner", "=", owner)
                 // NO KEY, as in leaveTag - see there.
                 .forNoKeyUpdate()
                 .executeTakeFirst();

@@ -113,12 +113,16 @@ function makeApp(
                 // Mirrors the real repository's one-statement guard: the tag
                 // must be live *and* the target must still be its member at
                 // the moment of the write, not at some earlier read.
-                transferOwnership: async (id: bigint, target: bigint) => {
+                transferOwnership: async (
+                    id: bigint,
+                    target: bigint,
+                    owner: bigint,
+                ) => {
                     if (userStore.get(target)?.tag !== id) return null;
 
                     return update(
                         tagStore,
-                        { id, disbandedAt: null },
+                        { id, disbandedAt: null, owner },
                         { owner: target },
                     );
                 },
@@ -131,7 +135,9 @@ function makeApp(
                 ) => update(userStore, filter, change),
                 // Mirrors the real repository: ownership is read at the write.
                 leaveTag: async (user: bigint, tag: bigint) => {
-                    if (tagStore.get(tag)?.owner === user) return "owner";
+                    const locked = tagStore.get(tag);
+                    if (locked?.owner === user && !locked.disbandedAt)
+                        return "owner";
                     return update(userStore, { id: user, tag }, { tag: null });
                 },
                 // Mirrors the real repository's one-statement guard: succeeds
@@ -331,6 +337,25 @@ describe("tag membership", () => {
         expect(userStore.get(MEMBER)!.tag).toBeNull();
         expect(tagStore.get(10n)!.memberCount).toBe(1);
     });
+
+    /* A disband is three statements, and one failing past the first left
+     * members pointing at a dead tag - unable to join or found another, and
+     * with leaving refused too, stuck until somebody edited the database. */
+    test("lets anyone out of a disbanded tag, its owner included", async () => {
+        const tag = makeTag({ disbandedAt: new Date(), memberCount: 0 });
+        const { app, tagStore, userStore } = makeApp(
+            [tag],
+            [makeUser(OWNER, 10n), makeUser(MEMBER, 10n)],
+        );
+
+        await removeMember(app, tag, MEMBER);
+        await removeMember(app, tag, OWNER);
+
+        expect(userStore.get(MEMBER)!.tag).toBeNull();
+        expect(userStore.get(OWNER)!.tag).toBeNull();
+        // Zeroed by the disband, and not taken below that.
+        expect(tagStore.get(10n)!.memberCount).toBe(0);
+    });
 });
 
 describe("tag disband", () => {
@@ -477,6 +502,26 @@ describe("tag transfer", () => {
         );
         expect(tagStore.get(10n)!.owner).toBe(OWNER);
         expect(userStore.get(MEMBER)!.tag).toBeNull();
+    });
+
+    /* The route checks ownership against a cached row, so two transfers
+     * from one owner both passed it and the second overrode the first after
+     * its target had been told they owned the tag. */
+    test("refuses a transfer by an owner who has since handed the tag on", async () => {
+        const tag = makeTag();
+        const third = OUTSIDER;
+        const { app, tagStore } = makeApp(
+            [tag],
+            [makeUser(OWNER, 10n), makeUser(MEMBER, 10n), makeUser(third, 10n)],
+        );
+
+        await transfer(app, tag, MEMBER);
+
+        // The same stale copy of the tag, as the second request saw it.
+        await expect(transfer(app, tag, third)).rejects.toThrow(
+            "Only the tag owner can do that",
+        );
+        expect(tagStore.get(10n)!.owner).toBe(MEMBER);
     });
 });
 
