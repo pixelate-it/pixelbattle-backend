@@ -467,6 +467,12 @@ export class GameService {
      */
     private async expireTrials(now: Date) {
         for (;;) {
+            /* Only a running season has a mode to switch off. Between seasons
+             * `current` is the last one to end, whose trial was still on when
+             * it did - and `disableMode` refuses anything not Running, so
+             * every tick of the gap logged an expiry and did nothing. */
+            if (this.current.status !== GameStatus.Running) return;
+
             const due = (this.current.modes ?? []).find((mode) => {
                 const until = timestamp(mode.trialUntil);
 
