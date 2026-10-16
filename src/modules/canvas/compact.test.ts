@@ -522,7 +522,7 @@ describe("rollback compaction", () => {
         expect(recording.filename).not.toBe(staleFilename);
 
         await expect(
-            recording.compact(BOT, NOW - HOUR, 100, staleFilename),
+            recording.compact(BOT, NOW - HOUR, 100, staleFilename, new Set()),
         ).rejects.toThrow(RollbackRecordingChangedError);
 
         // The guard fires before any bytes move - the new season's own file
@@ -623,7 +623,13 @@ describe("rollback compaction", () => {
         const filename = recording.filename!;
 
         // Rollback A runs first and reshapes the file.
-        const resultA = await recording.compact(BOT_A, since, untilA, filename);
+        const resultA = await recording.compact(
+            BOT_A,
+            since,
+            untilA,
+            filename,
+            new Set(),
+        );
         expect(resultA.removed).toBe(1);
 
         // Only now, after A's rewrite, does BOT_B place something new - never
@@ -634,7 +640,13 @@ describe("rollback compaction", () => {
         ]);
 
         // Rollback B runs next, with its stale, pre-reshape `untilB`.
-        const resultB = await recording.compact(BOT_B, since, untilB, filename);
+        const resultB = await recording.compact(
+            BOT_B,
+            since,
+            untilB,
+            filename,
+            new Set(),
+        );
 
         // The bug: BOT_B's brand-new placement, which neither plan ever
         // evaluated, gets caught by the filter anyway and reported removed.
@@ -674,6 +686,7 @@ describe("rollback compaction", () => {
                     since,
                     until,
                     recording!.filename!,
+                    new Set(),
                 );
             });
 
@@ -747,6 +760,7 @@ describe("rollback compaction", () => {
             NOW - 3_600_000,
             recording.length,
             recording.filename!,
+            new Set(),
         );
         stop = true;
         await hammer;

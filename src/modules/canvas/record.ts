@@ -1139,26 +1139,6 @@ export class RecordingService {
     }
 
     /**
-     * Writes the canvas beside the recording, so the next boot replays only
-     * what came after it.
-     *
-     * Called from the flush path once `snapshotMs` has elapsed, with what
-     * `captureSnapshot` copied off the canvas synchronously, under the
-     * caller's `exclusive()` hold and before the delta's own awaits - because
-     * a canvas half-written into a snapshot is a canvas that recovers wrong -
-     * and the offset the delta it was taken with ends at. The encode and the
-     * write, which are the slow parts, happen after.
-     *
-     * Written to a temporary path and renamed over the old one. A snapshot
-     * interrupted halfway is not a shorter snapshot, it is a plausible file
-     * describing a canvas that never existed; rename is what makes the
-     * replacement atomic to a reader.
-     *
-     * Every failure here is swallowed and logged. A missing snapshot costs a
-     * slower boot and nothing else, which is the whole reason this is safe to
-     * put on the flush path at all.
-     */
-    /**
      * The canvas as it will stand once the delta being written lands, or null
      * when no snapshot can be taken now. `pending` is how many placements that
      * delta adds to the running total.
@@ -1186,6 +1166,26 @@ export class RecordingService {
         };
     }
 
+    /**
+     * Writes the canvas beside the recording, so the next boot replays only
+     * what came after it.
+     *
+     * Called from the flush path once `snapshotMs` has elapsed, with what
+     * `captureSnapshot` copied off the canvas synchronously, under the
+     * caller's `exclusive()` hold and before the delta's own awaits - because
+     * a canvas half-written into a snapshot is a canvas that recovers wrong -
+     * and the offset the delta it was taken with ends at. The encode and the
+     * write, which are the slow parts, happen after.
+     *
+     * Written to a temporary path and renamed over the old one. A snapshot
+     * interrupted halfway is not a shorter snapshot, it is a plausible file
+     * describing a canvas that never existed; rename is what makes the
+     * replacement atomic to a reader.
+     *
+     * Every failure here is swallowed and logged. A missing snapshot costs a
+     * slower boot and nothing else, which is the whole reason this is safe to
+     * put on the flush path at all.
+     */
     private writeSnapshot(
         captured: NonNullable<ReturnType<RecordingService["captureSnapshot"]>>,
     ) {
@@ -1733,7 +1733,7 @@ export class RecordingService {
         since: number,
         until: number,
         filename: string,
-        reaches: ReadonlySet<number> = new Set(),
+        reaches: ReadonlySet<number>,
     ): Promise<{ removed: number }> {
         if (!this.filename) throw new RollbackUnavailableError();
         if (this.filename !== filename)

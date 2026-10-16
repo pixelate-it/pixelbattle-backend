@@ -82,12 +82,17 @@ export interface RollbackPlan {
 }
 
 /**
- * Whether a rollback leaves a placement out - the one rule `planRollback`
- * replays by and `RecordingService.compact` filters by. Two spellings of it is
- * how the canvas and the file came to disagree.
+ * Whether a rollback leaves a placement out, as one predicate - what
+ * `RecordingService.compact` filters by.
  *
  * The offender's work inside the window, and all of it - however old, or with
  * no time at all - on a coordinate the window reaches.
+ *
+ * `planRollback` cannot call it: `reaches` is only known once its replay is
+ * over, so the plan gets the same answer in two steps - the window test in
+ * `apply`, then `Cell.foreign` for every coordinate in `touched`. A change to
+ * either step has to land here too; two rules that disagree is how the
+ * canvas and the file came apart once already.
  */
 export function omitsPlacement(
     offender: bigint,

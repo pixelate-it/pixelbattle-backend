@@ -20,9 +20,10 @@ export interface RevertOptions {
      * Rewrite the recording without the offender's placements, rather than
      * appending the repair on top of them.
      *
-     * Off by default, and deliberately: this is the one operation here that
+     * Asked for rather than assumed: this is the one operation here that
      * edits the season's archive, and the season's timelapse stops showing
-     * that the artwork was ever there. Both callers opt in - a moderator
+     * that the artwork was ever there - a new caller should have to decide
+     * that, not inherit it. Both callers today do opt in - a moderator
      * reverting a vandal, and a mode switched off with `behaviour=revert`,
      * whose append-only repair left its placements in the log for the heat
      * map and the season stats to go on counting. The price is the same for
