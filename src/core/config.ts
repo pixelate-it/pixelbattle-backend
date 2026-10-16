@@ -47,17 +47,18 @@ const bootLogger = pino({
 const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
 
 /**
- * `parseInt`, but a *set* value that doesn't actually parse falls back to
- * `fallback` instead of becoming `NaN`.
+ * An integer env var, where a *set* value that doesn't actually parse falls
+ * back to `fallback` instead of becoming `NaN`. Every numeric knob in this
+ * file goes through it or `floatEnv`.
  *
- * The `raw ? parseInt(raw) : fallback` idiom used everywhere else in this file
- * only guards an *unset* env var - a set-but-malformed one (a typo, a stray
- * unit suffix) is still truthy and still reaches `parseInt`, which returns
- * `NaN` just as silently. For most knobs here that is caught fast (a `NaN`
- * timeout or threshold breaks something visibly), but the two clock-drift
- * bounds below compare *against* `NaN`, and every such comparison is `false` -
- * so the deployment reads as a perfectly synchronised player base instead of
- * failing loudly. Warned here rather than silently falling back, for the same
+ * The `raw ? parseInt(raw) : fallback` idiom this file used to use only
+ * guarded an *unset* env var - a set-but-malformed one (a typo, a stray
+ * unit suffix) is still truthy and still reached `parseInt`, which returns
+ * `NaN` just as silently. A `NaN` interval fires about every millisecond -
+ * `GAME_TICK_MS=fifteen` read the database a thousand times a second - and
+ * the two clock-drift bounds below compare *against* `NaN`, and every such
+ * comparison is `false`, so the deployment read as a perfectly synchronised
+ * player base instead of failing loudly. Warned here rather than silently falling back, for the same
  * reason the websocket plugin's own boot-time misconfig checks warn instead of
  * clamping: reinterpreting a deployment's config without saying so is the
  * worse surprise.
@@ -65,8 +66,24 @@ const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
 function intEnv(name: string, raw: string | undefined, fallback: number) {
     if (!raw) return fallback;
 
-    const parsed = parseInt(raw);
-    if (Number.isNaN(parsed)) {
+    /* The whole value, not `parseInt`'s longest numeric prefix: that read
+     * "15 seconds" as 15 and "1_000" as 1 without a word - a 15 ms game tick
+     * where 15 s was meant. */
+    const parsed = Number(raw.trim());
+    if (!Number.isInteger(parsed)) {
+        bootLogger.warn({ name, raw, fallback }, "config.invalid_env_value");
+        return fallback;
+    }
+
+    return parsed;
+}
+
+/** As `intEnv`, for the knobs that are fractions. */
+function floatEnv(name: string, raw: string | undefined, fallback: number) {
+    if (!raw) return fallback;
+
+    const parsed = Number(raw.trim());
+    if (!Number.isFinite(parsed)) {
         bootLogger.warn({ name, raw, fallback }, "config.invalid_env_value");
         return fallback;
     }
@@ -163,53 +180,61 @@ export const config = {
             import.meta.env.GAME_DEFAULT_COOLDOWN,
             500,
         ),
-        width: import.meta.env.GAME_DEFAULT_WIDTH
-            ? parseInt(import.meta.env.GAME_DEFAULT_WIDTH)
-            : 100,
-        height: import.meta.env.GAME_DEFAULT_HEIGHT
-            ? parseInt(import.meta.env.GAME_DEFAULT_HEIGHT)
-            : 100,
+        width: intEnv(
+            "GAME_DEFAULT_WIDTH",
+            import.meta.env.GAME_DEFAULT_WIDTH,
+            100,
+        ),
+        height: intEnv(
+            "GAME_DEFAULT_HEIGHT",
+            import.meta.env.GAME_DEFAULT_HEIGHT,
+            100,
+        ),
         // Whether a new season attributes pixels to their author's tag.
         // Opt-out rather than opt-in: a season without a tag war is the
         // exception, so anything but an explicit "false" leaves it on.
         tagsEnabled: import.meta.env.GAME_DEFAULT_TAGS_ENABLED !== "false",
         // How often the scheduler checks for games to start or end.
-        tickMs: import.meta.env.GAME_TICK_MS
-            ? parseInt(import.meta.env.GAME_TICK_MS)
-            : 15_000,
+        tickMs: intEnv("GAME_TICK_MS", import.meta.env.GAME_TICK_MS, 15_000),
         // Discord requires an end time on external scheduled events, but our
         // games may be open-ended. Open-ended games advertise this much and
         // get corrected when they actually end.
-        nominalDurationMs: import.meta.env.GAME_NOMINAL_DURATION_MS
-            ? parseInt(import.meta.env.GAME_NOMINAL_DURATION_MS)
-            : 7 * 24 * 60 * 60 * 1000,
+        nominalDurationMs: intEnv(
+            "GAME_NOMINAL_DURATION_MS",
+            import.meta.env.GAME_NOMINAL_DURATION_MS,
+            7 * 24 * 60 * 60 * 1000,
+        ),
     },
     stats: {
         // How often the aggregator looks for a finished season to process.
         // Its own timer rather than the game tick: a multi-second replay must
         // not delay a season start or the Discord reconcile.
-        pollMs: import.meta.env.STATS_POLL_MS
-            ? parseInt(import.meta.env.STATS_POLL_MS)
-            : 60_000,
+        pollMs: intEnv("STATS_POLL_MS", import.meta.env.STATS_POLL_MS, 60_000),
         /* The statement timeout on the stats tables' own pool. The shared
          * pool's 5s is sized for a request; a season's rollup groups every
          * player in it and its upserts write them all, and on a large season
          * either outlasts 5s every time - read as an outage, retried for six
          * hours and then given up on. Still bounded, so a statement that
          * truly hangs is not waited on forever. */
-        statementTimeoutMs: import.meta.env.STATS_STATEMENT_TIMEOUT_MS
-            ? parseInt(import.meta.env.STATS_STATEMENT_TIMEOUT_MS)
-            : 120_000,
+        statementTimeoutMs: intEnv(
+            "STATS_STATEMENT_TIMEOUT_MS",
+            import.meta.env.STATS_STATEMENT_TIMEOUT_MS,
+            120_000,
+        ),
         // A claim older than this is assumed to belong to a crashed run and
         // is taken over. Comfortably longer than the slowest plausible replay.
-        staleClaimMs: import.meta.env.STATS_STALE_CLAIM_MS
-            ? parseInt(import.meta.env.STATS_STALE_CLAIM_MS)
-            : 10 * 60 * 1000,
+        staleClaimMs: intEnv(
+            "STATS_STALE_CLAIM_MS",
+            import.meta.env.STATS_STALE_CLAIM_MS,
+            10 * 60 * 1000,
+        ),
         // How long the live standings of a running season are cached. Each
         // rebuild scans every pixel on the canvas.
-        liveTtlMs: import.meta.env.STATS_LIVE_TTL_MS
-            ? parseInt(import.meta.env.STATS_LIVE_TTL_MS)
-            : 30_000,
+        liveTtlMs: intEnv(
+            "STATS_LIVE_TTL_MS",
+            import.meta.env.STATS_LIVE_TTL_MS,
+            30_000,
+        ),
         /* Separate from liveTtlMs, and much shorter: the heatmap is watched
          * *while* people paint, so it has to feel live.
          *
@@ -218,9 +243,11 @@ export const config = {
          * Heatmap.version), so an idle season costs nothing however low this
          * goes. It exists because a render walks every pixel, which is ~0.2s
          * at the MAX_CANVAS_AREA cap. */
-        heatmapTtlMs: import.meta.env.STATS_HEATMAP_TTL_MS
-            ? parseInt(import.meta.env.STATS_HEATMAP_TTL_MS)
-            : 2_000,
+        heatmapTtlMs: intEnv(
+            "STATS_HEATMAP_TTL_MS",
+            import.meta.env.STATS_HEATMAP_TTL_MS,
+            2_000,
+        ),
         /* How soon a reclaimed pixel (taken back from whoever just took it)
          * counts as *fast* - see AuthorTally.fastReclaimCount in
          * aggregate.ts. Still a placeholder, and Phase 5's calibration run
@@ -231,9 +258,11 @@ export const config = {
          * every account regardless of this value. Needs a season recorded
          * under the current format (which does write offsets) before this
          * number means anything. */
-        reclaimFastThresholdMs: import.meta.env.STATS_RECLAIM_FAST_THRESHOLD_MS
-            ? parseInt(import.meta.env.STATS_RECLAIM_FAST_THRESHOLD_MS)
-            : 3_000,
+        reclaimFastThresholdMs: intEnv(
+            "STATS_RECLAIM_FAST_THRESHOLD_MS",
+            import.meta.env.STATS_RECLAIM_FAST_THRESHOLD_MS,
+            3_000,
+        ),
         /* SPRT (behavior.ts's sprtBehavior/sprtVerdict) - the only verdict
          * this module still produces, for `LiveStats` rather than a
          * persisted season row (see the "пост-план" note in
@@ -246,24 +275,40 @@ export const config = {
          * threshold. alpha/beta (false-positive/false-negative rate) are the
          * standard 0.05 each - convention, not measurement. */
         sprt: {
-            reclaimRateP0: import.meta.env.STATS_SPRT_RECLAIM_RATE_P0
-                ? parseFloat(import.meta.env.STATS_SPRT_RECLAIM_RATE_P0)
-                : 0.046, // p75 of reclaimCount/placed
-            reclaimRateP1: import.meta.env.STATS_SPRT_RECLAIM_RATE_P1
-                ? parseFloat(import.meta.env.STATS_SPRT_RECLAIM_RATE_P1)
-                : 0.115, // p90 of reclaimCount/placed
-            runRateP0: import.meta.env.STATS_SPRT_RUN_RATE_P0
-                ? parseFloat(import.meta.env.STATS_SPRT_RUN_RATE_P0)
-                : 0.947, // median of sameColorRuns/runOpportunities
-            runRateP1: import.meta.env.STATS_SPRT_RUN_RATE_P1
-                ? parseFloat(import.meta.env.STATS_SPRT_RUN_RATE_P1)
-                : 0.3, // between the one real outlier (0.101) and the next cluster (0.37+)
-            alpha: import.meta.env.STATS_SPRT_ALPHA
-                ? parseFloat(import.meta.env.STATS_SPRT_ALPHA)
-                : 0.05,
-            beta: import.meta.env.STATS_SPRT_BETA
-                ? parseFloat(import.meta.env.STATS_SPRT_BETA)
-                : 0.05,
+            // p75 of reclaimCount/placed
+            reclaimRateP0: floatEnv(
+                "STATS_SPRT_RECLAIM_RATE_P0",
+                import.meta.env.STATS_SPRT_RECLAIM_RATE_P0,
+                0.046,
+            ),
+            // p90 of reclaimCount/placed
+            reclaimRateP1: floatEnv(
+                "STATS_SPRT_RECLAIM_RATE_P1",
+                import.meta.env.STATS_SPRT_RECLAIM_RATE_P1,
+                0.115,
+            ),
+            // median of sameColorRuns/runOpportunities
+            runRateP0: floatEnv(
+                "STATS_SPRT_RUN_RATE_P0",
+                import.meta.env.STATS_SPRT_RUN_RATE_P0,
+                0.947,
+            ),
+            // between the one real outlier (0.101) and the next cluster (0.37+)
+            runRateP1: floatEnv(
+                "STATS_SPRT_RUN_RATE_P1",
+                import.meta.env.STATS_SPRT_RUN_RATE_P1,
+                0.3,
+            ),
+            alpha: floatEnv(
+                "STATS_SPRT_ALPHA",
+                import.meta.env.STATS_SPRT_ALPHA,
+                0.05,
+            ),
+            beta: floatEnv(
+                "STATS_SPRT_BETA",
+                import.meta.env.STATS_SPRT_BETA,
+                0.05,
+            ),
             /* Trials below which a verdict is "undecided" whatever the ratio
              * says. With the p0/p1 above a single trial against p0 moves the
              * ratio by ~2.6 and the bound is ~2.9, so two colour changes in
@@ -288,9 +333,11 @@ export const config = {
          * Renaming a tag does not incur this, so the honest reasons to dissolve
          * one (a typo, a rebrand) have a route that costs nothing.
          */
-        disbandCooldownMs: import.meta.env.TAG_DISBAND_COOLDOWN_MS
-            ? parseInt(import.meta.env.TAG_DISBAND_COOLDOWN_MS)
-            : 7 * 24 * 60 * 60 * 1000,
+        disbandCooldownMs: intEnv(
+            "TAG_DISBAND_COOLDOWN_MS",
+            import.meta.env.TAG_DISBAND_COOLDOWN_MS,
+            7 * 24 * 60 * 60 * 1000,
+        ),
 
         /**
          * How long after renaming a tag its owner must wait to rename it
@@ -304,9 +351,11 @@ export const config = {
          * single well-timed rename by itself; that is what logging every
          * rename to the moderation webhook is for.
          */
-        renameCooldownMs: import.meta.env.TAG_RENAME_COOLDOWN_MS
-            ? parseInt(import.meta.env.TAG_RENAME_COOLDOWN_MS)
-            : 2 * 60 * 60 * 1000,
+        renameCooldownMs: intEnv(
+            "TAG_RENAME_COOLDOWN_MS",
+            import.meta.env.TAG_RENAME_COOLDOWN_MS,
+            2 * 60 * 60 * 1000,
+        ),
     },
     moderation: {
         rollback: {
@@ -395,12 +444,7 @@ export const config = {
              * false, and observeClock then logs nothing whatever a client's
              * clock is doing. A deployment that had not set these two read as
              * a perfectly synchronised player base. The numbers are the ones
-             * .env.example has always documented.
-             *
-             * `intEnv` rather than the bare ternary every other knob here
-             * uses: it also catches a *set* value that fails to parse, which
-             * the bare form would still hand to `parseInt` and get `NaN` from
-             * - the exact same silent failure, just for a different input. */
+             * .env.example has always documented. */
             maxPastDrift: intEnv(
                 "WEBSOCKET_MAX_PAST_DRIFT",
                 import.meta.env.WEBSOCKET_MAX_PAST_DRIFT,
@@ -465,18 +509,26 @@ export const config = {
                     import.meta.env.WEBSOCKET_LOCKOUT_STRIKES,
                     3,
                 ),
-                baseDurationMs: import.meta.env.WEBSOCKET_LOCKOUT_BASE_MS
-                    ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_BASE_MS)
-                    : 5_000,
-                multiplier: import.meta.env.WEBSOCKET_LOCKOUT_MULTIPLIER
-                    ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_MULTIPLIER)
-                    : 4,
-                maxDurationMs: import.meta.env.WEBSOCKET_LOCKOUT_MAX_MS
-                    ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_MAX_MS)
-                    : 1_800_000,
-                violationWindowMs: import.meta.env.WEBSOCKET_LOCKOUT_WINDOW_MS
-                    ? parseInt(import.meta.env.WEBSOCKET_LOCKOUT_WINDOW_MS)
-                    : 300_000,
+                baseDurationMs: intEnv(
+                    "WEBSOCKET_LOCKOUT_BASE_MS",
+                    import.meta.env.WEBSOCKET_LOCKOUT_BASE_MS,
+                    5_000,
+                ),
+                multiplier: intEnv(
+                    "WEBSOCKET_LOCKOUT_MULTIPLIER",
+                    import.meta.env.WEBSOCKET_LOCKOUT_MULTIPLIER,
+                    4,
+                ),
+                maxDurationMs: intEnv(
+                    "WEBSOCKET_LOCKOUT_MAX_MS",
+                    import.meta.env.WEBSOCKET_LOCKOUT_MAX_MS,
+                    1_800_000,
+                ),
+                violationWindowMs: intEnv(
+                    "WEBSOCKET_LOCKOUT_WINDOW_MS",
+                    import.meta.env.WEBSOCKET_LOCKOUT_WINDOW_MS,
+                    300_000,
+                ),
                 /* An active lockout only lives in `ipLockout`'s in-memory map,
                  * so a redeploy - or a crash mid-incident - hands every
                  * currently-locked-out address a clean slate the moment the
@@ -493,12 +545,16 @@ export const config = {
                 redisUrl: import.meta.env.REDIS_URL || null,
             },
             rotation: {
-                intervalMs: import.meta.env.WEBSOCKET_ROTATION_INTERVAL_MS
-                    ? parseInt(import.meta.env.WEBSOCKET_ROTATION_INTERVAL_MS)
-                    : 900_000,
-                maxMessages: import.meta.env.WEBSOCKET_ROTATION_MAX_MESSAGES
-                    ? parseInt(import.meta.env.WEBSOCKET_ROTATION_MAX_MESSAGES)
-                    : 2000,
+                intervalMs: intEnv(
+                    "WEBSOCKET_ROTATION_INTERVAL_MS",
+                    import.meta.env.WEBSOCKET_ROTATION_INTERVAL_MS,
+                    900_000,
+                ),
+                maxMessages: intEnv(
+                    "WEBSOCKET_ROTATION_MAX_MESSAGES",
+                    import.meta.env.WEBSOCKET_ROTATION_MAX_MESSAGES,
+                    2000,
+                ),
             },
         },
         pow: {
@@ -517,12 +573,16 @@ export const config = {
                 import.meta.env.POW_MAX_DIFFICULTY,
                 5,
             ),
-            highLoadOnlineThreshold: import.meta.env.POW_HIGH_LOAD_ONLINE
-                ? parseInt(import.meta.env.POW_HIGH_LOAD_ONLINE)
-                : 300,
-            highLoadIpConnectionThreshold: import.meta.env.POW_HIGH_LOAD_IP_CONN
-                ? parseInt(import.meta.env.POW_HIGH_LOAD_IP_CONN)
-                : 5,
+            highLoadOnlineThreshold: intEnv(
+                "POW_HIGH_LOAD_ONLINE",
+                import.meta.env.POW_HIGH_LOAD_ONLINE,
+                300,
+            ),
+            highLoadIpConnectionThreshold: intEnv(
+                "POW_HIGH_LOAD_IP_CONN",
+                import.meta.env.POW_HIGH_LOAD_IP_CONN,
+                5,
+            ),
             // Lockouts *this address* must have served inside the violation
             // window before its handshakes cost an extra difficulty level. 1
             // charges anyone who has been locked out at all recently; 2 waits
@@ -537,18 +597,26 @@ export const config = {
             ),
         },
         timing: {
-            jitterToleranceMs: import.meta.env.PIXEL_TIMING_JITTER_MS
-                ? parseInt(import.meta.env.PIXEL_TIMING_JITTER_MS)
-                : 30,
-            streakThreshold: import.meta.env.PIXEL_TIMING_STREAK_THRESHOLD
-                ? parseInt(import.meta.env.PIXEL_TIMING_STREAK_THRESHOLD)
-                : 5,
-            basePenaltyMs: import.meta.env.PIXEL_TIMING_BASE_PENALTY_MS
-                ? parseInt(import.meta.env.PIXEL_TIMING_BASE_PENALTY_MS)
-                : 150,
-            maxPenaltyMs: import.meta.env.PIXEL_TIMING_MAX_PENALTY_MS
-                ? parseInt(import.meta.env.PIXEL_TIMING_MAX_PENALTY_MS)
-                : 2000,
+            jitterToleranceMs: intEnv(
+                "PIXEL_TIMING_JITTER_MS",
+                import.meta.env.PIXEL_TIMING_JITTER_MS,
+                30,
+            ),
+            streakThreshold: intEnv(
+                "PIXEL_TIMING_STREAK_THRESHOLD",
+                import.meta.env.PIXEL_TIMING_STREAK_THRESHOLD,
+                5,
+            ),
+            basePenaltyMs: intEnv(
+                "PIXEL_TIMING_BASE_PENALTY_MS",
+                import.meta.env.PIXEL_TIMING_BASE_PENALTY_MS,
+                150,
+            ),
+            maxPenaltyMs: intEnv(
+                "PIXEL_TIMING_MAX_PENALTY_MS",
+                import.meta.env.PIXEL_TIMING_MAX_PENALTY_MS,
+                2000,
+            ),
             enforcePenalty: import.meta.env.PIXEL_TIMING_ENFORCE === "true",
         },
         /* The ceiling over one address across every HTTP route
@@ -612,9 +680,11 @@ export const config = {
          * has been doing for the last month. The cost of writing one is the
          * canvas itself, which is why it is minutes rather than seconds.
          */
-        snapshotMs: import.meta.env.RECORDING_SNAPSHOT_MS
-            ? parseInt(import.meta.env.RECORDING_SNAPSHOT_MS)
-            : 300_000,
+        snapshotMs: intEnv(
+            "RECORDING_SNAPSHOT_MS",
+            import.meta.env.RECORDING_SNAPSHOT_MS,
+            300_000,
+        ),
     },
     avatars: {
         dir: import.meta.env.AVATARS_DIR ?? "./avatars",
@@ -629,14 +699,14 @@ export const config = {
         enabled: import.meta.env.MODES_ENABLED !== "false",
         /* A ceiling on how many a season may declare. Not a technical limit -
          * a season nobody can explain in a sentence is the real cost. */
-        maxPerGame: import.meta.env.MODES_MAX_PER_GAME
-            ? parseInt(import.meta.env.MODES_MAX_PER_GAME)
-            : 4,
+        maxPerGame: intEnv(
+            "MODES_MAX_PER_GAME",
+            import.meta.env.MODES_MAX_PER_GAME,
+            4,
+        ),
         /* Resolution of the shared timer. A mode declaring a shorter tick is
          * rounded up to this rather than firing every sweep. */
-        sweepMs: import.meta.env.MODES_SWEEP_MS
-            ? parseInt(import.meta.env.MODES_SWEEP_MS)
-            : 1000,
+        sweepMs: intEnv("MODES_SWEEP_MS", import.meta.env.MODES_SWEEP_MS, 1000),
         /**
          * Pixels every mode together may paint in one sweep.
          *
@@ -644,9 +714,11 @@ export const config = {
          * triple what a season costs its recording and every connected client,
          * with nobody having chosen that. Spent in registry order.
          */
-        maxPixelsPerSweep: import.meta.env.MODES_MAX_PIXELS_PER_SWEEP
-            ? parseInt(import.meta.env.MODES_MAX_PIXELS_PER_SWEEP)
-            : 2048,
+        maxPixelsPerSweep: intEnv(
+            "MODES_MAX_PIXELS_PER_SWEEP",
+            import.meta.env.MODES_MAX_PIXELS_PER_SWEEP,
+            2048,
+        ),
         /**
          * Shortest gap between two broadcasts of what the modes are doing.
          *
@@ -660,18 +732,18 @@ export const config = {
          * Nothing is sent at all unless something actually changed, so a
          * season without modes - or one whose modes are idle - costs nothing.
          */
-        statePushMs: import.meta.env.MODES_STATE_PUSH_MS
-            ? parseInt(import.meta.env.MODES_STATE_PUSH_MS)
-            : 15000,
+        statePushMs: intEnv(
+            "MODES_STATE_PUSH_MS",
+            import.meta.env.MODES_STATE_PUSH_MS,
+            15000,
+        ),
     },
     /* The WebSocket listens on its own port, served by Bun rather than by
      * Fastify: `Bun.serve` can only upgrade a request that arrived at its own
      * fetch handler, and its native topic publish is 15x cheaper per client
      * than writing to sockets one at a time (BENCHMARKS.md §8). The ingress
      * routes socket.<domain> here and everything else to LISTEN_PORT. */
-    socketPort: import.meta.env.SOCKET_PORT
-        ? parseInt(import.meta.env.SOCKET_PORT)
-        : 4080,
+    socketPort: intEnv("SOCKET_PORT", import.meta.env.SOCKET_PORT, 4080),
 
     expiresIn: 30000,
     syncTime: 15000,
@@ -679,9 +751,11 @@ export const config = {
     /* Window placements are coalesced into one `Batch` over. Leading-edge, so
      * a quiet canvas still sends the first pixel at once and this only bites
      * once placements arrive faster than it - see PlacementPublisher. */
-    broadcastTickMs: import.meta.env.CANVAS_BROADCAST_TICK_MS
-        ? parseInt(import.meta.env.CANVAS_BROADCAST_TICK_MS)
-        : 50,
+    broadcastTickMs: intEnv(
+        "CANVAS_BROADCAST_TICK_MS",
+        import.meta.env.CANVAS_BROADCAST_TICK_MS,
+        50,
+    ),
 
     /* `Snowflake` only has 10 bits for this (see shared/src/snowflake.ts),
      * and `process.pid` used to be the fallback - which looked unique but
