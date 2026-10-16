@@ -3,7 +3,8 @@ import { fastifyOauth2, type OAuth2Namespace } from "@fastify/oauth2";
 import { config } from "@core/config";
 import { SessionCleanupService } from "./service";
 import { isProd } from "./constants";
-import { isProviderConfigured } from "./providers";
+import { isProviderConfigured, OAUTH_PROVIDERS } from "./providers";
+import { callbackErrorHandler } from "./routes/login/base-callback";
 
 import {
     discordCallback,
@@ -23,6 +24,17 @@ declare module "fastify" {
 
 export const oauth2 = fp(
     async function OAuth2(app) {
+        /* The start routes are registered by `@fastify/oauth2`, which takes
+         * no route options, and the browser navigates to them like it does to
+         * a callback - so a 429 there was a JSON page too. */
+        const starts = new Set(
+            OAUTH_PROVIDERS.map((provider) => `/auth/login/${provider}`),
+        );
+        app.addHook("onRoute", (route) => {
+            if (starts.has(route.url) && !route.errorHandler)
+                route.errorHandler = callbackErrorHandler;
+        });
+
         if (isProviderConfigured("discord"))
             app.register(fastifyOauth2, {
                 name: "discordOauth2",

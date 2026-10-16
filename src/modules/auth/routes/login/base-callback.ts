@@ -38,8 +38,14 @@ function redirectLoginError(
 ) {
     const code = err instanceof ApiError ? apiErrorCode(err) : "AuthLogin";
 
-    if (!(err instanceof ApiError))
-        request.log.error({ err, method: provider }, "auth.login_failed");
+    /* This replaces the global error handler on these routes, and with it
+     * the line that logs a 5xx - an ApiError one included. */
+    const status = err instanceof ApiError ? (err.statusCode ?? 500) : 500;
+    if (status >= 500)
+        request.log.error(
+            { err, method: provider ?? request.routeOptions.url },
+            "auth.login_failed",
+        );
 
     const target = new URL(config.frontend.href);
     target.searchParams.set("login_error", code);
@@ -48,10 +54,12 @@ function redirectLoginError(
 }
 
 /**
- * The callback routes' own `errorHandler`, for what is thrown before the
+ * The login routes' own `errorHandler`, for what is thrown before the
  * handler runs - a rate limit, the address-wide ceiling, a malformed query.
  * `handle` only covers the handler, and a crowd behind one NAT signing in at
- * once is exactly who meets the `auth` tier.
+ * once is exactly who meets the `auth` tier. The start routes
+ * (`/auth/login/<provider>`) are navigated to as well and get it too, from
+ * the auth plugin.
  */
 export const callbackErrorHandler = (
     err: unknown,
