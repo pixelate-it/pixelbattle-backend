@@ -94,11 +94,20 @@ export const season: RouteOptions<
     async handler(request, response) {
         const { limit = 25, skip = 0 } = request.query;
 
+        /* `current` itself only for a running season. Between seasons it is
+         * the row `end()` published, from before the stats job stamped
+         * `statsComputedAt` - nothing republishes it after - so it read as
+         * "pending" until the next season or a restart. The repository's
+         * copy is the one that job's write refreshed. */
+        const current = request.server.game;
         const game =
-            request.params.id === "current"
-                ? request.server.game
+            request.params.id === "current" &&
+            current.status === GameStatus.Running
+                ? current
                 : await request.server.repository.games.findById(
-                      BigInt(request.params.id),
+                      request.params.id === "current"
+                          ? current.id
+                          : BigInt(request.params.id),
                   );
 
         if (!game) throw new EntityNotFoundError("game");

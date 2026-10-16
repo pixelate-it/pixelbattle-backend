@@ -124,12 +124,7 @@ export class StatsService {
 
     /** Called after a resize, so the heat keeps its pre-growth history. */
     public onCanvasResize(canvas: CanvasService) {
-        this.live.heat.resize(
-            canvas.width,
-            canvas.height,
-            canvas.minX,
-            canvas.minY,
-        );
+        this.live.onResize(canvas);
     }
 
     /**

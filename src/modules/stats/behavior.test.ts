@@ -60,4 +60,11 @@ describe("sprtBehavior", () => {
         expect(result.reclaimRate).toBe("suspicious");
         expect(result.runRate).toBe("suspicious");
     });
+
+    /* Two colour changes in a newcomer's first three placements cleared the
+     * upper bound on their own and put them on the Academy's list. */
+    test("is undecided on too few trials, whatever the ratio says", () => {
+        expect(sprtBehavior(0, 3, 0, 2).runRate).toBe("undecided");
+        expect(sprtBehavior(3, 10, 0, 2).reclaimRate).toBe("undecided");
+    });
 });

@@ -260,6 +260,7 @@ describe("rollback compaction", () => {
         setSystemTime(new Date(NOW));
 
         const subtracted: (readonly [number, number])[][] = [];
+        const forgotten: [bigint, number][] = [];
         const app = {
             canvas,
             ...RUNNING,
@@ -270,6 +271,8 @@ describe("rollback compaction", () => {
                     subtractWindows: (
                         counts: Iterable<readonly [number, number]>,
                     ) => subtracted.push([...counts]),
+                    forget: (author: bigint, count: number) =>
+                        forgotten.push([author, count]),
                 },
             },
         } as unknown as FastifyInstance;
@@ -287,6 +290,10 @@ describe("rollback compaction", () => {
         expect(windows.get(pack(1, 1))).toBe(2);
         expect(windows.get(pack(2, 2))).toBe(1);
         expect(windows.size).toBe(2);
+
+        /* And the live total by the placements themselves - the board went
+         * on ranking the bot by work the file no longer holds. */
+        expect(forgotten).toEqual([[BOT, 3]]);
     });
 
     /**

@@ -8,6 +8,9 @@ import type { MongoUserSeasonStats, MongoUserStats } from "./entity";
 /** Bulk writes go out in batches this size rather than one huge command. */
 const BATCH = 500;
 
+/* Players per rollup query - well under Postgres' 65,535 bind parameters. */
+const ROLLUP_BATCH = 10_000;
+
 export class SeasonStatsRepository extends BaseRepository<
     Database,
     "user_season_stats",
@@ -123,21 +126,31 @@ export class SeasonStatsRepository extends BaseRepository<
     async rollup(users: bigint[]) {
         if (!users.length) return [];
 
-        const rows = await this.db
-            .selectFrom("user_season_stats")
-            .select((eb) => [
-                "user",
-                eb.fn.sum<string>("placed").as("placed"),
-                eb.fn.sum<string>("survived").as("survived"),
-                eb.fn.countAll<string>().as("seasons"),
-                /* Pushed rather than OR'd in the query: the values are
-                 * decimal strings wider than a native bitwise aggregate, and
-                 * a player's season count is small. */
-                sql<(string | null)[]>`array_agg(achievements)`.as("earned"),
-            ])
-            .where("user", "in", users)
-            .groupBy("user")
-            .execute();
+        /* In slices: `in` binds one parameter per player, and Postgres takes
+         * at most 65,535 of them - a season with more players failed every
+         * attempt and was given up on with no lifetime totals. */
+        const rows = [];
+        for (const slice of chunk(users, ROLLUP_BATCH)) {
+            rows.push(
+                ...(await this.db
+                    .selectFrom("user_season_stats")
+                    .select((eb) => [
+                        "user",
+                        eb.fn.sum<string>("placed").as("placed"),
+                        eb.fn.sum<string>("survived").as("survived"),
+                        eb.fn.countAll<string>().as("seasons"),
+                        /* Pushed rather than OR'd in the query: the values
+                         * are decimal strings wider than a native bitwise
+                         * aggregate, and a player's season count is small. */
+                        sql<(string | null)[]>`array_agg(achievements)`.as(
+                            "earned",
+                        ),
+                    ])
+                    .where("user", "in", slice)
+                    .groupBy("user")
+                    .execute()),
+            );
+        }
 
         return rows.map((row) => ({
             user: row.user,

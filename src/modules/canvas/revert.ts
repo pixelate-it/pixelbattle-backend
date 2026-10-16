@@ -361,8 +361,12 @@ export async function revertPixels(
          * Per window, not per reverted pixel, because a count is per flush
          * window and not per placement: subtracting one from each coordinate
          * would be right only for an offender who painted it exactly once. */
-        if (removed !== null)
+        if (removed !== null) {
             app.stats?.live.subtractWindows(plan.omittedWindows());
+            /* Every placement the rewrite removed is the offender's, so the
+             * live total comes down by exactly that much. */
+            app.stats?.live.forget(offender, removed);
+        }
 
         for (const pixels of chunk(applied, BROADCAST_CHUNK)) {
             broadcast(

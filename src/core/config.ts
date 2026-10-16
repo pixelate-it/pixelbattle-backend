@@ -264,6 +264,16 @@ export const config = {
             beta: import.meta.env.STATS_SPRT_BETA
                 ? parseFloat(import.meta.env.STATS_SPRT_BETA)
                 : 0.05,
+            /* Trials below which a verdict is "undecided" whatever the ratio
+             * says. With the p0/p1 above a single trial against p0 moves the
+             * ratio by ~2.6 and the bound is ~2.9, so two colour changes in
+             * a player's first three placements read as "suspicious" and
+             * put a newcomer on the Academy's list. */
+            minTrials: intEnv(
+                "STATS_SPRT_MIN_TRIALS",
+                import.meta.env.STATS_SPRT_MIN_TRIALS,
+                50,
+            ),
         },
     },
     tags: {

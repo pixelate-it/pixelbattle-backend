@@ -104,6 +104,57 @@ describe("LiveStats.record", () => {
         expect(stats.behaviorFor(ALICE)).toBe(null);
     });
 
+    /* A cut destroys the pixels outside it and `aggregate.ts` forgets them;
+     * kept here, repainting the regrown cell read as a reclaim. */
+    test("a pixel cut away and regrown is not reclaimed by repainting it", () => {
+        const stats = new LiveStats();
+        stats.reset(1n, 2, 1);
+
+        stats.record(ALICE, 1, 0, 0x112233, AT);
+        stats.record(BOB, 1, 0, 0x445566, AT + 1000);
+
+        stats.onResize({ minX: 0, minY: 0, width: 1, height: 1 });
+        stats.onResize({ minX: 0, minY: 0, width: 2, height: 1 });
+
+        stats.record(ALICE, 1, 0, 0x112233, AT + 2000);
+
+        expect(stats.behaviorFor(ALICE)!.reclaimCount).toBe(0);
+    });
+
+    test("forget takes placements back off an author's total", () => {
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 1);
+
+        for (let x = 0; x < 3; x++) stats.record(ALICE, x, 0, 0x112233, AT + x);
+        stats.forget(ALICE, 2);
+
+        const canvas = { pixels: new Map() } as never;
+        expect(stats.standings(canvas)[0]!.placed).toBe(1);
+    });
+
+    /* Live used to break ties on `survived`, which the final ranking never
+     * looks at, so two players level on placements swapped at season end. */
+    test("breaks a tie on placements by who placed first, as the final rows do", () => {
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 1);
+
+        stats.record(BOB, 0, 0, 0x112233, AT);
+        stats.record(ALICE, 1, 0, 0x112233, AT + 1000);
+
+        // Alice holds more of the canvas, which used to put her first.
+        const canvas = {
+            pixels: new Map([
+                [1, { author: ALICE, tag: null, placedAt: AT + 1000 }],
+                [2, { author: ALICE, tag: null, placedAt: AT + 1000 }],
+            ]),
+        } as never;
+
+        expect(stats.standings(canvas).map((row) => row.user)).toEqual([
+            BOB,
+            ALICE,
+        ]);
+    });
+
     test("the SPRT verdict starts undecided on too little data", () => {
         const stats = new LiveStats();
         stats.record(ALICE, 0, 0, 0x112233, AT);

@@ -30,9 +30,34 @@ interface PixelOwnership {
     takenAt: number;
 }
 
+/**
+ * Drops every entry outside a window. A cut destroys those pixels, and
+ * `aggregate.ts` forgets them on the same `Resize`; kept here, a player
+ * repainting the regrown cell read as reclaiming it from whoever held it
+ * before the cut.
+ */
+function pruneOwnership(
+    ownership: Map<number, PixelOwnership>,
+    window: { minX: number; minY: number; width: number; height: number },
+) {
+    for (const id of ownership.keys()) {
+        const x = unpackX(id);
+        const y = unpackY(id);
+
+        if (
+            x < window.minX ||
+            y < window.minY ||
+            x >= window.minX + window.width ||
+            y >= window.minY + window.height
+        )
+            ownership.delete(id);
+    }
+}
+
 /** What `LiveStats.capture` hands back. Opaque to everyone but `restore`. */
 export interface LiveSnapshot {
     placed: Map<bigint, number>;
+    firstAt: Map<bigint, number>;
     behavior: Map<bigint, BehaviorAccumulator>;
     ownership: Map<number, PixelOwnership>;
     game: bigint | null;
@@ -44,6 +69,7 @@ export interface LiveSnapshot {
 interface SeedResult {
     game: bigint;
     counts: Map<bigint, number>;
+    firstAt: Map<bigint, number>;
     behavior: Map<bigint, BehaviorAccumulator>;
     ownership: Map<number, PixelOwnership>;
     heat: Heatmap;
@@ -167,6 +193,10 @@ function finalizeBehavior(acc: BehaviorAccumulator): LiveBehavior {
 export class LiveStats {
     private placed = new Map<bigint, number>();
 
+    /** Each author's first placement this season - the standings' tie-break,
+     * as it is the aggregated rows'. */
+    private firstAt = new Map<bigint, number>();
+
     /**
      * Bot-detection accumulators, one per author who has placed this season -
      * see plans/unsteady-hand-plan.md. Same math as the season-end replay
@@ -246,6 +276,7 @@ export class LiveStats {
         at: number = Date.now(),
     ) {
         this.placed.set(author, (this.placed.get(author) ?? 0) + 1);
+        if (!this.firstAt.has(author)) this.firstAt.set(author, at);
 
         let acc = this.behavior.get(author);
         if (!acc) {
@@ -369,6 +400,35 @@ export class LiveStats {
      * the packing, since a rectangle is indexed by row and column and nothing
      * else (see the coordinates note in AGENTS.md).
      */
+    /**
+     * Takes `count` placements back off `author`'s total, after a rollback
+     * rewrote the recording without them. The heat map was the only thing
+     * cooled, so the live board went on ranking a reverted bot by work that
+     * no longer existed anywhere but here, until a restart reseeded it.
+     *
+     * The behaviour accumulators are not rewound - an online mean cannot
+     * have a sample taken out of it - so the SPRT keeps judging the removed
+     * placements until the next seed. Accepted: they are the very evidence
+     * the rollback acted on.
+     */
+    public forget(author: bigint, count: number) {
+        const placed = this.placed.get(author);
+        if (placed === undefined) return;
+
+        this.placed.set(author, Math.max(0, placed - count));
+    }
+
+    /** The canvas changed window; see `pruneOwnership`. */
+    public onResize(window: {
+        minX: number;
+        minY: number;
+        width: number;
+        height: number;
+    }) {
+        this.heat.resize(window.width, window.height, window.minX, window.minY);
+        pruneOwnership(this.ownership, window);
+    }
+
     public subtractWindows(counts: Iterable<readonly [number, number]>) {
         this.heat.subtract(
             (function* () {
@@ -390,6 +450,7 @@ export class LiveStats {
 
         return {
             placed: this.placed,
+            firstAt: this.firstAt,
             behavior: this.behavior,
             ownership: this.ownership,
             game: this.game,
@@ -400,6 +461,7 @@ export class LiveStats {
 
     public restore(snapshot: LiveSnapshot) {
         this.placed = snapshot.placed;
+        this.firstAt = snapshot.firstAt;
         this.behavior = snapshot.behavior;
         this.ownership = snapshot.ownership;
         this.game = snapshot.game;
@@ -444,6 +506,7 @@ export class LiveStats {
         minY = 0,
     ) {
         this.placed = new Map();
+        this.firstAt = new Map();
         this.behavior = new Map();
         this.ownership = new Map();
         this.game = game;
@@ -494,6 +557,7 @@ export class LiveStats {
              * before the boot, with nothing left to reseed them. Kept apart,
              * the replay can simply finish and decide at the end. */
             const counts = new Map<bigint, number>();
+            const firstAt = new Map<bigint, number>();
             const behavior = new Map<bigint, BehaviorAccumulator>();
             const ownership = new Map<number, PixelOwnership>();
             const heat = new Heatmap();
@@ -514,6 +578,7 @@ export class LiveStats {
                         event.minX,
                         event.minY,
                     );
+                    pruneOwnership(ownership, event);
                     continue;
                 }
 
@@ -559,6 +624,10 @@ export class LiveStats {
 
                     if (!player) continue;
 
+                    // `aggregate.ts`'s own rule: the first placement with a time.
+                    if (at !== null && !firstAt.has(author))
+                        firstAt.set(author, at);
+
                     let acc = behavior.get(author);
                     if (!acc) {
                         acc = emptyBehavior();
@@ -582,7 +651,7 @@ export class LiveStats {
                 }
             }
 
-            const result = { game, counts, behavior, ownership, heat };
+            const result = { game, counts, firstAt, behavior, ownership, heat };
 
             /* Another season is live: a start reset this one away while the
              * replay ran. Parked rather than dropped while that start can
@@ -600,7 +669,14 @@ export class LiveStats {
     }
 
     /** Folds a finished replay into the live maps of its season. */
-    private merge({ counts, behavior, ownership, heat }: SeedResult) {
+    private merge({ counts, firstAt, behavior, ownership, heat }: SeedResult) {
+        /* The replay's are from before the boot, so earlier than anything
+         * counted live meanwhile. */
+        for (const [author, at] of firstAt) {
+            const live = this.firstAt.get(author);
+            if (live === undefined || at < live) this.firstAt.set(author, at);
+        }
+
         /* Merge rather than replace: placements landing while the replay
          * ran are already in `this.placed` and must not be dropped. The heat
          * map adds up the same way - live flush windows were counted into it
@@ -638,7 +714,7 @@ export class LiveStats {
      */
     public standings(canvas: CanvasService): LiveStanding[] {
         const survived = new Map<bigint, number>();
-        const tags = new Map<bigint, bigint | null>();
+        const tags = new Map<bigint, { tag: bigint | null; at: number }>();
 
         for (const meta of canvas.pixels.values()) {
             /* A mode's pixels belong to no player. `aggregate.ts` already
@@ -647,7 +723,15 @@ export class LiveStats {
             if (meta.author === null || isSystemAuthor(meta.author)) continue;
 
             survived.set(meta.author, (survived.get(meta.author) ?? 0) + 1);
-            tags.set(meta.author, meta.tag);
+
+            /* The tag of their latest pixel, as the aggregated rows take the
+             * tag of the latest placement - not of whichever pixel the map
+             * happened to yield last. `placedAt` is sign-encoded (negative
+             * is a bound), so its magnitude is the time either way. */
+            const at = Math.abs(meta.placedAt ?? 0);
+            const seen = tags.get(meta.author);
+            if (!seen || at >= seen.at)
+                tags.set(meta.author, { tag: meta.tag, at });
         }
 
         const users = new Set(
@@ -662,18 +746,22 @@ export class LiveStats {
                 user,
                 placed: this.placed.get(user) ?? 0,
                 survived: survived.get(user) ?? 0,
-                tag: tags.get(user) ?? null,
+                tag: tags.get(user)?.tag ?? null,
             });
         }
 
-        /* Same deterministic ordering the aggregated rows use, so a season
-         * does not appear to reshuffle the moment it ends. The id tie-break is
-         * what makes it total - orderBy compares bigints with `<`/`>`, so it
-         * ranks them by value rather than as text. */
+        /* Same deterministic ordering the aggregated rows use - placed, then
+         * the earlier first placement, then id - so a season does not appear
+         * to reshuffle the moment it ends. It used to break ties on
+         * `survived`, which the final ranking never looks at, and two players
+         * level on placements swapped places at the end. An author with no
+         * known time sorts first, as aggregate.ts's 0 does. The id tie-break
+         * is what makes it total - orderBy compares bigints with `<`/`>`, so
+         * it ranks them by value rather than as text. */
         return orderBy(
             rows,
-            ["placed", "survived", "user"],
-            ["desc", "desc", "asc"],
+            ["placed", (row) => this.firstAt.get(row.user) ?? 0, "user"],
+            ["desc", "asc", "asc"],
         );
     }
 }
