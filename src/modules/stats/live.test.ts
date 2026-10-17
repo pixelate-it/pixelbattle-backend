@@ -167,12 +167,12 @@ describe("LiveStats.record", () => {
     test("the SPRT verdict reaches suspicious on a real reclaim burst - own accumulator, not the placed counter", () => {
         const stats = new LiveStats();
 
-        // Alice takes a pixel back from Bob, over and over, at ~15% of her
-        // own placements - past the calibrated reclaimRateP1 (0.115).
+        // Alice takes a pixel back from Bob, over and over, on a third of
+        // her own placements - past the calibrated break-even (0.240).
         let at = AT;
         for (let i = 0; i < 100; i++) {
             stats.record(ALICE, i, 0, 0x112233, (at += 1000));
-            if (i % 7 === 0) {
+            if (i % 2 === 0) {
                 stats.record(BOB, i, 0, 0x112233, (at += 1000));
                 stats.record(ALICE, i, 0, 0x112233, (at += 1000));
             }
@@ -194,7 +194,7 @@ describe("LiveStats.record", () => {
         let at = AT;
         for (let i = 0; i < 100; i++) {
             stats.record(ALICE, i, 0, 0x112233, (at += 1000));
-            if (i % 7 === 0) {
+            if (i % 2 === 0) {
                 stats.record(BOB, i, 0, 0x112233, (at += 1000));
                 stats.record(ALICE, i, 0, 0x112233, (at += 1000));
             }

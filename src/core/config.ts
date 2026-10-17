@@ -267,37 +267,51 @@ export const config = {
          * this module still produces, for `LiveStats` rather than a
          * persisted season row (see the "пост-план" note in
          * plans/unsteady-hand-plan.md for why the persisted, Wilson-interval
-         * side was retired rather than kept alongside it). p0/p1 come from
-         * the same real percentiles Phase 5 measured against 88 accounts
-         * from the "Summer 2026" season rather than invented numbers: p0 is
-         * "ordinary but active" (reclaimRate's p75, runRate's median), p1 is
-         * the p90/outlier-gap bar that used to also be the Wilson flag's
-         * threshold. alpha/beta (false-positive/false-negative rate) are the
-         * standard 0.05 each - convention, not measurement. */
+         * side was retired rather than kept alongside it).
+         *
+         * **What decides a verdict is the break-even rate, not p0 or p1.**
+         * The ratio drifts by n × (expected per-trial term), so for the
+         * accounts that matter - thousands of placements - it crosses a bound
+         * on whichever side of break-even the true rate sits, however close.
+         * The first calibration put p0 at the population's middle (reclaim
+         * p75 0.046, run median 0.947): break-even landed at 0.076 and 0.69,
+         * inside the honest population, and replaying "Summer 2026" flagged
+         * 13 of its 79 active accounts on reclaims and 4 on runs - three of
+         * those the season's biggest multi-colour artists.
+         *
+         * Recalibrated on that replay (`aggregateSeason` over
+         * 1782531159516.v11.mltn, 97 authors, 79 with n >= 50) so that
+         * break-even sits in the gap between the honest population and the
+         * two outliers plans/unsteady-hand-plan.md names:
+         *
+         * - reclaim 0.15/0.35, break-even 0.240. Honest max 0.232, outlier
+         *   0.265. **The gap is thin** - revisit with a second season.
+         * - run 0.40/0.15, break-even 0.262. Lowest artist 0.369, outlier
+         *   0.101 - comfortable.
+         *
+         * On that replay exactly the two outliers come out "suspicious".
+         * alpha/beta (false-positive/false-negative rate) are the standard
+         * 0.05 each - convention, not measurement. */
         sprt: {
-            // p75 of reclaimCount/placed
             reclaimRateP0: floatEnv(
                 "STATS_SPRT_RECLAIM_RATE_P0",
                 import.meta.env.STATS_SPRT_RECLAIM_RATE_P0,
-                0.046,
+                0.15,
             ),
-            // p90 of reclaimCount/placed
             reclaimRateP1: floatEnv(
                 "STATS_SPRT_RECLAIM_RATE_P1",
                 import.meta.env.STATS_SPRT_RECLAIM_RATE_P1,
-                0.115,
+                0.35,
             ),
-            // median of sameColorRuns/runOpportunities
             runRateP0: floatEnv(
                 "STATS_SPRT_RUN_RATE_P0",
                 import.meta.env.STATS_SPRT_RUN_RATE_P0,
-                0.947,
+                0.4,
             ),
-            // between the one real outlier (0.101) and the next cluster (0.37+)
             runRateP1: floatEnv(
                 "STATS_SPRT_RUN_RATE_P1",
                 import.meta.env.STATS_SPRT_RUN_RATE_P1,
-                0.3,
+                0.15,
             ),
             alpha: floatEnv(
                 "STATS_SPRT_ALPHA",
@@ -310,10 +324,12 @@ export const config = {
                 0.05,
             ),
             /* Trials below which a verdict is "undecided" whatever the ratio
-             * says. With the p0/p1 above a single trial against p0 moves the
-             * ratio by ~2.6 and the bound is ~2.9, so two colour changes in
-             * a player's first three placements read as "suspicious" and
-             * put a newcomer on the Academy's list. */
+             * says. Under the first calibration one trial moved the ratio by
+             * ~2.6 against a bound of ~2.9, so two colour changes in a
+             * player's first three placements put a newcomer on the
+             * Academy's list. The p0/p1 above move it far less per trial,
+             * but a verdict on a handful of placements is a verdict on
+             * nothing either way. */
             minTrials: intEnv(
                 "STATS_SPRT_MIN_TRIALS",
                 import.meta.env.STATS_SPRT_MIN_TRIALS,
