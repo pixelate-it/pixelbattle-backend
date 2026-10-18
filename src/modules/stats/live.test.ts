@@ -132,6 +132,20 @@ describe("LiveStats.record", () => {
         expect(stats.standings(canvas)[0]!.placed).toBe(1);
     });
 
+    /* The aggregated rows have no row at all for a player whose placements
+     * were all removed, so the live board must not list them with 0 and 0. */
+    test("forget drops an author left with no placements from the board", () => {
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 1);
+
+        stats.record(ALICE, 0, 0, 0x112233, AT);
+        stats.record(BOB, 1, 0, 0x112233, AT + 1000);
+        stats.forget(ALICE, 5);
+
+        const canvas = { pixels: new Map() } as never;
+        expect(stats.standings(canvas).map((row) => row.user)).toEqual([BOB]);
+    });
+
     /* Live used to break ties on `survived`, which the final ranking never
      * looks at, so two players level on placements swapped at season end. */
     test("breaks a tie on placements by who placed first, as the final rows do", () => {

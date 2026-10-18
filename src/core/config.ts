@@ -58,13 +58,17 @@ const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
  * `GAME_TICK_MS=fifteen` read the database a thousand times a second - and
  * the two clock-drift bounds below compare *against* `NaN`, and every such
  * comparison is `false`, so the deployment read as a perfectly synchronised
- * player base instead of failing loudly. Warned here rather than silently falling back, for the same
- * reason the websocket plugin's own boot-time misconfig checks warn instead of
- * clamping: reinterpreting a deployment's config without saying so is the
- * worse surprise.
+ * player base instead of failing loudly. Warned here rather than silently
+ * falling back, for the same reason the websocket plugin's own boot-time
+ * misconfig checks warn instead of clamping: reinterpreting a deployment's
+ * config without saying so is the worse surprise.
+ *
+ * A blank value counts as unset: `Number("")` is 0, so a value of only
+ * whitespace would otherwise read as a deliberate zero - a 0 ms interval, or
+ * a proof-of-work that accepts any nonce.
  */
 function intEnv(name: string, raw: string | undefined, fallback: number) {
-    if (!raw) return fallback;
+    if (!raw?.trim()) return fallback;
 
     /* The whole value, not `parseInt`'s longest numeric prefix: that read
      * "15 seconds" as 15 and "1_000" as 1 without a word - a 15 ms game tick
@@ -80,7 +84,7 @@ function intEnv(name: string, raw: string | undefined, fallback: number) {
 
 /** As `intEnv`, for the knobs that are fractions. */
 function floatEnv(name: string, raw: string | undefined, fallback: number) {
-    if (!raw) return fallback;
+    if (!raw?.trim()) return fallback;
 
     const parsed = Number(raw.trim());
     if (!Number.isFinite(parsed)) {

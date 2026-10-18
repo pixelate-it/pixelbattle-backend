@@ -249,7 +249,9 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
     }
 
     /**
-     * Hands a live tag to `target`, but only while `target` is a member of it.
+     * Hands a live tag to `target`, but only while `target` is a member of it
+     * and `owner` - the caller whose ownership the route checked against a
+     * cached row - still owns it.
      *
      * Guarded at the write, for the reason `UserRepository.claimTagMembership`
      * is: reading the target's membership and then writing the owner left a
@@ -258,12 +260,10 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
      * member list does not contain, free to join another tag while keeping
      * this one. What it conditions on lives on `users`, which the flat filter
      * `updateOne` takes cannot reach.
-     */
-    /**
-     * Hands the tag to `target`, if it is still owned by `owner` - the caller
-     * whose ownership the route checked against a cached row. Two transfers
-     * from one owner both passed that check, and the second quietly
-     * overrode the first after its target had been told they owned it.
+     *
+     * The owner is conditioned on for a second reason: two transfers from one
+     * owner both passed the route's check, and the second quietly overrode the
+     * first after its target had been told they owned it.
      */
     async transferOwnership(id: bigint, target: bigint, owner: bigint) {
         /* Behind the tag row's lock, which `UserRepository.leaveTag` takes as

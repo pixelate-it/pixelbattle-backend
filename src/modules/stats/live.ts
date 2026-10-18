@@ -393,18 +393,14 @@ export class LiveStats {
     }
 
     /**
-     * Takes back the flush windows a rewritten recording no longer holds.
-     *
-     * Takes packed coordinates, like `recordWindow`, because that is what the
-     * canvas side of a revert already holds - `Heatmap` itself stays free of
-     * the packing, since a rectangle is indexed by row and column and nothing
-     * else (see the coordinates note in AGENTS.md).
-     */
-    /**
      * Takes `count` placements back off `author`'s total, after a rollback
      * rewrote the recording without them. The heat map was the only thing
      * cooled, so the live board went on ranking a reverted bot by work that
      * no longer existed anywhere but here, until a restart reseeded it.
+     *
+     * An author left with none is dropped from the total rather than kept at
+     * zero, as the aggregated rows have no row for a player with no
+     * placements - the live board would otherwise list them with 0 and 0.
      *
      * The behaviour accumulators are not rewound - an online mean cannot
      * have a sample taken out of it - so the SPRT keeps judging the removed
@@ -415,7 +411,8 @@ export class LiveStats {
         const placed = this.placed.get(author);
         if (placed === undefined) return;
 
-        this.placed.set(author, Math.max(0, placed - count));
+        if (placed <= count) this.placed.delete(author);
+        else this.placed.set(author, placed - count);
     }
 
     /** The canvas changed window; see `pruneOwnership`. */
@@ -429,6 +426,14 @@ export class LiveStats {
         pruneOwnership(this.ownership, window);
     }
 
+    /**
+     * Takes back the flush windows a rewritten recording no longer holds.
+     *
+     * Takes packed coordinates, like `recordWindow`, because that is what the
+     * canvas side of a revert already holds - `Heatmap` itself stays free of
+     * the packing, since a rectangle is indexed by row and column and nothing
+     * else (see the coordinates note in AGENTS.md).
+     */
     public subtractWindows(counts: Iterable<readonly [number, number]>) {
         this.heat.subtract(
             (function* () {

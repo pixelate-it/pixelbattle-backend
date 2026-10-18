@@ -1,10 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import type { MongoUser } from "@modules/users";
-import { webhook } from "@utils";
+import { createdAt, webhook } from "@utils";
 import { isDuplicateKeyError } from "@core/database";
 import type { MongoBan } from "./entity";
 import { AlreadyBannedError } from "./errors";
 import { notifyBanChange } from "./notify";
+
+/** How long a ban row may exist without a pointer before it counts as unenforced. */
+const POINTER_GRACE_MS = 30_000;
 
 /**
  * The ban `player` is actually under right now, if any.
@@ -46,6 +49,24 @@ export async function endSessions(app: FastifyInstance, player: bigint) {
 
     for (const session of sessions)
         await app.repository.sessions.deleteOne({ id: session.id });
+}
+
+/**
+ * Marks a ban row revoked, unless something already has.
+ *
+ * Conditional on `revokedAt IS NULL` so a concurrent unban keeps the audit
+ * fields it wrote - `revokedBy: null` is the sweep or a rolled-back issue,
+ * not a moderator. Returns the row, or null when it was already revoked.
+ */
+export function revokeBan(
+    app: FastifyInstance,
+    ban: bigint,
+    revokedBy: bigint | null,
+) {
+    return app.repository.bans.updateOne(
+        { id: ban, revokedAt: null },
+        { revokedBy, revokedAt: new Date() },
+    );
 }
 
 /**
@@ -94,10 +115,7 @@ export async function liftBan(
         throw err;
     }
 
-    await app.repository.bans.updateOne(
-        { id: ban, revokedAt: null },
-        { revokedBy, revokedAt: new Date() },
-    );
+    await revokeBan(app, ban, revokedBy);
 
     const now = await app.repository.users.findById(player);
     if (!now?.banned) notifyBanChange(player, null);
@@ -122,10 +140,7 @@ export async function revokeUnenforced(
 
     if (!live || live.id === player.banned) return;
 
-    await app.repository.bans.updateOne(
-        { id: live.id, revokedAt: null },
-        { revokedBy, revokedAt: new Date() },
-    );
+    await revokeBan(app, live.id, revokedBy);
 }
 
 /**
@@ -182,9 +197,16 @@ async function createLiveBan(
      * did - leaves a live row nothing points at. Refusing on that made the
      * player unbannable for good (a permanent one is never swept), so such a
      * row is revoked like an expired one and the new ban takes its place. */
+    /* But a row with no pointer *yet* is also what a ban looks like between
+     * its insert and its pointer write, so a young one is another moderator's
+     * ban in flight, not garbage. Revoked here, it made that moderator's
+     * pointer write fail and answered them "already banned" with this call's
+     * term. The write is one statement under a 5s timeout, so a row older
+     * than the grace has either been pointed at by now or never will be. */
     const enforced =
         live !== null &&
-        (await app.repository.users.findById(player.id))?.banned === live.id;
+        ((await app.repository.users.findById(player.id))?.banned === live.id ||
+            Date.now() - createdAt(live.id).getTime() < POINTER_GRACE_MS);
 
     if (live && enforced && (live.until === null || live.until > new Date()))
         throw new AlreadyBannedError(
@@ -192,11 +214,7 @@ async function createLiveBan(
             live.until?.getTime() ?? null,
         );
 
-    if (live)
-        await app.repository.bans.updateOne(
-            { id: live.id, revokedAt: null },
-            { revokedBy: null, revokedAt: new Date() },
-        );
+    if (live) await revokeBan(app, live.id, null);
 
     try {
         return await insert();
@@ -265,17 +283,12 @@ export async function issueBan(
             { banned: ban.id },
         );
     } catch (err) {
-        await app.repository.bans
-            .updateOne(
-                { id: ban.id, revokedAt: null },
-                { revokedBy: null, revokedAt: new Date() },
-            )
-            .catch((revokeErr) =>
-                app.log.error(
-                    { err: revokeErr, ban: ban.id.toString() },
-                    "bans.issue_rollback_failed",
-                ),
-            );
+        await revokeBan(app, ban.id, null).catch((revokeErr) =>
+            app.log.error(
+                { err: revokeErr, ban: ban.id.toString() },
+                "bans.issue_rollback_failed",
+            ),
+        );
 
         throw err;
     }

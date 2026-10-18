@@ -215,6 +215,14 @@ export class RecordingService {
      * boundary and only the writer knows where those are. */
     private writtenBytes = 0;
 
+    /* True from the moment a window chunk is attempted until one lands. The
+     * canvas has already moved in memory when `writeResize` is called, so a
+     * write that fails leaves the file behind it, and a repeat expansion at
+     * the same size is a no-op that would never retry. `writeDelta` pays the
+     * debt before its own chunk, since a delta names pixels against the
+     * window the file last declared. */
+    private windowUnwritten = false;
+
     /**
      * How far the recording currently reaches, as a chunk boundary.
      *
@@ -977,6 +985,10 @@ export class RecordingService {
             return;
         }
 
+        /* Thrown on failure like any other write here, so `flush()` puts the
+         * ids back and the next tick retries both. */
+        if (this.windowUnwritten) await this.writeWindow();
+
         /* Captured once, and the same value goes on the chunk: every offset
          * below is measured against exactly this instant. */
         const timestamp = Date.now();
@@ -1654,6 +1666,8 @@ export class RecordingService {
             );
         }
 
+        this.windowUnwritten = true;
+
         await this.writeChunk(
             RecordingChunk.encode({
                 timestamp: Long.fromNumber(Date.now()),
@@ -1665,6 +1679,8 @@ export class RecordingService {
                 },
             }).finish(),
         );
+
+        this.windowUnwritten = false;
 
         /* Logged and swallowed, like the delta's: the chunk is already written
          * and cannot be taken back, and the canvas has already been resized

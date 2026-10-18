@@ -1755,8 +1755,22 @@ export class GameService {
      * moved again while it was in flight - see `writeWindow`. */
     private windowVersion = 0;
 
+    /* How many rows have been published, and what that count was when each
+     * ticket was issued - a ticket whose count has moved by the time it
+     * publishes was in flight alongside another publisher. Entries are
+     * dropped on publish; a write that threw never publishes, so the map is
+     * capped rather than trusted to drain. */
+    private publishCount = 0;
+    private ticketsAt = new Map<number, number>();
+
     private nextWriteSeq() {
-        return ++this.writeSeq;
+        const seq = ++this.writeSeq;
+
+        this.ticketsAt.set(seq, this.publishCount);
+        if (this.ticketsAt.size > 64)
+            this.ticketsAt.delete(this.ticketsAt.keys().next().value!);
+
+        return seq;
     }
 
     /**
@@ -1789,13 +1803,23 @@ export class GameService {
          * left `current.modes` without its `disabledAt`, and the next rebind
          * started the mode again. Both writes have answered by now, so a read
          * issued from here sees both. */
+        const overlapped = this.ticketsAt.get(seq) !== this.publishCount;
+        this.ticketsAt.delete(seq);
+
         if (seq <= this.publishedSeq) {
             void this.republishCurrent(updated.id);
             return;
         }
 
         this.publishedSeq = seq;
+        this.publishCount++;
         this.current = this.withUnsavedWindow(updated);
+
+        /* Accepted, but not trusted: the later-issued write can be the one
+         * that committed first, so its row lacks the earlier write's change
+         * and, arriving last, overwrote a row that had both. Another row was
+         * published while this write was in flight, so read the row back. */
+        if (overlapped) void this.republishCurrent(updated.id);
     }
 
     /** Re-reads the current row and publishes it - see `publishCurrent`. */
@@ -1804,8 +1828,11 @@ export class GameService {
 
         try {
             const row = await this.app.repository.games.findById(id);
+            this.ticketsAt.delete(seq);
+
             if (row && seq > this.publishedSeq && row.id === this.current.id) {
                 this.publishedSeq = seq;
+                this.publishCount++;
                 this.current = this.withUnsavedWindow(row);
             }
         } catch (err) {

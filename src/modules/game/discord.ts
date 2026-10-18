@@ -149,12 +149,16 @@ export class GameEvents {
             return false;
         }
 
-        const { ok } = await this.request(
+        const { ok, status } = await this.request(
             "DELETE",
             `/guilds/${config.oauth2.discord.guildId}/scheduled-events/${game.discordEventId}`,
         );
 
-        return ok;
+        /* A 404 is an event that is already gone - deleted by hand in the
+         * guild - which is what the caller wanted. Counted as a failure, the
+         * game kept its event id and the tick retried a delete that could
+         * never succeed. */
+        return ok || status === 404;
     }
 
     /**
@@ -169,7 +173,7 @@ export class GameEvents {
         path: string,
         body?: unknown,
         attempt = 0,
-    ): Promise<{ ok: boolean; data: T | null }> {
+    ): Promise<{ ok: boolean; data: T | null; status: number | null }> {
         try {
             const response = await fetch(`${API_URL}${path}`, {
                 method,
@@ -206,16 +210,21 @@ export class GameEvents {
                     "game.discord_event_failed",
                 );
 
-                return { ok: false, data: null };
+                return { ok: false, data: null, status: response.status };
             }
 
-            if (response.status === 204) return { ok: true, data: null };
+            if (response.status === 204)
+                return { ok: true, data: null, status: 204 };
 
-            return { ok: true, data: (await response.json()) as T };
+            return {
+                ok: true,
+                data: (await response.json()) as T,
+                status: response.status,
+            };
         } catch (err) {
             this.logger.warn({ method, path, err }, "game.discord_event_error");
 
-            return { ok: false, data: null };
+            return { ok: false, data: null, status: null };
         }
     }
 }

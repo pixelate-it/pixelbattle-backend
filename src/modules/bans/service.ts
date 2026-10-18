@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { liftBan } from "./issue";
+import { liftBan, revokeBan } from "./issue";
 
 export class BanService {
     private interval?: Timer;
@@ -56,11 +56,7 @@ export class BanService {
                  * `expired()` read the list has already written who lifted it
                  * and when, and an unconditional write here replaced that with
                  * "nobody, just now". */
-                if (!lifted)
-                    await this.app.repository.bans.updateOne(
-                        { id: ban.id, revokedAt: null },
-                        { revokedBy: null, revokedAt: new Date() },
-                    );
+                if (!lifted) await revokeBan(this.app, ban.id, null);
             } catch (err) {
                 /* One ban failing must not hold up the rest of the list. Left
                  * unrevoked, so the next sweep lists it again. */

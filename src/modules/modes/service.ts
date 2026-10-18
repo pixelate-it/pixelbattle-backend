@@ -365,7 +365,7 @@ export class ModeService {
      * release that follows then stripped their author: up to a few thousand
      * ownerless pixels over the art the revert was meant to bring back, with
      * no way left to target them. In memory only - nothing about the season
-     * changes, and `resume` undoes it.
+     * changes, and `unpause` undoes it.
      */
     public pause(id: ModeId) {
         this.paused.add(id);

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { FastifyInstance } from "fastify";
 import { UserRole, type MongoUser } from "@modules/users";
-import { webhook } from "@utils";
+import { snowflake, webhook } from "@utils";
 import type { MongoBan } from "./entity";
 import { AlreadyBannedError } from "./errors";
 import { issueBan, liftBan } from "./issue";
@@ -33,7 +33,7 @@ function makeApp() {
     const users = new Map([[PLAYER, user(PLAYER)]]);
     const bans = new Map<bigint, MongoBan>();
     const sessions = new Set([1n, 2n]);
-    const fail = { pointer: false, sessions: false };
+    const fail = { pointer: false, sessions: false, freshIds: false };
     let nextBan = 100n;
 
     const matches = (row: object, filter: Record<string, unknown>) =>
@@ -86,7 +86,7 @@ function makeApp() {
 
                     const row = {
                         ...ban,
-                        id: nextBan++,
+                        id: fail.freshIds ? snowflake.generate() : nextBan++,
                         revokedBy: null,
                         revokedAt: null,
                     } as MongoBan;
@@ -154,6 +154,19 @@ describe("issueBan", () => {
 
         expect(users.get(PLAYER)!.banned).toBe(issued.id);
         expect(bans.get(orphan.id)!.revokedAt).not.toBeNull();
+    });
+
+    /* Between its insert and its pointer write another moderator's ban looks
+     * exactly like an orphan. Revoking it made their pointer write fail. */
+    test("leaves a young row with no pointer yet to its own moderator", async () => {
+        const { users, bans, fail, ban } = makeApp();
+        fail.freshIds = true;
+
+        const inFlight = await ban();
+        users.set(PLAYER, { ...users.get(PLAYER)!, banned: null });
+
+        await expect(ban()).rejects.toBeInstanceOf(AlreadyBannedError);
+        expect(bans.get(inFlight.id)!.revokedAt).toBeNull();
     });
 
     test("still refuses a ban the player is actually under", async () => {

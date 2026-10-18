@@ -589,6 +589,53 @@ describe("RecordingService.writeDelta", () => {
     });
 });
 
+describe("RecordingService window repair", () => {
+    /* A resize whose chunk failed to land leaves the canvas on a window the
+     * file never declared, and a repeat expansion at the same size is a no-op
+     * that would not write it either. The next delta has to pay the debt. */
+    test("a resize that failed to write is written before the next delta", async () => {
+        const canvas = makeCanvas(2, 2);
+        const recording = await attach(canvas);
+
+        canvas.resize(4, 4, "bottom-right");
+
+        const file = (
+            recording as unknown as {
+                file: { write(...args: unknown[]): Promise<unknown> };
+            }
+        ).file;
+        const realWrite = file.write.bind(file);
+        file.write = () => {
+            file.write = realWrite;
+            return Promise.reject(new Error("input/output error"));
+        };
+
+        await expect(recording.writeResize()).rejects.toThrow();
+
+        canvas.setPixel({
+            x: -1,
+            y: -1,
+            color: 0xff0000,
+            author: 7n,
+            tag: null,
+        });
+        await canvas.flush();
+
+        const filename = recording.filename!;
+        await recording.close();
+
+        const decoded = await chunks(dir, filename);
+        const kinds = decoded.map((chunk) =>
+            chunk.resize ? "resize" : chunk.delta ? "delta" : "other",
+        );
+
+        // Header, opening window, then the repaired window ahead of the delta.
+        expect(kinds.slice(-2)).toEqual(["resize", "delta"]);
+        expect(decoded.at(-2)!.resize!.width).toBe(4);
+        expect(decoded.at(-2)!.resize!.minX).toBe(-2);
+    });
+});
+
 describe("RecordingService per-pixel offsets", () => {
     const PAINTED = new Date("2026-07-26T15:00:00.000Z");
 
