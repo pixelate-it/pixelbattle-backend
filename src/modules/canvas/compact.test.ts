@@ -190,6 +190,50 @@ describe("rollback compaction", () => {
         ).toHaveLength(2);
     });
 
+    /* The watch starts before the flush that fixes `until`, so it also saw
+     * placements that flush took into the file. An offender's among them was
+     * stripped by the rewrite but skipped by the restore as a player's later
+     * placement - left on the canvas, gone from the file, back to the
+     * earlier state at the next restart. */
+    test("restores an offender's placement made while the revert waited for the lock", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+        canvas.recording = recording;
+
+        await paint(canvas, NOW - 3 * HOUR, [
+            { x: 1, y: 1, color: 0xff0000, author: HUMAN },
+        ]);
+
+        setSystemTime(new Date(NOW));
+
+        const flush = canvas.flush.bind(canvas);
+        let first = true;
+        canvas.flush = async () => {
+            if (first) {
+                first = false;
+                canvas.setPixel(
+                    { x: 1, y: 1, color: 0x000000, author: BOT, tag: null },
+                    NOW,
+                );
+            }
+
+            return flush();
+        };
+
+        const outcome = await revertPixels(
+            { canvas, ...RUNNING } as unknown as FastifyInstance,
+            BOT,
+            NOW - HOUR,
+            recording.filename!,
+            true,
+            { compact: true },
+        );
+
+        expect(outcome.pixels).toBe(1);
+        expect(canvas.getColor(1, 1)).toBe(0xff0000);
+        expect(canvas.getPixel(1, 1)?.author).toBe(HUMAN);
+    });
+
     /**
      * What the rewrite takes out of the file is what the heat map gives back:
      * one flush window per placement removed, and nothing else. Overwriting the
@@ -216,6 +260,7 @@ describe("rollback compaction", () => {
         setSystemTime(new Date(NOW));
 
         const subtracted: (readonly [number, number])[][] = [];
+        const forgotten: [bigint, number][] = [];
         const app = {
             canvas,
             ...RUNNING,
@@ -226,6 +271,8 @@ describe("rollback compaction", () => {
                     subtractWindows: (
                         counts: Iterable<readonly [number, number]>,
                     ) => subtracted.push([...counts]),
+                    forget: (author: bigint, count: number) =>
+                        forgotten.push([author, count]),
                 },
             },
         } as unknown as FastifyInstance;
@@ -243,6 +290,10 @@ describe("rollback compaction", () => {
         expect(windows.get(pack(1, 1))).toBe(2);
         expect(windows.get(pack(2, 2))).toBe(1);
         expect(windows.size).toBe(2);
+
+        /* And the live total by the placements themselves - the board went
+         * on ranking the bot by work the file no longer holds. */
+        expect(forgotten).toEqual([[BOT, 3]]);
     });
 
     /**

@@ -105,7 +105,14 @@ export class UserRepository extends BaseRepository<
                         .selectFrom("tags")
                         .select("id")
                         .where("id", "=", tag)
-                        .where("disbandedAt", "is", null),
+                        .where("disbandedAt", "is", null)
+                        /* A snapshot read alone let a join commit after a
+                         * disband's member clear had already taken its own
+                         * snapshot, stranding the user in a dead tag. SHARE
+                         * conflicts with the disband's row update, so the join
+                         * waits for it and then re-reads the row. Taken before
+                         * the users row, the order `leaveTag` locks in too. */
+                        .forShare(),
                 ),
             )
             .returningAll()
@@ -137,7 +144,7 @@ export class UserRepository extends BaseRepository<
         const result = await this.db.transaction().execute(async (trx) => {
             const locked = await trx
                 .selectFrom("tags")
-                .select("owner")
+                .select(["owner", "disbandedAt"])
                 .where("id", "=", tag)
                 /* NO KEY: still exclusive against transferOwnership's own
                  * lock, but not against the KEY SHARE a join's users.tag
@@ -145,7 +152,11 @@ export class UserRepository extends BaseRepository<
                 .forNoKeyUpdate()
                 .executeTakeFirst();
 
-            if (locked?.owner === user) return "owner" as const;
+            /* A disbanded tag has nobody left to administer, so even its
+             * owner may walk out - which is the way out for anyone a failed
+             * disband left pointing at it. */
+            if (locked?.owner === user && !locked.disbandedAt)
+                return "owner" as const;
 
             return (
                 (await trx
@@ -282,10 +293,12 @@ export class UserRepository extends BaseRepository<
                             .onConflict((oc) =>
                                 oc
                                     .columns(["user_id", "provider"])
+                                    /* Not `visible`: that is the owner's
+                                     * choice, and every login used to set it
+                                     * back to public. */
                                     .doUpdateSet({
                                         external_id: data.id,
                                         username: data.username,
-                                        visible: true,
                                     }),
                             )
                             .execute();

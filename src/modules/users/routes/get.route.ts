@@ -6,6 +6,7 @@ import { serializeProfile } from "./serialize";
 import { limit } from "@core/rate-limit";
 import { SNOWFLAKE_PARAM } from "@core/schemas";
 import { selfOf } from "@core/hooks";
+import { UserRole } from "../entity";
 
 export const get: RouteOptions<
     Server,
@@ -49,6 +50,15 @@ export const get: RouteOptions<
 
         return response
             .code(200)
-            .send(await serializeProfile(request.server, user, isSelf));
+            .send(
+                await serializeProfile(
+                    request.server,
+                    user,
+                    isSelf,
+                    isSelf ||
+                        (request.user?.role ?? UserRole.User) >=
+                            UserRole.Academy,
+                ),
+            );
     },
 };

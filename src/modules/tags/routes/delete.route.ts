@@ -28,8 +28,13 @@ export const remove: RouteOptions<
             request.params.id,
         );
 
-        // A moderator disbanding someone else's tag is an override worth a
-        // record; the owner disbanding their own is routine and unlogged.
+        await disband(request.server, tag, request.user!.id, viaModerator);
+
+        /* A moderator disbanding someone else's tag is an override worth a
+         * record; the owner disbanding their own is routine and unlogged.
+         * After the disband, so a double click or a race with the owner -
+         * which `disband` refuses - posts no record of something that did not
+         * happen. */
         if (viaModerator) {
             const owner = await request.server.repository.users.findById(
                 tag.owner,
@@ -40,8 +45,6 @@ export const remove: RouteOptions<
                     .catch(() => {});
             }
         }
-
-        await disband(request.server, tag, request.user!.id, viaModerator);
 
         return response.code(204).send();
     },

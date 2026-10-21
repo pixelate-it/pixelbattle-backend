@@ -107,8 +107,13 @@ export class PlacementPublisher {
              * thing that arms the throttle is `add()` - so a batch that failed
              * on the last placement before a lull sat in `pending` until somebody
              * somewhere painted again. Re-arming here makes the retry the
-             * queue's own business rather than the next player's. */
-            this.throttled();
+             * queue's own business rather than the next player's.
+             *
+             * From a microtask, not from here: es-toolkit's throttle clears its
+             * pending call *after* this function returns, so re-arming from
+             * inside it did nothing on the leading edge - the common case on a
+             * quiet canvas, and exactly the one with no next placement coming. */
+            queueMicrotask(() => this.throttled());
 
             this.logger?.warn({ err }, "canvas.broadcast_flush_failed");
             return;

@@ -1,4 +1,11 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import {
+    afterEach,
+    describe,
+    expect,
+    mock,
+    setSystemTime,
+    test,
+} from "bun:test";
 import type { FastifyInstance } from "fastify";
 import { config } from "@core/config";
 import { GameStatus, type MongoGame } from "@modules/game/entity";
@@ -311,7 +318,88 @@ describe("ModeService", () => {
         service.destroy();
     });
 
+    /* The manifests make `tickMs` an admin setting. Only the implementation's
+     * default used to be read, so a mode configured to tick once a minute
+     * still ticked every second. */
+    test("a mode ticks at the period its season configured", async () => {
+        const onTick = mock(() => {});
+        install("infection", { onTick, tickMs: 1000 });
+
+        const { service } = fakeApp([
+            { id: "infection", config: { tickMs: 60_000 } },
+        ]);
+
+        const base = new Date("2026-07-26T12:00:00.000Z").getTime();
+        try {
+            setSystemTime(new Date(base));
+            await sweep(service);
+
+            // Past the implementation's period, inside the configured one.
+            setSystemTime(new Date(base + 5_000));
+            await sweep(service);
+            expect(onTick).toHaveBeenCalledTimes(1);
+
+            setSystemTime(new Date(base + 61_000));
+            await sweep(service);
+            expect(onTick).toHaveBeenCalledTimes(2);
+        } finally {
+            setSystemTime();
+            service.destroy();
+        }
+    });
+
+    test("a paused mode does not tick until it is let go", async () => {
+        const onTick = mock(() => {});
+        install("infection", { onTick });
+
+        const { service } = fakeApp([{ id: "infection" }]);
+
+        service.pause("infection" as never);
+        await sweep(service);
+        expect(onTick).not.toHaveBeenCalled();
+
+        service.unpause("infection" as never);
+        await sweep(service);
+        expect(onTick).toHaveBeenCalledTimes(1);
+        service.destroy();
+    });
+
     // -- owning the canvas size --------------------------------------------
+
+    /* Which modes are due used to be read before the sweep queued for the
+     * lock, so a mode stopped while it waited still ticked - and a resize it
+     * asked for was carried out for a mode that was off. */
+    test("a mode stopped while the sweep waited for the lock does not resize", async () => {
+        install("infection", {
+            traits: ["relocates"],
+            onTick: (ctx) => ctx.requestResize(12, 12, "center"),
+        });
+
+        const { service, resizes, app } = fakeApp([{ id: "infection" }]);
+
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        const canvas = app.canvas as unknown as {
+            exclusive: <T>(task: () => Promise<T>) => Promise<T>;
+        };
+        canvas.exclusive = async (task) => {
+            await held;
+            return task();
+        };
+
+        const sweeping = sweep(service);
+
+        // What disableMode does: publishes the row, then stops the mode.
+        (app.game.modes[0] as { disabledAt: Date | null }).disabledAt =
+            new Date();
+        await service.stop("infection" as never, "freeze");
+
+        release();
+        await sweeping;
+
+        expect(resizes).toEqual([]);
+        service.destroy();
+    });
 
     /* A tick runs inside the sweep's exclusive() hold on the canvas, and
      * resizing takes that same hold - doing it from the tick would have the

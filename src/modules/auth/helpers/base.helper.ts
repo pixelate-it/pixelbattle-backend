@@ -1,6 +1,10 @@
 import type { Token } from "@fastify/oauth2";
 import type { SocialAccount } from "./types";
 
+/* A provider that hangs holds the login request open with it - nothing else
+ * bounds a fetch. Well inside what a player will wait on a redirect for. */
+export const PROVIDER_TIMEOUT_MS = 5_000;
+
 export abstract class AuthHelper<T extends SocialAccount> {
     protected abstract API_URL: string;
     public userId!: string;
@@ -14,6 +18,7 @@ export abstract class AuthHelper<T extends SocialAccount> {
             {
                 method: "GET",
                 headers: this.getAuthHeaders(token),
+                signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
             },
         );
 

@@ -475,6 +475,11 @@ export interface SocketState {
     /** Whether this socket holds a per-IP connection slot to give back. */
     slotHeld: boolean;
     /**
+     * Refused by the connection cap before the upgrade, and upgraded only so
+     * the refusal can be a close code - see `fetch()` in `plugin.ts`.
+     */
+    capped: boolean;
+    /**
      * This socket's outbound queue as of the last sample tick.
      *
      * Written by the transport, which is the only thing that can measure it,
@@ -538,6 +543,7 @@ export function createSocketState(connection: SocketConnection): SocketState {
     return {
         connection,
         slotHeld: false,
+        capped: false,
         peakBuffered: 0,
         tid: new TemporaryId(),
         challenge: pow.generate(),

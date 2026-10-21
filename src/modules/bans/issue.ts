@@ -1,10 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import type { MongoUser } from "@modules/users";
-import { webhook } from "@utils";
+import { createdAt, webhook } from "@utils";
 import { isDuplicateKeyError } from "@core/database";
 import type { MongoBan } from "./entity";
 import { AlreadyBannedError } from "./errors";
 import { notifyBanChange } from "./notify";
+
+/** How long a ban row may exist without a pointer before it counts as unenforced. */
+const POINTER_GRACE_MS = 30_000;
 
 /**
  * The ban `player` is actually under right now, if any.
@@ -46,6 +49,98 @@ export async function endSessions(app: FastifyInstance, player: bigint) {
 
     for (const session of sessions)
         await app.repository.sessions.deleteOne({ id: session.id });
+}
+
+/**
+ * Marks a ban row revoked, unless something already has.
+ *
+ * Conditional on `revokedAt IS NULL` so a concurrent unban keeps the audit
+ * fields it wrote - `revokedBy: null` is the sweep or a rolled-back issue,
+ * not a moderator. Returns the row, or null when it was already revoked.
+ */
+export function revokeBan(
+    app: FastifyInstance,
+    ban: bigint,
+    revokedBy: bigint | null,
+) {
+    return app.repository.bans.updateOne(
+        { id: ban, revokedAt: null },
+        { revokedBy, revokedAt: new Date() },
+    );
+}
+
+/**
+ * Ends the ban `ban` for `player`, if it is still the one their pointer names.
+ * Shared by `DELETE /bans/:id` and `BanService`'s expiry sweep. Returns false
+ * when another ban holds the pointer, having changed nothing.
+ *
+ * The steps run in an order a failure can be retried from, since there is no
+ * transaction around them:
+ *
+ * 1. The pointer, conditionally - the commit point, and the only gate.
+ * 2. The sessions. A failure here puts the pointer back and throws, so the
+ *    caller's retry starts over. It used to follow the revoke with nothing
+ *    to finish it: the retry found no pointer and did nothing, the sweep no
+ *    longer listed a revoked ban, and a refresh token held through the ban
+ *    stayed good.
+ * 3. The row. A failure here leaves a live row with no pointer, which
+ *    `revokeUnenforced` and `createLiveBan` both clear up.
+ * 4. The player's socket - only if no newer ban took the pointer during the
+ *    awaits above, or it would be told "ban over" while that one stands.
+ */
+export async function liftBan(
+    app: FastifyInstance,
+    player: bigint,
+    ban: bigint,
+    revokedBy: bigint | null,
+): Promise<boolean> {
+    const cleared = await app.repository.users.updateOne(
+        { id: player, banned: ban },
+        { banned: null },
+    );
+    if (!cleared) return false;
+
+    try {
+        await endSessions(app, player);
+    } catch (err) {
+        await app.repository.users
+            .updateOne({ id: player, banned: null }, { banned: ban })
+            .catch((restoreErr) =>
+                app.log.error(
+                    { err: restoreErr, player: player.toString() },
+                    "bans.lift_rollback_failed",
+                ),
+            );
+
+        throw err;
+    }
+
+    await revokeBan(app, ban, revokedBy);
+
+    const now = await app.repository.users.findById(player);
+    if (!now?.banned) notifyBanChange(player, null);
+
+    return true;
+}
+
+/**
+ * Revokes a live ban row nothing points at - what a lift whose revoke failed
+ * leaves behind. A retried `DELETE /bans/:id` finds no pointer and would
+ * otherwise answer 204 with the row still live.
+ */
+export async function revokeUnenforced(
+    app: FastifyInstance,
+    player: MongoUser,
+    revokedBy: bigint,
+) {
+    const live = await app.repository.bans.findOne({
+        player: player.id,
+        revokedAt: null,
+    });
+
+    if (!live || live.id === player.banned) return;
+
+    await revokeBan(app, live.id, revokedBy);
 }
 
 /**
@@ -97,17 +192,29 @@ async function createLiveBan(
         revokedAt: null,
     });
 
-    if (live && (live.until === null || live.until > new Date()))
+    /* Live in the table is not the same as enforced: `users.banned` is the
+     * gate, and a ban whose pointer write failed - or an unban whose revoke
+     * did - leaves a live row nothing points at. Refusing on that made the
+     * player unbannable for good (a permanent one is never swept), so such a
+     * row is revoked like an expired one and the new ban takes its place. */
+    /* But a row with no pointer *yet* is also what a ban looks like between
+     * its insert and its pointer write, so a young one is another moderator's
+     * ban in flight, not garbage. Revoked here, it made that moderator's
+     * pointer write fail and answered them "already banned" with this call's
+     * term. The write is one statement under a 5s timeout, so a row older
+     * than the grace has either been pointed at by now or never will be. */
+    const enforced =
+        live !== null &&
+        ((await app.repository.users.findById(player.id))?.banned === live.id ||
+            Date.now() - createdAt(live.id).getTime() < POINTER_GRACE_MS);
+
+    if (live && enforced && (live.until === null || live.until > new Date()))
         throw new AlreadyBannedError(
             player.id.toString(),
             live.until?.getTime() ?? null,
         );
 
-    if (live)
-        await app.repository.bans.updateOne(
-            { id: live.id, revokedAt: null },
-            { revokedBy: null, revokedAt: new Date() },
-        );
+    if (live) await revokeBan(app, live.id, null);
 
     try {
         return await insert();
@@ -151,7 +258,48 @@ export async function issueBan(
 ): Promise<MongoBan> {
     const ban = await createLiveBan(app, { player, moderator, reason, until });
 
-    await app.repository.users.updateOne({ id: player.id }, { banned: ban.id });
+    /* Only onto a ban still live: `createLiveBan` revokes a live row nothing
+     * points at, and a second moderator's call can take this one for such a
+     * row in the instant before this write lands. Pointing at it anyway left
+     * the player blocked by a revoked ban that no sweep would ever lift.
+     *
+     * And a failed write takes its ban back with it. Two writes, no
+     * transaction: the row used to stay live with nothing pointing at it - the
+     * player not banned, and every retry refused as "already banned". */
+    let pointed: unknown;
+    try {
+        pointed = await app.repository.users.updateOne(
+            (eb) =>
+                eb.and([
+                    eb("id", "=", player.id),
+                    eb.exists(
+                        eb
+                            .selectFrom("bans")
+                            .select("id")
+                            .where("id", "=", ban.id)
+                            .where("revokedAt", "is", null),
+                    ),
+                ]),
+            { banned: ban.id },
+        );
+    } catch (err) {
+        await revokeBan(app, ban.id, null).catch((revokeErr) =>
+            app.log.error(
+                { err: revokeErr, ban: ban.id.toString() },
+                "bans.issue_rollback_failed",
+            ),
+        );
+
+        throw err;
+    }
+
+    if (!pointed) {
+        const winner = await app.repository.bans.findActiveByPlayer(player.id);
+        throw new AlreadyBannedError(
+            player.id.toString(),
+            winner?.until?.getTime() ?? null,
+        );
+    }
 
     /* The player's sessions are deliberately left alone. Every path that
      * grants anything re-reads the user row - `bindUser` and `authRequired`

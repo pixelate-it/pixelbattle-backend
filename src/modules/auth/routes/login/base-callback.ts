@@ -182,8 +182,10 @@ export abstract class BaseOAuthHandler<
          * failed guild auto-join is not a reason to fail the login itself,
          * and this was unwired until just now - so it had never had a chance
          * to take a real login down with it either. */
+        /* Not awaited: the player is waiting on this redirect, and a guild
+         * join that Discord answers slowly is nothing they asked for. */
         if (helper.postLoginAction) {
-            await helper.postLoginAction(token).catch((err) => {
+            void helper.postLoginAction(token).catch((err) => {
                 this.server.log.error(
                     { err, method: this.providerName },
                     "auth.post_login_action_failed",

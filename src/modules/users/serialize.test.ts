@@ -86,4 +86,17 @@ describe("serializeProfile", () => {
         expect(Object.keys(stranger.connections)).toEqual(["discord"]);
         expect(Object.keys(owner.connections)).toEqual(["discord", "google"]);
     });
+
+    /* Sent to everyone, it made every ban public, and `GET /bans/:id`'s 404
+     * for somebody else's ban told nobody anything the profile had not. */
+    test("tells only the player and staff that they are banned", async () => {
+        const app = makeApp([TAG]);
+        const banned = makeUser({ banned: 77n });
+
+        expect((await serializeProfile(app, banned, false)).banned).toBeNull();
+        expect((await serializeProfile(app, banned, true)).banned).toBe(77n);
+        expect((await serializeProfile(app, banned, false, true)).banned).toBe(
+            77n,
+        );
+    });
 });

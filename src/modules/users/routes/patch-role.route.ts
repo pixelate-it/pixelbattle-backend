@@ -98,11 +98,15 @@ export const patchRole: RouteOptions<
         });
 
         if (!outcome.changed) {
-            return response
-                .code(200)
-                .send(
-                    await serializeProfile(request.server, outcome.user, false),
-                );
+            return response.code(200).send(
+                // An Admin's request - staff may see a ban.
+                await serializeProfile(
+                    request.server,
+                    outcome.user,
+                    false,
+                    true,
+                ),
+            );
         }
 
         const updated = outcome.user;
@@ -111,6 +115,6 @@ export const patchRole: RouteOptions<
 
         return response
             .code(200)
-            .send(await serializeProfile(request.server, updated, false));
+            .send(await serializeProfile(request.server, updated, false, true));
     },
 };

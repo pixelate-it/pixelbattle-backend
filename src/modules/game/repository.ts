@@ -72,6 +72,16 @@ export class GameRepository extends BaseRepository<Database, "games", "id"> {
         );
     }
 
+    /** Cancelled games whose Discord event was never deleted. */
+    async findCancelledWithDiscordEvent() {
+        return this.findMany((eb) =>
+            eb.and([
+                eb("status", "=", GameStatus.Cancelled),
+                eb("discordEventId", "is not", null),
+            ]),
+        );
+    }
+
     /**
      * The next finished season whose stats still need aggregating.
      *

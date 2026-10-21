@@ -3,6 +3,7 @@ import { isDuplicateKeyError } from "@core/database";
 import {
     AlreadyInTagError,
     NotTagMemberError,
+    NotTagOwnerError,
     TagDisbandedError,
     TagJoinModeError,
     TagOwnerCannotLeaveError,
@@ -127,14 +128,16 @@ export async function removeMember(
     user: bigint,
 ) {
     // The early answer; `leaveTag` is what makes it hold - see there.
-    if (tag.owner === user) throw new TagOwnerCannotLeaveError();
+    if (tag.owner === user && !tag.disbandedAt)
+        throw new TagOwnerCannotLeaveError();
 
     const moved = await app.repository.users.leaveTag(user, tag.id);
 
     if (moved === "owner") throw new TagOwnerCannotLeaveError();
     if (!moved) throw new NotTagMemberError();
 
-    await app.repository.tags.bumpMembers(tag.id, -1);
+    // A disbanded tag's count was zeroed with it.
+    if (!tag.disbandedAt) await app.repository.tags.bumpMembers(tag.id, -1);
 
     return moved;
 }
@@ -201,12 +204,17 @@ export async function transfer(
      * makes it hold. It is conditional on the tag still being live and the
      * target still being a member, both in one statement - the target can
      * leave, or be kicked, between that read and here. */
-    const updated = await app.repository.tags.transferOwnership(tag.id, target);
+    const updated = await app.repository.tags.transferOwnership(
+        tag.id,
+        target,
+        tag.owner,
+    );
 
     if (updated) return updated;
 
     const live = await app.repository.tags.findLive(tag.id);
     if (!live) throw new TagDisbandedError(tag.name);
+    if (live.owner !== tag.owner) throw new NotTagOwnerError();
 
     throw new TagTransferTargetError();
 }

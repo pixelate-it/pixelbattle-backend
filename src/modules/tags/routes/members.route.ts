@@ -30,8 +30,8 @@ export const members: RouteOptions<
         const { limit = 25, skip = 0 } = request.query;
 
         /* Membership lives on the user, not in an array on the tag - a
-         * five-thousand-entry array is the wrong shape for a document, and the
-         * { tag: 1 } index on users already exists for exactly this. */
+         * five-thousand-entry array is the wrong shape for a document, and
+         * `users_tag_id_idx` (migration 009) exists for exactly this. */
         const users = await request.server.repository.users.findByTag(
             tag.id,
             limit,

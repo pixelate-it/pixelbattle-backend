@@ -297,8 +297,9 @@ export const websocket = fp(
                  * upgraded (it needs the close code), and a signed-in one pays
                  * for a JWT verify below, so the rate at which an address may
                  * try at all is the first thing to bound. Refused at HTTP, so
-                 * the browser sees a bare 1006 and retries on its own backoff -
-                 * the same as the slot cap's 503 just under it. */
+                 * the browser sees a bare 1006 and retries on its own backoff:
+                 * an upgrade per refused attempt is exactly what this bounds,
+                 * unlike the slot cap below, which is answered with a close. */
                 if (!admitAttempt(ip)) {
                     metrics.ws.connectRefused.inc();
 
@@ -348,10 +349,16 @@ export const websocket = fp(
                 let user = null;
                 let auth = null;
 
-                if (!lockedOut) {
-                    if (!acquireIpSlot(ip))
-                        return new Response(null, { status: 503 });
+                /* Over the cap, the address still gets its upgrade - with no
+                 * slot and no `resolveUser`, so it costs nothing a JWT verify
+                 * would - and `open()` closes it with TRY_AGAIN. Answered as
+                 * an HTTP 503 it reached the browser as a bare 1006, which
+                 * the client retries on its generic, unjittered backoff and
+                 * gives up on after ten tries with "no connection" - for a
+                 * full NAT, a refusal that is not the player's doing at all. */
+                const capped = !lockedOut && !acquireIpSlot(ip);
 
+                if (!lockedOut && !capped) {
                     slotHeld = true;
                     try {
                         ({ user, auth } = await resolveUser(
@@ -383,6 +390,7 @@ export const websocket = fp(
                     log: app.log,
                 });
                 state.slotHeld = slotHeld;
+                state.capped = capped;
 
                 if (server.upgrade(request, { data: state })) return undefined;
 
@@ -411,6 +419,16 @@ export const websocket = fp(
                 open(ws: Socket) {
                     const state = ws.data;
                     const ip = state.connection.ip;
+
+                    /* Not a strike: a full house behind one NAT is nobody's
+                     * doing. See `capped` in `fetch()`. */
+                    if (state.capped) {
+                        ws.close(
+                            SocketCloseCode.TRY_AGAIN,
+                            "too many connections",
+                        );
+                        return;
+                    }
 
                     /* Checked here rather than only before the upgrade because
                      * the refusal has to be a *close code*: the lockout's

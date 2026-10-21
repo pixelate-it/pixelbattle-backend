@@ -187,8 +187,18 @@ export const patch: RouteOptions<
         /* The same shape GET sends. The client replaces its whole profile
          * object with this response, so anything shaped differently here shows
          * up as the profile losing whatever this route left out. */
-        return response
-            .code(200)
-            .send(await serializeProfile(request.server, updated, isSelf));
+        return (
+            response
+                .code(200)
+                // The caller is the user or a moderator - both may see a ban.
+                .send(
+                    await serializeProfile(
+                        request.server,
+                        updated,
+                        isSelf,
+                        true,
+                    ),
+                )
+        );
     },
 };

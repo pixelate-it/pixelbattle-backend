@@ -306,22 +306,25 @@ export function sprtBehavior(
 ): LiveSprtFlags {
     const { sprt } = config.stats;
 
+    /* See `config.stats.sprt.minTrials`: the ratio alone crosses its bound
+     * after a couple of trials, which is a verdict on nothing. */
+    const verdict = (k: number, n: number, p0: number, p1: number) =>
+        n < sprt.minTrials
+            ? "undecided"
+            : sprtVerdict(k, n, p0, p1, sprt.alpha, sprt.beta);
+
     return {
-        reclaimRate: sprtVerdict(
+        reclaimRate: verdict(
             reclaimCount,
             placed,
             sprt.reclaimRateP0,
             sprt.reclaimRateP1,
-            sprt.alpha,
-            sprt.beta,
         ),
-        runRate: sprtVerdict(
+        runRate: verdict(
             sameColorRuns,
             runOpportunities,
             sprt.runRateP0,
             sprt.runRateP1,
-            sprt.alpha,
-            sprt.beta,
         ),
     };
 }

@@ -45,6 +45,11 @@ const app = fastify({
                   },
               },
     pluginTimeout: 120000,
+    /* Fastify 5 mirrors every GET as a HEAD route, and `@fastify/rate-limit`
+     * gives each route a counter of its own: switching method after a 429
+     * bought a second full budget on every tier. Nothing here is asked for
+     * with HEAD. */
+    exposeHeadRoutes: false,
 });
 
 /* Every webhook post is fire-and-forget; this is where a failed one is told. */
