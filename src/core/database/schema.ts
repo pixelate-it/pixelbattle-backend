@@ -10,6 +10,10 @@ import type {
     MongoUserSeasonStats,
     MongoUserStats,
 } from "@modules/stats/entity";
+import type {
+    MongoTerritorySeason,
+    MongoTerritorySector,
+} from "@modules/territories/entity";
 
 /**
  * The Postgres side of the schema, filled in one table per module during the
@@ -40,6 +44,8 @@ export interface Database {
     tag_requests: TagRequestsTable;
     user_season_stats: UserSeasonStatsTable;
     user_stats: UserStatsTable;
+    territory_seasons: TerritorySeasonsTable;
+    territory_sectors: TerritorySectorsTable;
 }
 
 /**
@@ -167,3 +173,12 @@ export type UserSeasonStatsTable = Omit<MongoUserSeasonStats, "behavior"> & {
  * on. See `MongoUserStats`'s own doc comment.
  */
 export type UserStatsTable = MongoUserStats;
+
+/**
+ * `score` is `double precision`, which `pg` hands back as a JS number - unlike
+ * `numeric`, it is not a decimal string, and nothing here needs more than a
+ * double's precision for a sum of square roots.
+ */
+export type TerritorySeasonsTable = MongoTerritorySeason;
+
+export type TerritorySectorsTable = MongoTerritorySector;

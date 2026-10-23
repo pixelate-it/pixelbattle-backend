@@ -341,6 +341,36 @@ export const config = {
             ),
         },
     },
+    /* The tag war's territories - see plans/territories-plan.md and
+     * `TerritoryLedger`. */
+    territories: {
+        // Side of a square sector, in pixels.
+        sectorSize: intEnv(
+            "TERRITORY_SECTOR_SIZE",
+            import.meta.env.TERRITORY_SECTOR_SIZE,
+            64,
+        ),
+        /* How long a pixel has to stand before it counts. What makes a
+         * sector held by artwork rather than by a flood, and what a raid has
+         * to survive before it takes anything. */
+        maturityMs: intEnv(
+            "TERRITORY_MATURITY_MS",
+            import.meta.env.TERRITORY_MATURITY_MS,
+            10 * 60 * 1000,
+        ),
+        // How often holders are settled and scores paid.
+        sampleMs: intEnv(
+            "TERRITORY_SAMPLE_MS",
+            import.meta.env.TERRITORY_SAMPLE_MS,
+            60_000,
+        ),
+        // Share of a sector's area a tag needs to hold it.
+        holdShare: floatEnv(
+            "TERRITORY_HOLD_SHARE",
+            import.meta.env.TERRITORY_HOLD_SHARE,
+            0.3,
+        ),
+    },
     tags: {
         /* How long after dissolving a tag its owner must wait before founding
          * another.
@@ -375,6 +405,15 @@ export const config = {
             "TAG_RENAME_COOLDOWN_MS",
             import.meta.env.TAG_RENAME_COOLDOWN_MS,
             2 * 60 * 60 * 1000,
+        ),
+        /* How long into a running season players may still change sides.
+         * After it, someone who has painted under one tag cannot join
+         * another - the bandwagon onto whoever is winning is what this
+         * stops. Newcomers are never held to it. See `assertTransferOpen`. */
+        transferWindowMs: intEnv(
+            "TAG_TRANSFER_WINDOW_MS",
+            import.meta.env.TAG_TRANSFER_WINDOW_MS,
+            3 * 24 * 60 * 60 * 1000,
         ),
     },
     moderation: {

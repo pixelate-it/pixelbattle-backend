@@ -712,13 +712,13 @@ an earlier, unrelated measurement in this repo's history (§10 below hits
 exactly that trap). A harness client that only has to hold a socket open is
 what keeps this section honest about which side is doing the work.
 
-| clients | offered | achieved (1.4.0)  | CPU (1.4.0) | achieved (1.3.14, §9) | CPU (1.3.14, §9) |
-| ------: | ------: | -----------------: | ----------: | ---------------------: | ----------------: |
-|   1,000 | 1,000/s |            1,000.7/s |       30.5% |                       — |                  — |
-|   2,000 | 2,000/s |            1,997.0/s |       59.4% |                       — |                  — |
-|   3,000 | 3,000/s |          **3,000.3/s** |   **85.4%** |                 2,989/s |            **104%** |
-|   5,000 | 5,000/s |            5,001.1/s |      100.0% |                 4,987/s |               101% |
-|   8,000 | 8,000/s | 5,842/s (**73%**) |       99.7% |     6,040/s (**75%**) |               100% |
+| clients | offered |  achieved (1.4.0) | CPU (1.4.0) | achieved (1.3.14, §9) | CPU (1.3.14, §9) |
+| ------: | ------: | ----------------: | ----------: | --------------------: | ---------------: |
+|   1,000 | 1,000/s |         1,000.7/s |       30.5% |                     — |                — |
+|   2,000 | 2,000/s |         1,997.0/s |       59.4% |                     — |                — |
+|   3,000 | 3,000/s |     **3,000.3/s** |   **85.4%** |               2,989/s |         **104%** |
+|   5,000 | 5,000/s |         5,001.1/s |      100.0% |               4,987/s |             101% |
+|   8,000 | 8,000/s | 5,842/s (**73%**) |       99.7% |     6,040/s (**75%**) |             100% |
 
 **Below the knee, 1.4.0 costs meaningfully less core.** At 3,000 clients — the
 one point where §9's own numbers show 1.3.14 just past full: 104% of a core to
@@ -736,7 +736,7 @@ anything.** The next stage (10,000) never finished ramping, and the orchestrator
 plain HTTP `GET /stats` — an ordinary Fastify-free route, not a WebSocket frame
 — simply stopped getting answered. This is §9's own finding
 ("a saturated tick does not yield at all") reproduced from the outside: once
-the fanout loop is the only thing the process's one thread has time for, *any*
+the fanout loop is the only thing the process's one thread has time for, _any_
 other work waiting on that thread stalls with it, including a plain HTTP
 request that has nothing to do with sockets. The real ceiling sits somewhere
 between 8,000 and 9,900; this run did not get a clean number for it, because
@@ -756,7 +756,7 @@ dev MongoDB Atlas cluster, the real `CanvasService` and `RecordingService`.
 **Hardware:** same machine as §1–§9, but **Bun 1.4.0, not 1.3.14** — the
 devshell (`flake.nix`) moved between when those sections were written and this
 one. Nothing here isolates the engine bump from everything else that changed,
-so read every number in this section against §1–§9 as "newer Bun *and* a
+so read every number in this section against §1–§9 as "newer Bun _and_ a
 different thing being measured", not as a controlled comparison.
 
 **Method:** `bun run src/core/index.ts` (no `--watch`), talking to the real dev
@@ -777,14 +777,14 @@ boundary.
 sitting idle (a 45 s keepalive ping only, well under the 120 s `idleTimeout`),
 RSS sampled after a settle:
 
-| clients | RSS        | Δclients | Δrss      | ~KiB/client |
-| ------: | ---------: | -------: | --------: | -----------: |
-|     500 |  171.6 MiB |        — |         — |             — |
-|   1,500 |  173.1 MiB |    1,000 |  1.55 MiB |          1.6 |
-|   3,498 |  177.3 MiB |    1,998 |  4.24 MiB |          2.2 |
-|   6,480 |  188.6 MiB |    2,982 | 11.21 MiB |          3.9 |
-|   9,980 |  191.2 MiB |    3,500 |  2.68 MiB |          0.8 |
-|  11,979 |  193.1 MiB |    1,999 |  1.87 MiB |          1.0 |
+| clients |       RSS | Δclients |      Δrss | ~KiB/client |
+| ------: | --------: | -------: | --------: | ----------: |
+|     500 | 171.6 MiB |        — |         — |           — |
+|   1,500 | 173.1 MiB |    1,000 |  1.55 MiB |         1.6 |
+|   3,498 | 177.3 MiB |    1,998 |  4.24 MiB |         2.2 |
+|   6,480 | 188.6 MiB |    2,982 | 11.21 MiB |         3.9 |
+|   9,980 | 191.2 MiB |    3,500 |  2.68 MiB |         0.8 |
+|  11,979 | 193.1 MiB |    1,999 |  1.87 MiB |         1.0 |
 
 **~2.2 KiB/client on average**, 0 to ~12,000 — the base cost (Fastify, the
 loaded canvas, the Mongo pool) is ~172 MiB and holding a socket open barely
@@ -805,13 +805,13 @@ across several lines) and once with `NODE_ENV=production` (single-line JSON,
 same call site):
 
 | clients | dev achieved | dev CPU | prod achieved | prod CPU |
-| ------: | -----------: | ------: | -------------: | -------: |
-|   1,000 |      130.1/s |   25.8% |        123.1/s |    23.0% |
-|   2,000 |      147.7/s |   28.5% |        118.9/s |    29.8% |
-|   3,000 |      103.4/s |   36.7% |        134.6/s |    38.6% |
-|   4,000 |      134.4/s |   44.8% |        121.0/s |    49.1% |
-|   5,000 |      113.3/s |   52.2% |        121.7/s |    56.3% |
-|   6,000 |      112.8/s |   58.3% |        101.0/s |    61.7% |
+| ------: | -----------: | ------: | ------------: | -------: |
+|   1,000 |      130.1/s |   25.8% |       123.1/s |    23.0% |
+|   2,000 |      147.7/s |   28.5% |       118.9/s |    29.8% |
+|   3,000 |      103.4/s |   36.7% |       134.6/s |    38.6% |
+|   4,000 |      134.4/s |   44.8% |       121.0/s |    49.1% |
+|   5,000 |      113.3/s |   52.2% |       121.7/s |    56.3% |
+|   6,000 |      112.8/s |   58.3% |       101.0/s |    61.7% |
 
 The two columns are the same run twice — **`pino-pretty` is not the
 bottleneck**, which was the working theory before this table existed. What
@@ -835,6 +835,52 @@ path that §8–§9 explicitly exclude adds no failures of its own at this volum
 A real ceiling on the placement path itself would need either a client that
 discards a `Batch` frame without decoding it, or load generated from more than
 one machine.
+
+## 11. What the territories cost
+
+`plans/territories-plan.md`. **Different hardware from everything above:** AMD
+Ryzen 7 5700X (16 threads), Bun 1.4.2 through the devshell — compare these
+numbers with each other, not with §1–§10. Same method as the header (a bare
+`CanvasService` through the private constructor, `LiveStats` built directly),
+median of five runs unless noted.
+
+| what                                                        |            cost |
+| ----------------------------------------------------------- | --------------: |
+| `setPixel`, no hook (1M placements, 1000×1000)              |          140 ms |
+| `setPixel` with `onWrite` → `LiveStats.noteWrite`           |          558 ms |
+| **per placement, the hook's share**                         |         ~420 ns |
+| `rebuildFrom`, 1500×1000 fully painted and tagged (1.5M px) |          401 ms |
+| one sample at that size (384 sectors of 64)                 |          0.2 ms |
+| 1.5M writes all still maturing                              | 950 ms, +108 MB |
+| season-end replay, 1M px over 2 h                           |          790 ms |
+| season-end replay, 1M px over 30 days                       |          2.55 s |
+
+**The hook is 3× the bare write and does not matter.** It is ~420 ns against a
+placement rate in the hundreds per second — tens of microseconds a second. Most
+of it is the min-heap push, since every live placement is still maturing when
+it is written; the `Map.get` for the previous pixel is a small part.
+
+**`rebuildFrom` is a boot-only cost** — the canvas was recovered before the
+hook existed. 0.4 s at the cap, once, synchronous, before the socket listener
+is up. A cut, a rollback and a season start all go through `onWrite` or swap
+the ledger, so nothing rebuilds at run time.
+
+**A sample is free** at any size the game allows: it walks sectors, not pixels,
+and the cap is a few hundred of them.
+
+**The maturing queue is the one thing that scales with traffic** — ~70 B per
+pixel painted in the last `maturityMs`. The 1.5M row is the worst case
+(everything on the canvas painted inside ten minutes); a busy real season is
+two orders of magnitude below it.
+
+**The replay's cost grows with the season's length, not only its pixels.**
+2 h → 30 days at the same million placements is 0.8 s → 2.5 s: ~43,000
+one-minute samples, each walking every sector anybody holds. Paid twice — by
+the season-end aggregation (which replays anyway) and by a mid-season boot's
+`seed()` (which is not awaited) — so it is seconds of background CPU, not a
+stall. If seasons ever run for many months, skipping samples where nothing
+changed since the last is the obvious next step; it is not worth its code at
+today's lengths.
 
 ## Recommendations
 

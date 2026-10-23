@@ -6,6 +6,7 @@ import { TagRepository, TagRequestRepository } from "@modules/tags";
 import { BanRepository } from "@modules/bans";
 import { SessionRepository } from "@modules/auth";
 import { SeasonStatsRepository, UserStatsRepository } from "@modules/stats";
+import { TerritoryRepository } from "@modules/territories";
 import { config } from "@core/config";
 import { metrics } from "@utils";
 
@@ -18,6 +19,7 @@ declare module "fastify" {
             tagRequests: TagRequestRepository;
             seasonStats: SeasonStatsRepository;
             userStats: UserStatsRepository;
+            territories: TerritoryRepository;
             bans: BanRepository;
             sessions: SessionRepository;
         };
@@ -54,6 +56,7 @@ export const repository = fp(
             tagRequests,
             seasonStats,
             userStats,
+            territories,
             bans,
             sessions,
         ] = await Promise.all([
@@ -63,6 +66,8 @@ export const repository = fp(
             TagRequestRepository.init(postgres),
             SeasonStatsRepository.init(statsPostgres),
             UserStatsRepository.init(statsPostgres),
+            // Written by the same aggregation job, so on the same pool.
+            TerritoryRepository.init(statsPostgres),
             BanRepository.init(postgres),
             SessionRepository.init(postgres),
         ]);
@@ -74,6 +79,7 @@ export const repository = fp(
             tagRequests,
             seasonStats,
             userStats,
+            territories,
             bans,
             sessions,
         };

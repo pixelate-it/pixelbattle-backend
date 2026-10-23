@@ -1254,6 +1254,7 @@ export class GameService {
             startedAt: null,
             endedAt: null,
             tagsEnabled: draft.tagsEnabled ?? config.game.tagsEnabled,
+            sectorSize: config.territories.sectorSize,
             statsComputedAt: null,
             statsStartedAt: null,
             statsError: null,
@@ -1922,6 +1923,7 @@ export class GameService {
             endsAt: null,
             startedAt: now,
             endedAt: null,
+            sectorSize: config.territories.sectorSize,
             tagsEnabled: config.game.tagsEnabled,
             /* A bootstrapped season runs plain. Modes are a per-season choice
              * an admin makes, and there is nobody to have made it here. */

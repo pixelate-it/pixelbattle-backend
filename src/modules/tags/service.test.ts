@@ -7,7 +7,9 @@ import {
     type MongoTag,
     type MongoTagRequest,
 } from "./entity";
-import { AlreadyInTagError } from "./errors";
+import { config } from "@core/config";
+import { GameStatus } from "@modules/game/entity";
+import { AlreadyInTagError, TransferWindowClosedError } from "./errors";
 import {
     acceptRequest,
     addMember,
@@ -18,6 +20,7 @@ import {
     rejectRequest,
     removeMember,
     transfer,
+    transferClosesAt,
 } from "./service";
 
 const OWNER = 1n;
@@ -57,6 +60,10 @@ function makeApp(
     tags: MongoTag[],
     users: MongoUser[],
     reqs: MongoTagRequest[] = [],
+    /* The running season, for the transfer window. Absent, no season runs
+     * and the window never applies - which is what every test predating it
+     * assumes. */
+    season?: { startedAt: Date; played: Map<bigint, bigint> },
 ) {
     const tagStore = new Map(tags.map((tag) => [tag.id, tag]));
     const userStore = new Map(users.map((user) => [user.id, user]));
@@ -84,6 +91,17 @@ function makeApp(
 
     const app = {
         log: { info() {}, warn() {}, error() {} },
+        game: {
+            status: season ? GameStatus.Running : GameStatus.Ended,
+            startedAt: season?.startedAt ?? null,
+            startsAt: season?.startedAt ?? new Date(0),
+            tagsEnabled: true,
+        },
+        stats: {
+            live: {
+                lastTagOf: (user: bigint) => season?.played.get(user) ?? null,
+            },
+        },
         repository: {
             tags: {
                 findById: async (id: bigint) => tagStore.get(id) ?? null,
@@ -188,6 +206,7 @@ function makeApp(
                 },
             },
             tagRequests: {
+                findById: async (id: bigint) => reqStore.get(id) ?? null,
                 findPendingFor: async (tag: bigint, user: bigint) =>
                     [...reqStore.values()].find(
                         (item) =>
@@ -714,6 +733,116 @@ describe("tag requests", () => {
         );
         expect(reqStore.get(100n)!.status).toBe(TagRequestStatus.Accepted);
         expect(userStore.get(OUTSIDER)!.tag).toBe(10n);
+    });
+});
+
+describe("transfer window", () => {
+    const OTHER_TAG = 20n;
+    const window = config.tags.transferWindowMs;
+
+    /** A season that started long enough ago for the window to be shut. */
+    const closed = (played: [bigint, bigint][]) => ({
+        startedAt: new Date(Date.now() - window - 60_000),
+        played: new Map(played),
+    });
+
+    test("refuses a player who painted for another tag", async () => {
+        const { app, userStore } = makeApp(
+            [makeTag()],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+            [],
+            closed([[OUTSIDER, OTHER_TAG]]),
+        );
+
+        await expect(join(app, makeTag(), OUTSIDER)).rejects.toThrow(
+            TransferWindowClosedError,
+        );
+        expect(userStore.get(OUTSIDER)!.tag).toBeNull();
+    });
+
+    /* A request the owner could never accept would only sit in their queue. */
+    test("refuses the request too, not only an instant join", async () => {
+        const tag = makeTag({ joinMode: TagJoinMode.Request });
+        const { app, reqStore } = makeApp(
+            [tag],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+            [],
+            closed([[OUTSIDER, OTHER_TAG]]),
+        );
+
+        await expect(join(app, tag, OUTSIDER)).rejects.toThrow(
+            TransferWindowClosedError,
+        );
+        expect(reqStore.size).toBe(0);
+    });
+
+    test("lets a newcomer in whenever", async () => {
+        const { app, userStore } = makeApp(
+            [makeTag()],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+            [],
+            closed([]),
+        );
+
+        expect(await join(app, makeTag(), OUTSIDER)).toBe(true);
+        expect(userStore.get(OUTSIDER)!.tag).toBe(10n);
+    });
+
+    test("lets a player back into the tag they played for", async () => {
+        const { app } = makeApp(
+            [makeTag()],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+            [],
+            closed([[OUTSIDER, 10n]]),
+        );
+
+        expect(await join(app, makeTag(), OUTSIDER)).toBe(true);
+    });
+
+    test("is open while the window lasts", async () => {
+        const { app } = makeApp(
+            [makeTag()],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+            [],
+            {
+                startedAt: new Date(Date.now() - window + 60_000),
+                played: new Map([[OUTSIDER, OTHER_TAG]]),
+            },
+        );
+
+        expect(await join(app, makeTag(), OUTSIDER)).toBe(true);
+    });
+
+    /* Refused before the claim, so the owner can still reject it rather than
+     * find it resolved as accepted with nobody moved. */
+    test("leaves a request pending when the owner cannot accept it", async () => {
+        const tag = makeTag({ joinMode: TagJoinMode.Request });
+        const pending: MongoTagRequest = {
+            id: 100n,
+            tag: 10n,
+            user: OUTSIDER,
+            status: TagRequestStatus.Pending,
+            resolvedAt: null,
+            resolvedBy: null,
+        };
+        const { app, reqStore, userStore } = makeApp(
+            [tag],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+            [pending],
+            closed([[OUTSIDER, OTHER_TAG]]),
+        );
+
+        await expect(acceptRequest(app, tag, 100n, OWNER)).rejects.toThrow(
+            TransferWindowClosedError,
+        );
+        expect(reqStore.get(100n)!.status).toBe(TagRequestStatus.Pending);
+        expect(userStore.get(OUTSIDER)!.tag).toBeNull();
+    });
+
+    test("says nothing when no season is running", () => {
+        const { app } = makeApp([makeTag()], [makeUser(OUTSIDER, null)]);
+
+        expect(transferClosesAt(app)).toBeNull();
     });
 });
 

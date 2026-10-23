@@ -11,7 +11,10 @@ import {
     TagRequestPendingError,
     TagRequestResolvedError,
     TagTransferTargetError,
+    TransferWindowClosedError,
 } from "./errors";
+import { config } from "@core/config";
+import { GameStatus } from "@modules/game/entity";
 import { TagJoinMode, TagRequestStatus, type MongoTag } from "./entity";
 
 /**
@@ -28,6 +31,44 @@ import { TagJoinMode, TagRequestStatus, type MongoTag } from "./entity";
  * `GameService.start()` claims a game. A null return means the user moved
  * underneath us, never that the write silently did nothing.
  */
+
+/**
+ * When the running season's transfer window closes, or null when there is no
+ * window to enforce - between seasons, or in one without the tag war.
+ */
+export function transferClosesAt(app: FastifyInstance): number | null {
+    const game = app.game;
+
+    if (game.status !== GameStatus.Running || game.tagsEnabled === false)
+        return null;
+
+    const started = game.startedAt ?? game.startsAt;
+    return started.getTime() + config.tags.transferWindowMs;
+}
+
+/**
+ * Refuses a move into `target` (null: a tag about to be founded) once the
+ * transfer window has closed, for anyone who has already painted under a
+ * different tag this season.
+ *
+ * Judged by the tag they last *painted* under, not the one they are in: it is
+ * the playing that commits a player, and someone who joined and never placed
+ * a pixel has not been part of anybody's war. Going back to the tag they
+ * played for is always allowed.
+ */
+export function assertTransferOpen(
+    app: FastifyInstance,
+    user: bigint,
+    target: bigint | null,
+) {
+    const closesAt = transferClosesAt(app);
+    if (closesAt === null || Date.now() < closesAt) return;
+
+    const played = app.stats?.live.lastTagOf(user) ?? null;
+    if (played === null || played === target) return;
+
+    throw new TransferWindowClosedError(closesAt, played);
+}
 
 /** The live number of members, measured rather than cached. */
 export async function countMembers(app: FastifyInstance, tag: bigint) {
@@ -82,6 +123,10 @@ export async function join(
     tag: MongoTag,
     user: bigint,
 ): Promise<boolean> {
+    /* For a request too, not only an instant join: a request the owner could
+     * never accept would only sit in their queue. */
+    assertTransferOpen(app, user, tag.id);
+
     if (tag.joinMode === TagJoinMode.Public) {
         await addMember(app, tag.id, user);
         return true;
@@ -235,6 +280,14 @@ export async function acceptRequest(
     requestId: bigint,
     owner: bigint,
 ): Promise<boolean> {
+    /* Before the claim, so a refusal leaves the request pending for the owner
+     * to reject rather than resolving it as accepted with nobody moved. A
+     * read ahead of the claim, so not atomic with it - but the window only
+     * ever closes, and the applicant's own `join` checks it again anyway. */
+    const pending = await app.repository.tagRequests.findById(requestId);
+    if (pending && pending.tag === tag.id)
+        assertTransferOpen(app, pending.user, tag.id);
+
     const claimed = await app.repository.tagRequests.resolve(
         tag.id,
         requestId,

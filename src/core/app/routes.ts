@@ -12,6 +12,7 @@ import { banRoutes } from "@modules/bans/routes";
 import { moderatorsRoutes } from "@modules/moderators/routes";
 import { tagRoutes } from "@modules/tags/routes";
 import { statsRoutes } from "@modules/stats/routes";
+import { territoryRoutes } from "@modules/territories/routes";
 import { userRoutes } from "@modules/users/routes";
 
 export const routes = fp(
@@ -24,6 +25,7 @@ export const routes = fp(
         await app.register(moderatorsRoutes, { prefix: "/mods" });
         await app.register(tagRoutes, { prefix: "/tags" });
         await app.register(statsRoutes, { prefix: "/stats" });
+        await app.register(territoryRoutes, { prefix: "/territories" });
         await app.register(userRoutes, { prefix: "/users" });
     },
     {

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { config } from "@core/config";
 import { TagDisbandCooldownError, TagNameTakenError } from "./errors";
 import { UserRole } from "@modules/users";
+import { GameStatus } from "@modules/game/entity";
 import { post } from "./routes/post.route";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -25,6 +26,8 @@ function makeRequest({
         body: { name: "void" },
         server: {
             log: { info() {} },
+            // Between seasons, so the transfer window has nothing to say.
+            game: { status: GameStatus.Ended },
             repository: {
                 tags: {
                     findOwnedBy: async () => null,

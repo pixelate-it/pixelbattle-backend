@@ -124,6 +124,22 @@ export class TagTransferTargetError extends ApiError {
 }
 
 /**
+ * Changing sides after the season's transfer window closed - see
+ * `assertTransferOpen`. 409 rather than 403: nothing about who the caller is
+ * forbids it, the state of the season does.
+ */
+export class TransferWindowClosedError extends ApiError {
+    public statusCode = 409;
+    public message =
+        "The transfer window is closed - you have already played for another tag this season";
+
+    constructor(closedAt: number, playedFor: bigint) {
+        super();
+        this.data = { closedAt, playedFor };
+    }
+}
+
+/**
  * Fetching a tag by id that exists but has been dissolved.
  *
  * Distinct from `EntityNotFoundError`, which `requireTag` still throws for an

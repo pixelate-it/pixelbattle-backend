@@ -134,6 +134,16 @@ export interface MongoGame {
     tagsEnabled: boolean;
 
     /**
+     * Side of a territory sector, in pixels, fixed when the game is created.
+     *
+     * The one territory rule a season is pinned to: it is what a sector's
+     * coordinates mean, so changing it under a running season would make the
+     * live map and the season-end replay disagree about every sector. See
+     * migration 010 and `rulesFor`.
+     */
+    sectorSize: number;
+
+    /**
      * Modes this season runs, or empty for a plain pixel battle.
      *
      * A set, not a sequence: the order modes apply in comes from the registry,

@@ -12,7 +12,24 @@ import {
     stdDev,
     trajectoryCorrelation,
 } from "./aggregate";
+import {
+    rulesFor,
+    standingFrom,
+    TerritoryReplay,
+    territoryTag,
+} from "@modules/territories";
 import { LiveStats } from "./live";
+
+/** How often the territory sampler checks for a due instant. */
+const TERRITORY_POLL_MS = 2000;
+
+/** Passes every item through unchanged, showing each to `see` on the way. */
+async function* tap<T>(source: AsyncIterable<T>, see: (item: T) => void) {
+    for await (const item of source) {
+        see(item);
+        yield item;
+    }
+}
 
 /**
  * Turns finished seasons into per-player rows and lifetime totals.
@@ -24,19 +41,44 @@ import { LiveStats } from "./live";
  */
 export class StatsService {
     private interval?: Timer;
+    private territoryInterval?: Timer;
     private running = false;
     private stopped = false;
+
+    /**
+     * When each tag disbanded this season was disbanded. Refreshed in place
+     * - `live.tagActive` closes over this very map.
+     */
+    private readonly disbanded = new Map<bigint, number>();
+    private sampling = false;
 
     public readonly live = new LiveStats();
 
     private constructor(private readonly app: FastifyInstance) {}
 
-    static create(app: FastifyInstance) {
+    static async create(app: FastifyInstance) {
         const service = new StatsService(app);
+
+        service.live.tagActive = standingFrom(service.disbanded);
+
+        /* Before the replay below, which asks it at every instant it samples:
+         * a tag disbanded before the restart must not get back what it held.
+         * Awaited here because nothing can place a pixel yet - the socket
+         * listener registers after this plugin - and the replay itself is not
+         * awaited, so the boot waits on one small query and no more. */
+        await service.refreshDisbanded();
 
         service.interval = setInterval(
             () => void service.guard(),
             config.stats.pollMs,
+        );
+
+        /* Polls rather than ticking once per `sampleMs`: an interval's phase
+         * is arbitrary, and a sample is meant to be taken at its own instant,
+         * the one a replay will take it at. This bounds how late. */
+        service.territoryInterval = setInterval(
+            () => void service.sampleTerritories(),
+            TERRITORY_POLL_MS,
         );
 
         // Don't make boot wait on it.
@@ -49,6 +91,7 @@ export class StatsService {
     public destroy() {
         this.stopped = true;
         clearInterval(this.interval);
+        clearInterval(this.territoryInterval);
     }
 
     /**
@@ -82,7 +125,7 @@ export class StatsService {
         const recording = this.app.canvas.recording;
         const filename = recording?.filename ?? game.recording;
 
-        if (!filename) return;
+        if (!filename) return this.rebuildTerritory();
 
         /* Read in the same turn `seed()` resets the live counters - see its
          * `end`. Only meaningful for the file actually being appended to. */
@@ -90,7 +133,21 @@ export class StatsService {
             recording?.filename === filename ? recording.length : undefined;
 
         try {
-            await this.live.seed(game.id, filename, this.app.canvas, end);
+            const seeding = this.live.seed(
+                game.id,
+                filename,
+                this.app.canvas,
+                end,
+                rulesFor(game),
+            );
+
+            /* After `seed()`'s synchronous reset, which swaps in an empty
+             * ledger, and before anything can await: the canvas already holds
+             * the whole replayed season, and every write from here on reaches
+             * the ledger through `onWrite`. The replay only restores scores. */
+            this.rebuildTerritory();
+
+            await seeding;
 
             this.app.log.info(
                 { game: game.id.toString() },
@@ -99,6 +156,66 @@ export class StatsService {
         } catch (err) {
             // Counts start from zero for this session - degraded, not broken.
             this.app.log.error({ err }, "stats.live_seed_failed");
+        }
+    }
+
+    /**
+     * Counts the canvas into the live territory ledger from scratch.
+     *
+     * The canvas was recovered before this plugin existed to hear its writes,
+     * so at boot this is the only way the ledger learns what is on it.
+     */
+    private rebuildTerritory() {
+        this.live.rebuildFrom(this.app.canvas.pixels);
+    }
+
+    /**
+     * Takes the territory samples that are due, while a season is running.
+     *
+     * The disbanded tags are re-read first, once per sample rather than per
+     * poll. A failed read keeps the last known set: a tag disbanded in the
+     * meantime holds its sectors a minute longer, which is not worth missing
+     * a sample over.
+     */
+    private async sampleTerritories() {
+        const game = this.app.game;
+
+        if (this.sampling || this.stopped) return;
+        if (game.status !== GameStatus.Running) return;
+        // Nothing is tagged in a season without the tag war.
+        if (game.tagsEnabled === false) return;
+        if (!this.live.territoryDue()) return;
+
+        this.sampling = true;
+
+        try {
+            await this.refreshDisbanded();
+
+            /* Re-read: a season can have ended, or another started, while
+             * the query was out. */
+            if (this.stopped || this.app.game.status !== GameStatus.Running)
+                return;
+
+            this.live.sampleTerritories(this.app.canvas);
+        } catch (err) {
+            this.app.log.error({ err }, "stats.territory_sample_failed");
+        } finally {
+            this.sampling = false;
+        }
+    }
+
+    /** Re-reads which tags were disbanded since the running season began. */
+    private async refreshDisbanded() {
+        const game = this.app.game;
+        const since = game.startedAt ?? game.startsAt;
+
+        try {
+            const fresh = await this.app.repository.tags.disbandedSince(since);
+
+            this.disbanded.clear();
+            for (const [tag, at] of fresh) this.disbanded.set(tag, at);
+        } catch (err) {
+            this.app.log.error({ err }, "stats.territory_disbanded_failed");
         }
     }
 
@@ -119,6 +236,7 @@ export class StatsService {
             game.height,
             game.minX ?? 0,
             game.minY ?? 0,
+            rulesFor(game),
         );
     }
 
@@ -225,7 +343,26 @@ export class StatsService {
             return this.abandon(game, "recording_missing");
         }
 
-        const result = await aggregateSeason(readRecordingEvents(filepath));
+        /* Played along the same read of the recording rather than a second
+         * one: a replay is the expensive part of this job. Nothing to play in
+         * a season without the tag war - nothing in it was attributed. */
+        const territory =
+            game.tagsEnabled === false
+                ? null
+                : new TerritoryReplay(
+                      rulesFor(game),
+                      territoryTag,
+                      standingFrom(
+                          await this.app.repository.tags.disbandedSince(
+                              game.startedAt ?? game.startsAt,
+                          ),
+                      ),
+                  );
+
+        const events = readRecordingEvents(filepath);
+        const result = await aggregateSeason(
+            territory ? tap(events, (event) => territory.apply(event)) : events,
+        );
 
         /* Ties broken deterministically, or a re-run would hand the same data
          * different ranks and the idempotency guarantee would be a lie. */
@@ -310,6 +447,8 @@ export class StatsService {
             })),
         );
 
+        if (territory) await this.writeTerritories(game, territory, endedAt);
+
         // Stamped last, so anything that failed above is simply retried.
         await this.app.repository.games.updateOne(
             { id: game.id },
@@ -330,6 +469,54 @@ export class StatsService {
                 ms: Date.now() - started,
             },
             "stats.aggregated",
+        );
+    }
+
+    /**
+     * Settles a season's territories and stores them.
+     *
+     * Sampled up to the end the same way the live season was - every instant
+     * before `endedAt` - so the stored scores are what the live board showed,
+     * give or take a restart's gap, and become the record once they differ.
+     */
+    private async writeTerritories(
+        game: MongoGame,
+        territory: TerritoryReplay,
+        endedAt: number,
+    ) {
+        territory.finish(endedAt);
+
+        const ledger = territory.ledger;
+
+        /* The foreign keys want a real tag. Tags are only ever disbanded, never
+         * deleted, but a pixel can still carry an id with no row behind it (a
+         * fixture, a hand-edited database) - and one such id would fail the
+         * insert on every retry until the season was given up on. */
+        const named = new Set(
+            (
+                await this.app.repository.tags.findByIds([
+                    ...ledger.scoreboard().keys(),
+                ])
+            ).map((tag) => tag.id),
+        );
+
+        const seasons = [...ledger.scoreboard()]
+            .filter(([tag]) => named.has(tag))
+            .map(([tag, score]) => ({
+                tag,
+                score: score.score,
+                peakSectors: score.peakSectors,
+                finalSectors: score.sectors,
+            }));
+
+        const sectors = [...ledger.holdings()].filter((sector) =>
+            named.has(sector.tag),
+        );
+
+        await this.app.repository.territories.writeSeason(
+            game.id,
+            seasons,
+            sectors,
         );
     }
 

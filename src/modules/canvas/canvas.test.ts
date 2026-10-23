@@ -670,3 +670,45 @@ describe("a canvas' starting corner", () => {
         );
     });
 });
+
+describe("CanvasService.onWrite", () => {
+    const pixel = (x: number, y: number, tag: bigint) => ({
+        x,
+        y,
+        color: 0xff0000,
+        author: 900_000_000_000_000_001n,
+        tag,
+    });
+
+    test("reports a placement and a restore with what was there before", () => {
+        const canvas = makeCanvas(4, 4);
+        const seen: unknown[] = [];
+        canvas.onWrite = (key, prev, next) =>
+            seen.push([key, prev?.tag, next?.tag]);
+
+        canvas.setPixel(pixel(1, 1, 1n), 100);
+        canvas.setPixel(pixel(1, 1, 2n), 200);
+        canvas.restore(pixel(1, 1, 1n), 100);
+
+        expect(seen).toEqual([
+            [pack(1, 1), undefined, 1n],
+            [pack(1, 1), 1n, 2n],
+            [pack(1, 1), 2n, 1n],
+        ]);
+    });
+
+    /* A cut drops pixels without either write path, and a flush never
+     * reports them - this is the only way a consumer hears of it. */
+    test("reports each pixel a cut drops, and only those", () => {
+        const canvas = makeCanvas(4, 4);
+        canvas.setPixel(pixel(0, 0, 1n), 100);
+        canvas.setPixel(pixel(3, 3, 1n), 100);
+
+        const seen: unknown[] = [];
+        canvas.onWrite = (key, prev, next) => seen.push([key, prev?.tag, next]);
+
+        canvas.contract(2, 2, "top-left");
+
+        expect(seen).toEqual([[pack(3, 3), 1n, undefined]]);
+    });
+});

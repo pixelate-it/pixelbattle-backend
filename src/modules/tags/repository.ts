@@ -59,6 +59,22 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
         return tag && tag.disbandedAt === null ? tag : null;
     }
 
+    /**
+     * Every tag dissolved at or after `since`, with when.
+     *
+     * The territories' standing rule: a tag stops holding sectors the moment
+     * it is disbanded. Only a tag disbanded during a season can have pixels
+     * in it - nobody can paint under one that was already gone - so this is
+     * bounded by one season's disbands rather than the table's history.
+     */
+    async disbandedSince(since: Date): Promise<Map<bigint, number>> {
+        const rows = await this.findMany((eb) =>
+            eb("disbandedAt", ">=", since),
+        );
+
+        return new Map(rows.map((tag) => [tag.id, tag.disbandedAt!.getTime()]));
+    }
+
     /** The live tag this user administers, if any. */
     async findOwnedBy(owner: bigint) {
         return this.findOne({ owner, disbandedAt: null });
