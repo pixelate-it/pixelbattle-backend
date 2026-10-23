@@ -48,6 +48,30 @@ const EXPECTED_FOREIGN_KEYS = [
         refColumn: "id",
     },
     { table: "tags", column: "creator", refTable: "users", refColumn: "id" },
+    {
+        table: "territory_seasons",
+        column: "game",
+        refTable: "games",
+        refColumn: "id",
+    },
+    {
+        table: "territory_seasons",
+        column: "tag",
+        refTable: "tags",
+        refColumn: "id",
+    },
+    {
+        table: "territory_sectors",
+        column: "game",
+        refTable: "games",
+        refColumn: "id",
+    },
+    {
+        table: "territory_sectors",
+        column: "tag",
+        refTable: "tags",
+        refColumn: "id",
+    },
     { table: "tags", column: "owner", refTable: "users", refColumn: "id" },
     {
         table: "user_connections",
