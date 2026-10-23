@@ -345,10 +345,14 @@ export const config = {
      * `TerritoryLedger`. */
     territories: {
         // Side of a square sector, in pixels.
+        /* Calibrated on a replay of "Распространение" (200x200, 31
+         * players, 9 tags): at 64 two sectors were held at the end and the
+         * leader took 84% of the score; at 20, nineteen were held by five
+         * tags and the leader took 43%. See plans/territories-plan.md. */
         sectorSize: intEnv(
             "TERRITORY_SECTOR_SIZE",
             import.meta.env.TERRITORY_SECTOR_SIZE,
-            64,
+            20,
         ),
         /* How long a pixel has to stand before it counts. What makes a
          * sector held by artwork rather than by a flood, and what a raid has

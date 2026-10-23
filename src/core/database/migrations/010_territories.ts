@@ -7,8 +7,9 @@ import { type Kysely } from "kysely";
  * others (`maturityMs`, `holdShare`, `sampleMs`) are tunables a deployment
  * may adjust, and the season-end replay simply uses whatever is configured
  * then; the sector size cannot change like that, because it is what the
- * stored map's coordinates mean. Defaulted, so every existing row reads as
- * the size the live code has used all along.
+ * stored map's coordinates mean. Defaulted to the same 20 as
+ * `config.territories.sectorSize`, so a season already running when this is
+ * applied plays at the calibrated size rather than an arbitrary one.
  *
  * Both tables are rewritten whole per season by the aggregation job - a
  * delete and an insert in one transaction - so `id` is a plain snowflake
@@ -18,7 +19,7 @@ import { type Kysely } from "kysely";
 export async function up(db: Kysely<any>): Promise<void> {
     await db.schema
         .alterTable("games")
-        .addColumn("sectorSize", "integer", (c) => c.notNull().defaultTo(64))
+        .addColumn("sectorSize", "integer", (c) => c.notNull().defaultTo(20))
         .execute();
 
     await db.schema
