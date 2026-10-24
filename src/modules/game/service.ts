@@ -1868,7 +1868,12 @@ export class GameService {
      */
     private claimCurrent(document: MongoGame) {
         this.publishedSeq = this.nextWriteSeq();
-        this.current = document;
+        /* Through the window debt like every other assignment. A start ends
+         * by claiming the row its `recording` save returned, and an expansion
+         * landing while that save was out has already moved the canvas - the
+         * row is from before it, so taken as-is it put the old size back on
+         * `current` and broadcast it to every client. */
+        this.current = this.withUnsavedWindow(document);
     }
 
     private async save(id: bigint, changes: Partial<MongoGame>) {
