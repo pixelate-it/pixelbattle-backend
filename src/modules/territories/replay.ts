@@ -3,6 +3,7 @@ import type { PixelMeta } from "@modules/canvas";
 import { fromLong } from "@utils";
 import {
     TerritoryLedger,
+    type PlayedFor,
     type TerritoryEligibility,
     type TerritoryRules,
     type TerritoryStanding,
@@ -29,9 +30,10 @@ export class TerritoryReplay {
 
     /**
      * The tag each player last placed a pixel under, by `eligible`'s rule -
-     * overwritten pixels included, which is what a canvas cannot say.
+     * overwritten pixels included, which is what a canvas cannot say - and
+     * when, so a caller can tell which of two sources is the later.
      */
-    public readonly played = new Map<bigint, bigint>();
+    public readonly played = new Map<bigint, PlayedFor>();
 
     /** What the replay holds at each coordinate - `write` needs the old one. */
     private pixels = new Map<number, PixelMeta>();
@@ -94,8 +96,15 @@ export class TerritoryReplay {
             this.pixels.set(key, next);
 
             const tag = this.eligible(next);
-            if (tag !== null && next.author !== null)
-                this.played.set(next.author, tag);
+            if (tag === null || next.author === null) continue;
+
+            /* By time rather than by arrival: a delta's pixels carry offsets
+             * of their own, so within one chunk the last one written is not
+             * necessarily the last one painted. */
+            const at = next.placedAt ?? -Infinity;
+            const known = this.played.get(next.author);
+            if (!known || known.at <= at)
+                this.played.set(next.author, { tag, at });
         }
     }
 

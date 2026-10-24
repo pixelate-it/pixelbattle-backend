@@ -80,8 +80,17 @@ export class CanvasService {
      * Assigned from outside, like `onFlush`. The territories count from it;
      * an unflushed write has to reach them, and so does a cut, which a flush
      * never reports at all.
+     *
+     * `placed` is true only from `setPixel`: a restore puts back what a
+     * player painted earlier and is nobody's move now, which matters to
+     * anything judging what a player did last.
      */
-    public onWrite?: (key: number, prev?: PixelMeta, next?: PixelMeta) => void;
+    public onWrite?: (
+        key: number,
+        prev: PixelMeta | undefined,
+        next: PixelMeta | undefined,
+        placed: boolean,
+    ) => void;
 
     /* Whether anything has changed since the last PNG render. Deliberately not
      * `changes`, which is the recording's pending-delta set and gets emptied
@@ -523,7 +532,7 @@ export class CanvasService {
         for (const [key, meta] of this.pixels) {
             if (!inside(meta.x, meta.y)) {
                 destroyed++;
-                this.onWrite?.(key, meta);
+                this.onWrite?.(key, meta, undefined, false);
                 continue;
             }
             pixels.set(key, meta);
@@ -752,7 +761,7 @@ export class CanvasService {
         const next = { ...data, placedAt: at };
 
         this.setColor(pixel.x, pixel.y, color);
-        this.onWrite?.(key, this.pixels.get(key), next);
+        this.onWrite?.(key, this.pixels.get(key), next, true);
         this.pixels.set(key, next);
         this.changes.add(key);
 
@@ -867,7 +876,7 @@ export class CanvasService {
         const next = { ...data, placedAt: at };
 
         this.setColor(pixel.x, pixel.y, color);
-        this.onWrite?.(key, this.pixels.get(key), next);
+        this.onWrite?.(key, this.pixels.get(key), next, false);
         this.pixels.set(key, next);
     }
 

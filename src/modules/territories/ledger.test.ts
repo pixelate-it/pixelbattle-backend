@@ -340,6 +340,36 @@ describe("TerritoryLedger", () => {
         l.clear();
         expect(l.scoreboard().size).toBe(0);
     });
+
+    /* What the live season broadcasts: the sectors that moved, nothing else. */
+    it("returns only the sectors whose holder changed", () => {
+        const l = ledger();
+        const pixels = new Map<number, PixelMeta>();
+
+        paint(l, pixels, A, T0, ROW0);
+        l.advance(T0 + 1000);
+        expect(l.sample(WINDOW)).toEqual([{ x: 0, y: 0, holder: A }]);
+
+        // Nothing moved.
+        expect(l.sample(WINDOW)).toEqual([]);
+
+        // A loses it below the bar: reported as nobody's.
+        paint(l, pixels, B, T0 + 2000, [[0, 0]]);
+        l.advance(T0 + 2000);
+        expect(l.sample(WINDOW)).toEqual([{ x: 0, y: 0, holder: null }]);
+    });
+
+    it("settles holders without paying when asked to", () => {
+        const l = ledger();
+
+        for (const [x, y] of ROW0)
+            l.write(pack(x, y), undefined, meta(x, y, A, null));
+
+        l.sample(WINDOW, undefined, false);
+
+        expect(l.holderOf(0, 0)).toBe(A);
+        expect(l.scoreboard().size).toBe(0);
+    });
 });
 
 function bySector(a: { x: number; y: number }, b: { x: number; y: number }) {

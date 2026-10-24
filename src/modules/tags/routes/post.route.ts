@@ -72,7 +72,7 @@ export const post: RouteOptions<
         /* Founding is joining a tag nobody has played for yet, so after the
          * window it is the same move as any other - and the cheapest way
          * round the window if it were not checked here. */
-        assertTransferOpen(request.server, user.id, null);
+        await assertTransferOpen(request.server, user.id, null);
 
         /* Before the cooldown, deliberately. Both refusals can be true at once,
          * and the cooldown's answer - "try again in a week" - sends someone

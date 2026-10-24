@@ -75,6 +75,16 @@ interface Pending {
  */
 export type TerritoryEligibility = (meta: PixelMeta) => bigint | null;
 
+/**
+ * The tag a player last placed a pixel under, and when - what the tags'
+ * transfer window judges a player by. `at` is -Infinity for a pixel with no
+ * known time, so any timed placement is later than it.
+ */
+export interface PlayedFor {
+    tag: bigint;
+    at: number;
+}
+
 /** Whether a tag may hold sectors at a given instant. */
 export type TerritoryStanding = (tag: bigint, at: number) => boolean;
 
@@ -94,6 +104,18 @@ export function standingFrom(
 }
 
 const MINUTE = 60_000;
+
+/** A sector whose holder a sample changed. */
+export interface SectorChange {
+    x: number;
+    y: number;
+    /** The new holder, or null when the sector is nobody's any more. */
+    holder: bigint | null;
+}
+
+function change(sector: number, holder: bigint | null): SectorChange {
+    return { x: unpackX(sector), y: unpackY(sector), holder };
+}
 
 /**
  * Who holds which sector, and the score that has bought each tag.
@@ -190,12 +212,18 @@ export class TerritoryLedger {
      * itself the canvas covers, so an edge sector is not impossible to hold.
      * @param active whether a tag may hold anything at all - a disbanded tag
      * keeps its pixels on the canvas but stops holding sectors with them.
+     * @param pay false to settle the holders only, paying nothing - for a
+     * map shown again after the season it was played in.
+     * @returns every sector whose holder changed, with its new holder (null:
+     * nobody's any more) - what the live season broadcasts.
      */
     public sample(
         window: TerritoryWindow,
         active: (tag: bigint) => boolean = () => true,
-    ) {
+        pay = true,
+    ): SectorChange[] {
         const held = new Map<bigint, number>();
+        const before = new Map(this.holders);
 
         // Samples always follow the `advance` to their own instant.
         if (Number.isFinite(this.lastAdvance))
@@ -217,6 +245,21 @@ export class TerritoryLedger {
         for (const sector of this.holders.keys())
             if (!this.counts.has(sector)) this.holders.delete(sector);
 
+        const changes: SectorChange[] = [];
+
+        for (const [sector, holder] of this.holders)
+            if (before.get(sector) !== holder)
+                changes.push(change(sector, holder));
+
+        for (const sector of before.keys())
+            if (!this.holders.has(sector)) changes.push(change(sector, null));
+
+        if (pay) this.pay(held);
+
+        return changes;
+    }
+
+    private pay(held: Map<bigint, number>) {
         const weight = this.rules.sampleMs / MINUTE;
 
         for (const score of this.scores.values()) score.sectors = 0;

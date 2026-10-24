@@ -746,9 +746,13 @@ describe("transfer window", () => {
         played: new Map(played),
     });
 
+    /** The tag the outsider painted for - live unless a test says otherwise. */
+    const other = (over: Partial<MongoTag> = {}) =>
+        makeTag({ id: OTHER_TAG, name: "other", owner: MEMBER, ...over });
+
     test("refuses a player who painted for another tag", async () => {
         const { app, userStore } = makeApp(
-            [makeTag()],
+            [makeTag(), other()],
             [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
             [],
             closed([[OUTSIDER, OTHER_TAG]]),
@@ -764,7 +768,7 @@ describe("transfer window", () => {
     test("refuses the request too, not only an instant join", async () => {
         const tag = makeTag({ joinMode: TagJoinMode.Request });
         const { app, reqStore } = makeApp(
-            [tag],
+            [tag, other()],
             [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
             [],
             closed([[OUTSIDER, OTHER_TAG]]),
@@ -799,6 +803,21 @@ describe("transfer window", () => {
         expect(await join(app, makeTag(), OUTSIDER)).toBe(true);
     });
 
+    /* The team they committed to is gone. Without this the one tag they
+     * could join was one nobody can join, and an owner could strand a whole
+     * roster for the season by disbanding. */
+    test("frees a player whose tag has been disbanded", async () => {
+        const { app, userStore } = makeApp(
+            [makeTag(), other({ disbandedAt: new Date() })],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+            [],
+            closed([[OUTSIDER, OTHER_TAG]]),
+        );
+
+        expect(await join(app, makeTag(), OUTSIDER)).toBe(true);
+        expect(userStore.get(OUTSIDER)!.tag).toBe(10n);
+    });
+
     test("is open while the window lasts", async () => {
         const { app } = makeApp(
             [makeTag()],
@@ -826,7 +845,7 @@ describe("transfer window", () => {
             resolvedBy: null,
         };
         const { app, reqStore, userStore } = makeApp(
-            [tag],
+            [tag, other()],
             [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
             [pending],
             closed([[OUTSIDER, OTHER_TAG]]),

@@ -13,6 +13,8 @@ import {
     TerritoryLedger,
     TerritoryReplay,
     territoryTag,
+    type PlayedFor,
+    type SectorChange,
     type TerritoryRules,
     type TerritoryStanding,
     type TerritoryWindow,
@@ -74,7 +76,7 @@ export interface LiveSnapshot {
     seeding: Promise<void> | null;
     territory: TerritoryLedger;
     nextSample: number;
-    playedFor: Map<bigint, bigint>;
+    playedFor: Map<bigint, PlayedFor>;
 }
 
 /** What one `seed()` replay rebuilt, before it is folded into the live maps. */
@@ -86,13 +88,31 @@ interface SeedResult {
     ownership: Map<number, PixelOwnership>;
     heat: Heatmap;
     territory: TerritoryLedger;
-    playedFor: ReadonlyMap<bigint, bigint>;
+    playedFor: ReadonlyMap<bigint, PlayedFor>;
 }
 
 /* How far behind its instants the territory sampler may fall before it stops
  * catching up one by one - a stalled process pays nobody for the stall, and a
  * burst of back-to-back samples would pay the stall's holders for all of it. */
 const MAX_SAMPLE_CATCH_UP = 10;
+
+/**
+ * Records that `author` played for `tag` at `at`, unless something later is
+ * already known. A pixel with no time loses to any pixel with one.
+ */
+function notePlayedAt(
+    played: Map<bigint, PlayedFor>,
+    author: bigint,
+    tag: bigint,
+    at: number | null,
+) {
+    const time = at ?? -Infinity;
+    const known = played.get(author);
+
+    if (known && known.at > time) return;
+
+    played.set(author, { tag, at: time });
+}
 
 /** The first sample instant at or after `at`. */
 function sampleInstant(at: number) {
@@ -263,10 +283,13 @@ export class LiveStats {
      * tags' transfer window is judged against (`assertTransferOpen`).
      *
      * Heard through `noteWrite` like the ledger, so it covers every placement
-     * however it arrived; rebuilt from the canvas at boot and completed by
-     * `seed()`'s replay, which sees the overwritten pixels too.
+     * however it arrived; rebuilt from the canvas at boot and corrected by
+     * `seed()`'s replay, which sees the overwritten pixels too. Each entry
+     * keeps when it was painted, because the two boot sources only agree on
+     * who played last when compared by time: the canvas knows only the
+     * surviving pixels, so it can name a tag the player has since left.
      */
-    private playedFor = new Map<bigint, bigint>();
+    private playedFor = new Map<bigint, PlayedFor>();
 
     /**
      * Whether a tag may hold sectors at an instant - in practice, whether it
@@ -593,16 +616,25 @@ export class LiveStats {
     /**
      * One pixel changed on the canvas - see `CanvasService.onWrite`. Feeds
      * the territory ledger and the record of who played for which tag.
+     *
+     * Only a placement says who played for whom: a rollback restoring a
+     * victim's older pixel would otherwise put their old tag back as the one
+     * they last played for, after they had moved on.
      */
-    public noteWrite(key: number, prev?: PixelMeta, next?: PixelMeta) {
+    public noteWrite(
+        key: number,
+        prev: PixelMeta | undefined,
+        next: PixelMeta | undefined,
+        placed = true,
+    ) {
         this.territory.write(key, prev, next);
 
-        if (next) this.notePlayed(next);
+        if (next && placed) this.notePlayed(next);
     }
 
     /** The tag `user` last placed a pixel under this season, if any. */
     public lastTagOf(user: bigint): bigint | null {
-        return this.playedFor.get(user) ?? null;
+        return this.playedFor.get(user)?.tag ?? null;
     }
 
     /**
@@ -613,30 +645,26 @@ export class LiveStats {
         this.territory.rebuild(pixels, at);
 
         /* By each player's newest surviving pixel, not by Map order, which
-         * is insertion order and says nothing about time. `seed()` fills in
-         * the players with no pixel left standing. */
-        const newest = new Map<bigint, number>();
-
+         * is insertion order and says nothing about time. `seed()`'s replay
+         * then wins wherever it knows of a later placement. */
         for (const meta of pixels.values()) {
             const tag = territoryTag(meta);
             if (tag === null || meta.author === null) continue;
 
-            const placed = meta.placedAt ?? -Infinity;
-            const seen = newest.get(meta.author);
-
-            if (seen !== undefined && seen > placed) continue;
-
-            newest.set(meta.author, placed);
-            this.playedFor.set(meta.author, tag);
+            notePlayedAt(this.playedFor, meta.author, tag, meta.placedAt);
         }
     }
 
     /* Through `territoryTag`, so a mode's pixel names nobody and an untagged
-     * one leaves the last tag standing. */
+     * one leaves the last tag standing. A live placement is the newest thing
+     * there is, so it always wins. */
     private notePlayed(meta: PixelMeta) {
         const tag = territoryTag(meta);
         if (tag !== null && meta.author !== null)
-            this.playedFor.set(meta.author, tag);
+            this.playedFor.set(meta.author, {
+                tag,
+                at: meta.placedAt ?? Date.now(),
+            });
     }
 
     /** Whether a territory sample instant has come. */
@@ -648,9 +676,18 @@ export class LiveStats {
      * Takes every territory sample whose instant has come, against the canvas
      * as it is now. Called often (see `StatsService`); a call with nothing
      * due costs a comparison.
+     *
+     * @returns the sectors whose holder changed in any of them, each with the
+     * holder it ended on. One that changed and changed back within a single
+     * catch-up is still reported, with the holder it already had - harmless
+     * to a client applying it.
      */
-    public sampleTerritories(window: TerritoryWindow, now = Date.now()) {
+    public sampleTerritories(
+        window: TerritoryWindow,
+        now = Date.now(),
+    ): SectorChange[] {
         const period = this.territory.rules.sampleMs;
+        const changed = new Map<number, SectorChange>();
 
         if (now - this.nextSample > MAX_SAMPLE_CATCH_UP * period)
             this.nextSample = Math.floor(now / period) * period;
@@ -659,11 +696,29 @@ export class LiveStats {
             const instant = this.nextSample;
 
             this.territory.advance(instant);
-            this.territory.sample(window, (tag) =>
+            for (const change of this.territory.sample(window, (tag) =>
                 this.tagActive(tag, instant),
-            );
+            ))
+                changed.set(pack(change.x, change.y), change);
+
             this.nextSample += period;
         }
+
+        return [...changed.values()];
+    }
+
+    /**
+     * Settles who holds what from the counts as they stand, paying nothing -
+     * for a finished season's map shown again after a restart. Everything on
+     * the canvas has long matured by then, so it is all counted.
+     */
+    public settleTerritories(window: TerritoryWindow) {
+        this.territory.advance(Infinity);
+        this.territory.sample(
+            window,
+            (tag) => this.tagActive(tag, Number.MAX_SAFE_INTEGER),
+            false,
+        );
     }
 
     /**
@@ -857,11 +912,11 @@ export class LiveStats {
     }: SeedResult) {
         this.territory.absorb(territory.scoreboard());
 
-        /* Only where nothing is known yet: the boot's rebuild already named
-         * every player with a pixel left standing, and anything placed since
-         * is newer than the whole replay. */
-        for (const [author, tag] of playedFor)
-            if (!this.playedFor.has(author)) this.playedFor.set(author, tag);
+        /* By time, not "fill the gaps": the boot's rebuild only saw surviving
+         * pixels, so where the replay knows of a later placement it is the
+         * truth - and anything placed live since the boot is later still. */
+        for (const [author, played] of playedFor)
+            notePlayedAt(this.playedFor, author, played.tag, played.at);
 
         /* The replay's are from before the boot, so earlier than anything
          * counted live meanwhile. */

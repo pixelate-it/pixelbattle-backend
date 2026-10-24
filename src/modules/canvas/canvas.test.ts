@@ -683,17 +683,18 @@ describe("CanvasService.onWrite", () => {
     test("reports a placement and a restore with what was there before", () => {
         const canvas = makeCanvas(4, 4);
         const seen: unknown[] = [];
-        canvas.onWrite = (key, prev, next) =>
-            seen.push([key, prev?.tag, next?.tag]);
+        canvas.onWrite = (key, prev, next, placed) =>
+            seen.push([key, prev?.tag, next?.tag, placed]);
 
         canvas.setPixel(pixel(1, 1, 1n), 100);
         canvas.setPixel(pixel(1, 1, 2n), 200);
         canvas.restore(pixel(1, 1, 1n), 100);
 
+        // Only the placements are placements; the restore is nobody's move.
         expect(seen).toEqual([
-            [pack(1, 1), undefined, 1n],
-            [pack(1, 1), 1n, 2n],
-            [pack(1, 1), 2n, 1n],
+            [pack(1, 1), undefined, 1n, true],
+            [pack(1, 1), 1n, 2n, true],
+            [pack(1, 1), 2n, 1n, false],
         ]);
     });
 

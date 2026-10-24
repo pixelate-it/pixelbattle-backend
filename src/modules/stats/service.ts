@@ -5,6 +5,9 @@ import { isTransientDatabaseError } from "@core/database";
 import { readRecordingEvents, recordingPath } from "@modules/canvas";
 import type { CanvasService } from "@modules/canvas";
 import { GameStatus, type MongoGame } from "@modules/game";
+import { broadcast } from "@core/websocket";
+import { Envelope } from "@proto";
+import { toLong } from "@utils";
 import { lifetimeAchievements, seasonAchievements } from "./achievements";
 import {
     aggregateSeason,
@@ -17,6 +20,7 @@ import {
     standingFrom,
     TerritoryReplay,
     territoryTag,
+    type SectorChange,
 } from "@modules/territories";
 import { LiveStats } from "./live";
 
@@ -115,6 +119,7 @@ export class StatsService {
     private async seedLive() {
         const game = this.app.game;
 
+        if (game.status === GameStatus.Ended) return this.showLastMap(game);
         if (game.status !== GameStatus.Running) return;
 
         /* The recording service knows which file is actually being appended
@@ -125,7 +130,13 @@ export class StatsService {
         const recording = this.app.canvas.recording;
         const filename = recording?.filename ?? game.recording;
 
-        if (!filename) return this.rebuildTerritory();
+        /* Nothing to replay, so `seed()` - and the reset inside it - never
+         * runs: reset here instead, or the ledger keeps the deployment's sector
+         * size rather than the one this season is pinned to. */
+        if (!filename) {
+            this.resetLive(game);
+            return this.rebuildTerritory();
+        }
 
         /* Read in the same turn `seed()` resets the live counters - see its
          * `end`. Only meaningful for the file actually being appended to. */
@@ -169,6 +180,37 @@ export class StatsService {
         this.live.rebuildFrom(this.app.canvas.pixels);
     }
 
+    /** Starts the live totals over for `game`, at the canvas' own window. */
+    private resetLive(game: MongoGame) {
+        const canvas = this.app.canvas;
+
+        this.live.reset(
+            game.id,
+            canvas.width,
+            canvas.height,
+            canvas.minX,
+            canvas.minY,
+            rulesFor(game),
+        );
+    }
+
+    /**
+     * Puts a finished season's map back after a restart between seasons.
+     *
+     * The canvas still shows the season's artwork - recovery replays a sealed
+     * recording - so the map can be settled from it once, paying nothing:
+     * the season's scores are the aggregation job's, and `GET /territories`
+     * reads them from there. Without this the live map stayed empty until the
+     * next season started.
+     */
+    private async showLastMap(game: MongoGame) {
+        if (game.tagsEnabled === false) return;
+
+        this.resetLive(game);
+        this.rebuildTerritory();
+        this.live.settleTerritories(this.app.canvas);
+    }
+
     /**
      * Takes the territory samples that are due, while a season is running.
      *
@@ -196,12 +238,38 @@ export class StatsService {
             if (this.stopped || this.app.game.status !== GameStatus.Running)
                 return;
 
-            this.live.sampleTerritories(this.app.canvas);
+            const changed = this.live.sampleTerritories(this.app.canvas);
+            if (changed.length) this.announceTerritory(changed);
         } catch (err) {
             this.app.log.error({ err }, "stats.territory_sample_failed");
         } finally {
             this.sampling = false;
         }
+    }
+
+    /**
+     * Tells every client which sectors changed hands, so the map stays exact
+     * without polling (`TerritoryUpdate` in the protocol). One frame however
+     * many changed: there are at most a few thousand sectors, and a sample
+     * that moves most of them is a season start, not a minute's play.
+     */
+    private announceTerritory(changed: SectorChange[]) {
+        broadcast(
+            Envelope.encode({
+                id: 0,
+                timestamp: Date.now(),
+                server: {
+                    territory: {
+                        sampledAt: this.live.territory.sampledAt ?? Date.now(),
+                        changed: changed.map(({ x, y, holder }) => ({
+                            x,
+                            y,
+                            holder: toLong(holder),
+                        })),
+                    },
+                },
+            }).finish(),
+        );
     }
 
     /** Re-reads which tags were disbanded since the running season began. */

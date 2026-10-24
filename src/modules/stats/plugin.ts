@@ -22,8 +22,8 @@ export const stats = fp(
 
         /* Read through `live` on every call rather than captured: a season
          * start swaps the ledger out, and a failed one swaps it back. */
-        app.canvas.onWrite = (key, prev, next) =>
-            service.live.noteWrite(key, prev, next);
+        app.canvas.onWrite = (key, prev, next, placed) =>
+            service.live.noteWrite(key, prev, next, placed);
 
         app.addHook("onClose", async () => {
             app.canvas.onFlush = undefined;

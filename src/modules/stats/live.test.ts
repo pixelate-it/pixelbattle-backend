@@ -521,6 +521,44 @@ describe("LiveStats.seed", () => {
         expect(stats.behaviorFor(ALICE)!.distinctColors).toBe(1);
     });
 
+    /* The canvas only knows surviving pixels: Alice's last placement, under
+     * tag 8, was painted over, and an older pixel under tag 7 survived. The
+     * replay knows better and has to win - by time, not by who came first. */
+    test("lets the replay correct who played for whom by time", async () => {
+        const later = (tag: string) => ({
+            x: 1,
+            y: 0,
+            color: 0x112233,
+            author: Long.fromBigInt(ALICE),
+            tag: Long.fromString(tag),
+        });
+        const name = await writeRecording("1.mltn", [
+            { at: AT + 5_000, changes: [later("8")] },
+        ]);
+
+        const stats = new LiveStats();
+        const seeding = stats.seed(1n, name, {
+            width: 4,
+            height: 4,
+            minX: 0,
+            minY: 0,
+        });
+
+        stats.rebuildFrom(
+            new Map([
+                [
+                    pack(0, 0),
+                    { x: 0, y: 0, author: ALICE, tag: 7n, placedAt: AT },
+                ],
+            ]),
+            AT,
+        );
+        expect(stats.lastTagOf(ALICE)).toBe(7n);
+
+        await seeding;
+        expect(stats.lastTagOf(ALICE)).toBe(8n);
+    });
+
     /* The replay pays every sample instant before the live sampler's first,
      * so the scores a restart would otherwise lose come back. */
     test("restores territory scores earned before the restart", async () => {
@@ -638,6 +676,26 @@ describe("LiveStats territories", () => {
         expect(stats.lastTagOf(ALICE)).toBe(8n);
         expect(stats.lastTagOf(INFECTION)).toBeNull();
         expect(stats.lastTagOf(BOB)).toBeNull();
+    });
+
+    /* A rollback restoring Alice's older pixel is not Alice playing for her
+     * old tag again. */
+    test("a restore does not change who played for whom", () => {
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 4);
+
+        const meta = (tag: bigint) => ({
+            x: 0,
+            y: 0,
+            author: ALICE,
+            tag,
+            placedAt: AT,
+        });
+
+        stats.noteWrite(pack(0, 0), undefined, meta(8n), true);
+        stats.noteWrite(pack(0, 0), meta(8n), meta(7n), false);
+
+        expect(stats.lastTagOf(ALICE)).toBe(8n);
     });
 
     /* Map order is insertion order, not time: the rebuild has to pick by the

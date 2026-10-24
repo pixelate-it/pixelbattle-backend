@@ -51,11 +51,14 @@ const TTL = 15_000;
 const round = (share: number) => Math.round(share * 1000) / 1000;
 
 /**
- * Single-flight, keyed on the season as well as the clock: a season start
- * swaps the ledger, and the old season's map must not survive it by a TTL.
+ * Single-flight, keyed on the season and the sample as well as the clock: a
+ * season start swaps the ledger, and holders only change at a sample - which
+ * is also when clients are told so over the socket, so a client refetching on
+ * that news must not be handed the map from before it.
  */
 let cached: {
     game: bigint;
+    sampledAt: number | null;
     expires: number;
     value: Promise<TerritoryMap>;
 } | null = null;
@@ -89,6 +92,28 @@ export async function build(app: FastifyInstance): Promise<TerritoryMap> {
             peakSectors: score.peakSectors,
         });
         named.add(tag);
+    }
+
+    /* A finished season's scores are the aggregation job's: the live ledger
+     * only holds them if this process saw the season played, and after a
+     * restart between seasons it is rebuilt to show the map and nothing
+     * else. */
+    if (
+        !scores.length &&
+        game.status === GameStatus.Ended &&
+        game.statsComputedAt
+    ) {
+        const stored = await app.repository.territories.forGame(game.id);
+
+        for (const row of stored.seasons) {
+            scores.push({
+                tag: row.tag,
+                score: Math.round(row.score * 100) / 100,
+                sectors: row.finalSectors,
+                peakSectors: row.peakSectors,
+            });
+            named.add(row.tag);
+        }
     }
 
     scores.sort((a, b) => b.score - a.score || (a.tag < b.tag ? -1 : 1));
@@ -125,11 +150,17 @@ export const getTerritories: RouteOptions = {
     async handler(request, response) {
         const now = Date.now();
         const game = request.server.game.id;
+        const sampledAt = request.server.stats.live.territory.sampledAt;
 
-        if (!cached || cached.game !== game || cached.expires <= now) {
+        if (
+            !cached ||
+            cached.game !== game ||
+            cached.sampledAt !== sampledAt ||
+            cached.expires <= now
+        ) {
             const value = build(request.server);
 
-            cached = { game, expires: now + TTL, value };
+            cached = { game, sampledAt, expires: now + TTL, value };
 
             // A failed build must not be served for the rest of the window.
             value.catch(() => {
@@ -137,8 +168,11 @@ export const getTerritories: RouteOptions = {
             });
         }
 
+        /* Not cached by the browser: the cache above already bounds the
+         * cost, and a browser copy would hand a client that refetches on a
+         * socket update the map from before it. */
         return response
-            .header("Cache-Control", `public, max-age=${TTL / 1000}`)
+            .header("Cache-Control", "no-cache")
             .send(await cached.value);
     },
 };

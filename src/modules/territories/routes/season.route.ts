@@ -48,6 +48,22 @@ export const season: RouteOptions<
             return response.code(200).send({
                 game: summary,
                 pending: true,
+                unavailable: false,
+                sectorSize: game.sectorSize,
+                sectors: [],
+                scores: [],
+                tags: [],
+            });
+        }
+
+        /* Given up on by the stats job (no readable recording, or it kept
+         * failing): stamped as computed, but nothing was written - which an
+         * empty map would present as "nobody held anything". */
+        if (game.statsError) {
+            return response.code(200).send({
+                game: summary,
+                pending: false,
+                unavailable: true,
                 sectorSize: game.sectorSize,
                 sectors: [],
                 scores: [],
@@ -64,6 +80,7 @@ export const season: RouteOptions<
         return response.code(200).send({
             game: summary,
             pending: false,
+            unavailable: false,
             sectorSize: game.sectorSize,
             sectors: sectors.map(({ x, y, tag }) => ({ x, y, tag })),
             scores: seasons.map(

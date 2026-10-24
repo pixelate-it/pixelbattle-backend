@@ -55,8 +55,17 @@ export function transferClosesAt(app: FastifyInstance): number | null {
  * the playing that commits a player, and someone who joined and never placed
  * a pixel has not been part of anybody's war. Going back to the tag they
  * played for is always allowed.
+ *
+ * So is anything at all once that tag is disbanded: the team the player was
+ * committed to no longer exists, and without this its painters could join
+ * nothing for the rest of the season - the one tag allowed being one nobody
+ * can join - which also let an owner strand a whole roster by disbanding.
+ *
+ * Players with no pixel left on the canvas are only known once a boot's
+ * replay has merged; until then they read as never having played. That is
+ * seconds after a restart, and accepted.
  */
-export function assertTransferOpen(
+export async function assertTransferOpen(
     app: FastifyInstance,
     user: bigint,
     target: bigint | null,
@@ -66,6 +75,9 @@ export function assertTransferOpen(
 
     const played = app.stats?.live.lastTagOf(user) ?? null;
     if (played === null || played === target) return;
+
+    const tag = await app.repository.tags.findById(played);
+    if (!tag || tag.disbandedAt !== null) return;
 
     throw new TransferWindowClosedError(closesAt, played);
 }
@@ -125,7 +137,7 @@ export async function join(
 ): Promise<boolean> {
     /* For a request too, not only an instant join: a request the owner could
      * never accept would only sit in their queue. */
-    assertTransferOpen(app, user, tag.id);
+    await assertTransferOpen(app, user, tag.id);
 
     if (tag.joinMode === TagJoinMode.Public) {
         await addMember(app, tag.id, user);
@@ -286,7 +298,7 @@ export async function acceptRequest(
      * ever closes, and the applicant's own `join` checks it again anyway. */
     const pending = await app.repository.tagRequests.findById(requestId);
     if (pending && pending.tag === tag.id)
-        assertTransferOpen(app, pending.user, tag.id);
+        await assertTransferOpen(app, pending.user, tag.id);
 
     const claimed = await app.repository.tagRequests.resolve(
         tag.id,
