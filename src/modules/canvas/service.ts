@@ -532,7 +532,7 @@ export class CanvasService {
         for (const [key, meta] of this.pixels) {
             if (!inside(meta.x, meta.y)) {
                 destroyed++;
-                this.onWrite?.(key, meta, undefined, false);
+                this.emitWrite(key, meta, undefined, false);
                 continue;
             }
             pixels.set(key, meta);
@@ -761,7 +761,7 @@ export class CanvasService {
         const next = { ...data, placedAt: at };
 
         this.setColor(pixel.x, pixel.y, color);
-        this.onWrite?.(key, this.pixels.get(key), next, true);
+        this.emitWrite(key, this.pixels.get(key), next, true);
         this.pixels.set(key, next);
         this.changes.add(key);
 
@@ -876,8 +876,27 @@ export class CanvasService {
         const next = { ...data, placedAt: at };
 
         this.setColor(pixel.x, pixel.y, color);
-        this.onWrite?.(key, this.pixels.get(key), next, false);
+        this.emitWrite(key, this.pixels.get(key), next, false);
         this.pixels.set(key, next);
+    }
+
+    /* `onWrite` sits between the colour and the meta, so a throw from it left
+     * the pixel half-written - and, in a placement, skipped the ack and the
+     * broadcast for a pixel already on the canvas. Caught like `onFlush`: a
+     * listener's failure is the listener's. */
+    private emitWrite(
+        key: number,
+        prev: PixelMeta | undefined,
+        next: PixelMeta | undefined,
+        placed: boolean,
+    ) {
+        try {
+            this.onWrite?.(key, prev, next, placed);
+        } catch (err) {
+            if (this.logger)
+                this.logger.error({ err }, "canvas.write_hook_failed");
+            else console.error("canvas.write_hook_failed", err);
+        }
     }
 
     public setColor(x: number, y: number, color: number) {

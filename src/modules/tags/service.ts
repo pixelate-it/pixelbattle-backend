@@ -103,7 +103,7 @@ export async function reconcileMembers(app: FastifyInstance, tag: MongoTag) {
         "tag.member_count_drifted",
     );
 
-    return (await app.repository.tags.syncMembers(tag.id, memberCount)) ?? tag;
+    return (await app.repository.tags.syncMembers(tag.id)) ?? tag;
 }
 
 /** Puts a user straight into a tag. Callers enforce the join policy. */
@@ -294,8 +294,10 @@ export async function acceptRequest(
 ): Promise<boolean> {
     /* Before the claim, so a refusal leaves the request pending for the owner
      * to reject rather than resolving it as accepted with nobody moved. A
-     * read ahead of the claim, so not atomic with it - but the window only
-     * ever closes, and the applicant's own `join` checks it again anyway. */
+     * read ahead of the claim, so not atomic with it: an accept checked just
+     * before the window closes can move the applicant just after. Accepted -
+     * the claim follows within a round trip or two, and nothing re-checks it
+     * (`join` is not on this path). */
     const pending = await app.repository.tagRequests.findById(requestId);
     if (pending && pending.tag === tag.id)
         await assertTransferOpen(app, pending.user, tag.id);

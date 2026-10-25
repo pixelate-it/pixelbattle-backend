@@ -67,14 +67,20 @@ const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
  * whitespace would otherwise read as a deliberate zero - a 0 ms interval, or
  * a proof-of-work that accepts any nonce.
  */
-function intEnv(name: string, raw: string | undefined, fallback: number) {
+function intEnv(
+    name: string,
+    raw: string | undefined,
+    fallback: number,
+    min = -Infinity,
+) {
     if (!raw?.trim()) return fallback;
 
     /* The whole value, not `parseInt`'s longest numeric prefix: that read
      * "15 seconds" as 15 and "1_000" as 1 without a word - a 15 ms game tick
-     * where 15 s was meant. */
+     * where 15 s was meant. `min` is for the knobs something divides by or
+     * steps with, where a 0 or a negative is not a setting but a hang. */
     const parsed = Number(raw.trim());
-    if (!Number.isInteger(parsed)) {
+    if (!Number.isInteger(parsed) || parsed < min) {
         bootLogger.warn({ name, raw, fallback }, "config.invalid_env_value");
         return fallback;
     }
@@ -353,6 +359,8 @@ export const config = {
             "TERRITORY_SECTOR_SIZE",
             import.meta.env.TERRITORY_SECTOR_SIZE,
             20,
+            // Every sector coordinate is divided by it.
+            1,
         ),
         /* How long a pixel has to stand before it counts. What makes a
          * sector held by artwork rather than by a flood, and what a raid has
@@ -367,6 +375,9 @@ export const config = {
             "TERRITORY_SAMPLE_MS",
             import.meta.env.TERRITORY_SAMPLE_MS,
             60_000,
+            /* The sampler steps by it: 0 made every instant NaN and it never
+             * sampled, and a negative step never caught up - a hung loop. */
+            1,
         ),
         // Share of a sector's area a tag needs to hold it.
         holdShare: floatEnv(

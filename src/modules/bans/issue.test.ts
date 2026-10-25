@@ -203,6 +203,30 @@ describe("liftBan", () => {
         expect(sessions.size).toBe(0);
     });
 
+    /* A moderator re-banning the player while the lift signs them out: the
+     * new ban keeps the sessions, as `issueBan` does, or the player is told
+     * their session expired instead of that they are banned. */
+    test("stops signing the player out once they are banned again", async () => {
+        const { app, users, sessions, ban } = makeApp();
+        const issued = await ban();
+
+        const deleteOne = app.repository.sessions.deleteOne.bind(
+            app.repository.sessions,
+        );
+        (
+            app.repository.sessions as unknown as {
+                deleteOne: (filter: { id: bigint }) => Promise<unknown>;
+            }
+        ).deleteOne = async (filter) => {
+            await deleteOne(filter as never);
+            users.set(PLAYER, { ...users.get(PLAYER)!, banned: 999n });
+        };
+
+        expect(await liftBan(app, PLAYER, issued.id, MODERATOR)).toBe(true);
+
+        expect(sessions.size).toBe(1);
+    });
+
     test("changes nothing for a ban the pointer no longer names", async () => {
         const { app, users, sessions, ban } = makeApp();
         const issued = await ban();

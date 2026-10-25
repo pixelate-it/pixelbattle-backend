@@ -656,15 +656,15 @@ export class LiveStats {
     }
 
     /* Through `territoryTag`, so a mode's pixel names nobody and an untagged
-     * one leaves the last tag standing. A live placement is the newest thing
-     * there is, so it always wins. */
+     * one leaves the last tag standing. Ordered by time like every other
+     * caller: a live placement is the newest thing there is and wins anyway,
+     * but a rollback without a compaction restores a victim's older pixel
+     * through `setPixel` too, and an unconditional write put the tag they
+     * had since left back as the one they last played for. */
     private notePlayed(meta: PixelMeta) {
         const tag = territoryTag(meta);
         if (tag !== null && meta.author !== null)
-            this.playedFor.set(meta.author, {
-                tag,
-                at: meta.placedAt ?? Date.now(),
-            });
+            notePlayedAt(this.playedFor, meta.author, tag, meta.placedAt);
     }
 
     /** Whether a territory sample instant has come. */

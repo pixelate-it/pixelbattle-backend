@@ -698,6 +698,26 @@ describe("LiveStats territories", () => {
         expect(stats.lastTagOf(ALICE)).toBe(8n);
     });
 
+    /* A rollback with no compaction restores through `setPixel`, so the hook
+     * reads it as a placement - at the pixel's own, older time. */
+    test("an older pixel written as a placement does not change who played for whom", () => {
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 4);
+
+        const meta = (tag: bigint, placedAt: number) => ({
+            x: 0,
+            y: 0,
+            author: ALICE,
+            tag,
+            placedAt,
+        });
+
+        stats.noteWrite(pack(0, 0), undefined, meta(8n, AT), true);
+        stats.noteWrite(pack(0, 0), meta(8n, AT), meta(7n, AT - 60_000), true);
+
+        expect(stats.lastTagOf(ALICE)).toBe(8n);
+    });
+
     /* Map order is insertion order, not time: the rebuild has to pick by the
      * newest surviving pixel. */
     test("rebuilds who played for whom by the newest pixel", () => {

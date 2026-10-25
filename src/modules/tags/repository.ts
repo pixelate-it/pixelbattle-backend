@@ -327,7 +327,31 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
     }
 
     /** Overwrites the cached count with a freshly measured one. */
-    async syncMembers(id: bigint, memberCount: number) {
-        return this.updateOne({ id }, { memberCount });
+    /**
+     * Sets the cached count to the live one, measured in the same statement.
+     * A count read beforehand and written back lost any join or leave that
+     * committed in between, and put a non-zero count back on a tag `disband`
+     * had just pinned at 0.
+     */
+    async syncMembers(id: bigint) {
+        const issuedAt = this.writeWatermark();
+
+        const result = await this.db
+            .updateTable("tags")
+            .set((eb) => ({
+                memberCount: eb
+                    .selectFrom("users")
+                    .select((count) => count.fn.countAll<number>().as("n"))
+                    .where("users.tag", "=", id),
+            }))
+            .where("id", "=", id)
+            .where("disbandedAt", "is", null)
+            .returningAll()
+            .executeTakeFirst();
+
+        if (!result) return null;
+
+        // As in `bumpMembers`.
+        return this.settleWrite(result, issuedAt);
     }
 }

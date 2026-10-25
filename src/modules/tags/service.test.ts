@@ -126,8 +126,18 @@ function makeApp(
                     tagStore.set(id, next);
                     return next;
                 },
-                syncMembers: async (id: bigint, memberCount: number) =>
-                    update(tagStore, { id }, { memberCount }),
+                // Mirrors the real repository: counted in the write itself,
+                // and never onto a disbanded tag.
+                syncMembers: async (id: bigint) =>
+                    update(
+                        tagStore,
+                        { id, disbandedAt: null },
+                        {
+                            memberCount: [...userStore.values()].filter(
+                                (user) => user.tag === id,
+                            ).length,
+                        },
+                    ),
                 // Mirrors the real repository's one-statement guard: the tag
                 // must be live *and* the target must still be its member at
                 // the moment of the write, not at some earlier read.
