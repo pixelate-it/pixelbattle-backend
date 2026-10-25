@@ -464,11 +464,18 @@ export class GameService {
      * the end-check never looked at it, and every later start hit
      * `games_one_running_uidx` until a restart.
      *
-     * Conditional on Running, and skipped once the game is `current` again -
-     * a later start of the same game must not be undone by a stale retry.
+     * Conditional on Running, and skipped once the game is `current` and
+     * Running again - a later start of the same game must not be undone by a
+     * stale retry. The status matters: a pre-scheduled first season is
+     * `current` before it ever starts, so the unwind puts that same game back
+     * as `current` and the id alone read as "already started" - the row was
+     * left Running under a Scheduled `current`, and nothing ever retried it.
      */
     private async unstrandStart(id: bigint) {
-        if (this.current.id === id) {
+        if (
+            this.current.id === id &&
+            this.current.status === GameStatus.Running
+        ) {
             if (this.strandedStart === id) this.strandedStart = null;
             return;
         }
@@ -611,11 +618,16 @@ export class GameService {
                  * a game that is not going to happen. Only a still-Scheduled
                  * game keeps it. */
                 const seq = this.nextWriteSeq();
-                const saved = await this.app.repository.games.updateOne(
-                    { id: game.id, status: GameStatus.Scheduled },
-                    { discordEventId },
+                const saved = await this.saveEventId(
+                    { ...fresh, discordEventId },
+                    () =>
+                        this.app.repository.games.updateOne(
+                            { id: game.id, status: GameStatus.Scheduled },
+                            { discordEventId },
+                        ),
                 );
 
+                if (saved === undefined) continue;
                 if (!saved) {
                     await this.events.cancel({ ...fresh, discordEventId });
                     continue;
@@ -626,6 +638,28 @@ export class GameService {
             } finally {
                 this.eventsInFlight.delete(game.id);
             }
+        }
+    }
+
+    /**
+     * Records an event id Discord just handed back. `undefined` when the
+     * write threw: the row still says it has no event, so the next tick
+     * creates another - and nothing would ever delete this one. It is
+     * cancelled here instead, and the retry starts clean.
+     */
+    private async saveEventId(
+        withEvent: MongoGame,
+        write: () => Promise<MongoGame | null>,
+    ): Promise<MongoGame | null | undefined> {
+        try {
+            return await write();
+        } catch (err) {
+            this.app.log.error(
+                { err, game: withEvent.id.toString() },
+                "game.event_id_save_failed",
+            );
+            await this.events.cancel(withEvent);
+            return undefined;
         }
     }
 
@@ -828,9 +862,17 @@ export class GameService {
             /* Inside the `try`, so a failure here is a failed start like any
              * other. It used to run after it, past the rollback: one database
              * error at this point left a season running with no modes started,
-             * no live stats reset and no announcement, for its whole life. */
-            this.claimCurrent(
+             * no live stats reset and no announcement, for its whole life.
+             *
+             * Published, not claimed: `current` already became this game
+             * under the lock above, and a mode switch or an edit can land
+             * while the image builds. Claiming the row this save returned
+             * took the newest ticket outright and put the row from before
+             * that write back on `current`. */
+            const savedSeq = this.nextWriteSeq();
+            this.publishCurrent(
                 await this.save(game.id, { recording: filename }),
+                savedSeq,
             );
         } catch (err) {
             /* Without this the game is stranded: no longer Scheduled so
@@ -1285,15 +1327,21 @@ export class GameService {
              * a game due within seconds can be started by the tick meanwhile,
              * and its event is then the live one. */
             const seq = this.nextWriteSeq();
-            const saved = await this.app.repository.games.updateOne(
-                (eb) =>
-                    eb.and([
-                        eb("id", "=", game.id),
-                        eb("status", "!=", GameStatus.Cancelled),
-                    ]),
-                { discordEventId },
+            const saved = await this.saveEventId(
+                { ...game, discordEventId },
+                () =>
+                    this.app.repository.games.updateOne(
+                        (eb) =>
+                            eb.and([
+                                eb("id", "=", game.id),
+                                eb("status", "!=", GameStatus.Cancelled),
+                            ]),
+                        { discordEventId },
+                    ),
             );
 
+            // The game is scheduled either way; the tick retries the event.
+            if (saved === undefined) return game;
             if (!saved) {
                 await this.events.cancel({ ...game, discordEventId });
                 return (
@@ -1460,7 +1508,8 @@ export class GameService {
             serializeModesForUpdate({ modes }),
         );
         if (!updated) return null;
-        this.publishCurrent(updated, seq);
+        // Awaited: `stop()` rebinds from `current` - see `publishCurrent`.
+        await this.publishCurrent(updated, seq);
 
         const released =
             (await this.app.modes?.stop(
@@ -1612,7 +1661,8 @@ export class GameService {
                 serializeModesForUpdate({ modes }),
             );
             if (!updated) return null;
-            this.publishCurrent(updated, seq);
+            // Awaited: `resume()` rebinds from `current` - see `publishCurrent`.
+            await this.publishCurrent(updated, seq);
 
             this.app.modes?.resume(id);
 
@@ -1794,9 +1844,14 @@ export class GameService {
      * "issued later", which is the only order this can know. A write whose
      * result is refused here is not lost - the row holds it, and the next read
      * or write of `current` carries it.
+     *
+     * Resolves once `current` carries this write, re-read included. Most
+     * callers need not wait; one that acts on `current` straight after - a
+     * mode switch rebinding `ModeService` from it - must, or it acts on the
+     * row the refused write was meant to replace.
      */
-    private publishCurrent(updated: MongoGame, seq: number) {
-        if (updated.id !== this.current.id) return;
+    private publishCurrent(updated: MongoGame, seq: number): Promise<void> {
+        if (updated.id !== this.current.id) return Promise.resolve();
 
         /* Refused, but not dropped: issue order is not commit order, so the
          * refused row may be the one that committed last and carry a change
@@ -1807,10 +1862,7 @@ export class GameService {
         const overlapped = this.ticketsAt.get(seq) !== this.publishCount;
         this.ticketsAt.delete(seq);
 
-        if (seq <= this.publishedSeq) {
-            void this.republishCurrent(updated.id);
-            return;
-        }
+        if (seq <= this.publishedSeq) return this.republishCurrent(updated.id);
 
         this.publishedSeq = seq;
         this.publishCount++;
@@ -1820,7 +1872,9 @@ export class GameService {
          * that committed first, so its row lacks the earlier write's change
          * and, arriving last, overwrote a row that had both. Another row was
          * published while this write was in flight, so read the row back. */
-        if (overlapped) void this.republishCurrent(updated.id);
+        if (overlapped) return this.republishCurrent(updated.id);
+
+        return Promise.resolve();
     }
 
     /** Re-reads the current row and publishes it - see `publishCurrent`. */
@@ -1832,9 +1886,18 @@ export class GameService {
             this.ticketsAt.delete(seq);
 
             if (row && seq > this.publishedSeq && row.id === this.current.id) {
+                const before = JSON.stringify(this.current.modes ?? []);
+
                 this.publishedSeq = seq;
                 this.publishCount++;
                 this.current = this.withUnsavedWindow(row);
+
+                /* `ModeService` rebinds only when told to or when the season
+                 * changes, so a re-read that brings a mode switch back - the
+                 * one a refused publish lost - has to tell it, or a disabled
+                 * mode stays bound and keeps painting. */
+                if (JSON.stringify(this.current.modes ?? []) !== before)
+                    this.app.modes?.reload();
             }
         } catch (err) {
             this.app.log.warn(
