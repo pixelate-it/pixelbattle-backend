@@ -57,9 +57,11 @@ export const season: RouteOptions<
         }
 
         /* Given up on by the stats job (no readable recording, or it kept
-         * failing): stamped as computed, but nothing was written - which an
+         * failing), or aggregated without territories (a season without the
+         * tag war, one from before they existed, or a failed territory
+         * replay): stamped as computed, but nothing was written - which an
          * empty map would present as "nobody held anything". */
-        if (game.statsError) {
+        if (game.statsError || !game.territoriesComputedAt) {
             return response.code(200).send({
                 game: summary,
                 pending: false,

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -10,9 +10,10 @@ import { GameStatus, type MongoGame } from "@modules/game";
 import { achievements } from "./achievements";
 import { StatsService } from "./service";
 import type { MongoUserSeasonStats, MongoUserStats } from "./entity";
-import type {
-    TerritorySeasonRow,
-    TerritorySectorRow,
+import {
+    TerritoryReplay,
+    type TerritorySeasonRow,
+    type TerritorySectorRow,
 } from "@modules/territories";
 
 const NOW = new Date("2026-07-26T12:00:00.000Z").getTime();
@@ -91,6 +92,7 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     statsComputedAt: null,
     statsStartedAt: null,
     statsError: null,
+    territoriesComputedAt: null,
     recording: null,
     discordEventId: null,
     ...over,
@@ -386,8 +388,12 @@ describe("StatsService.runPending", () => {
                 { at: NOW + 1000, changes: five(5n) },
             ]);
 
-            const { app, territoryRows } = makeApp([makeGame({ recording })]);
+            const { app, games, territoryRows } = makeApp([
+                makeGame({ recording }),
+            ]);
             await makeService(app).runPending();
+
+            expect(games.get(1n)!.territoriesComputedAt).toBeInstanceOf(Date);
 
             const stored = territoryRows.get(1n)!;
             const period = config.territories.sampleMs;
@@ -448,12 +454,43 @@ describe("StatsService.runPending", () => {
                 { at: NOW + 1000, changes: five(5n) },
             ]);
 
-            const { app, territoryRows } = makeApp([
+            const { app, games, territoryRows } = makeApp([
                 makeGame({ recording, tagsEnabled: false }),
             ]);
             await makeService(app).runPending();
 
             expect(territoryRows.size).toBe(0);
+            expect(games.get(1n)!.territoriesComputedAt).toBeNull();
+        });
+
+        /* A territory bug costs the season its territories, not its player
+         * stats - the season used to be given up on with neither. */
+        test("still writes the player stats when the replay throws", async () => {
+            const recording = await writeRecording("1.mltn", [
+                { at: NOW + 1000, changes: five(5n) },
+            ]);
+
+            const { app, games, seasonRows, territoryRows } = makeApp([
+                makeGame({ recording }),
+            ]);
+            const apply = spyOn(
+                TerritoryReplay.prototype,
+                "apply",
+            ).mockImplementation(() => {
+                throw new Error("territory bug");
+            });
+
+            try {
+                await makeService(app).runPending();
+            } finally {
+                apply.mockRestore();
+            }
+
+            expect(seasonRows).toHaveLength(1);
+            expect(territoryRows.size).toBe(0);
+            expect(games.get(1n)!.statsComputedAt).toBeInstanceOf(Date);
+            expect(games.get(1n)!.statsError).toBeNull();
+            expect(games.get(1n)!.territoriesComputedAt).toBeNull();
         });
     });
 

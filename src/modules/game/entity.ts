@@ -172,6 +172,17 @@ export interface MongoGame {
     /** Why aggregation was abandoned, when it can never succeed. */
     statsError: string | null;
 
+    /**
+     * When the aggregation job stored this season's territories, or null
+     * while it has not - including for good: a season without the tag war,
+     * one aggregated before territories existed, or one whose territory
+     * replay failed. Separate from `statsComputedAt` because each of those
+     * has player stats and no territory rows, which is otherwise
+     * indistinguishable from a season in which nobody held anything. See
+     * migration 011.
+     */
+    territoriesComputedAt: Date | null;
+
     /** Basename of the .mltn recording this game owns. */
     recording: string | null;
 

@@ -158,15 +158,35 @@ describe("GET /territories/seasons/:id", () => {
             server: server({
                 status: GameStatus.Ended,
                 statsComputedAt: new Date(),
+                territoriesComputedAt: new Date(),
             }),
         });
 
         expect(body.pending).toBe(false);
+        expect(body.unavailable).toBe(false);
         expect(body.sectors).toEqual([{ x: 0, y: 0, tag: 2n }]);
         expect(body.scores).toEqual([
             { tag: 2n, score: 12.35, peakSectors: 4, finalSectors: 3 },
         ]);
         expect(body.tags).toEqual([tagRef(2n, "Blue")]);
+    });
+
+    /* Aggregated, but with no territories behind it - from before they
+     * existed, or a failed replay. Its stored rows (if any) are not the
+     * record, and an empty map would read as "nobody held anything". */
+    test("says unavailable when the territories were never stored", async () => {
+        const body = await call(season, {
+            params: { id: "10" },
+            server: server({
+                status: GameStatus.Ended,
+                statsComputedAt: new Date(),
+                territoriesComputedAt: null,
+            }),
+        });
+
+        expect(body.pending).toBe(false);
+        expect(body.unavailable).toBe(true);
+        expect(body.sectors).toEqual([]);
     });
 });
 

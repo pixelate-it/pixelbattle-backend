@@ -1307,6 +1307,7 @@ export class GameService {
             statsComputedAt: null,
             statsStartedAt: null,
             statsError: null,
+            territoriesComputedAt: null,
             recording: null,
             discordEventId: null,
         };
@@ -2006,6 +2007,7 @@ export class GameService {
             statsComputedAt: null,
             statsStartedAt: null,
             statsError: null,
+            territoriesComputedAt: null,
             recording: null,
             discordEventId: null,
         };

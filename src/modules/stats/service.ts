@@ -414,7 +414,7 @@ export class StatsService {
         /* Played along the same read of the recording rather than a second
          * one: a replay is the expensive part of this job. Nothing to play in
          * a season without the tag war - nothing in it was attributed. */
-        const territory =
+        let territory =
             game.tagsEnabled === false
                 ? null
                 : new TerritoryReplay(
@@ -427,9 +427,25 @@ export class StatsService {
                       ),
                   );
 
+        /* A territory bug costs the season its territories, not its player
+         * stats: thrown out of the tap, it would fail the whole aggregation,
+         * and after `maxAttempts` the season would be given up on with
+         * neither. The season is stamped without `territoriesComputedAt`,
+         * which the route reports as unavailable. */
         const events = readRecordingEvents(filepath);
         const result = await aggregateSeason(
-            territory ? tap(events, (event) => territory.apply(event)) : events,
+            territory
+                ? tap(events, (event) => {
+                      if (!territory) return;
+
+                      try {
+                          territory.apply(event);
+                      } catch (err) {
+                          this.territoryFailed(game, err);
+                          territory = null;
+                      }
+                  })
+                : events,
         );
 
         /* Ties broken deterministically, or a re-run would hand the same data
@@ -515,15 +531,19 @@ export class StatsService {
             })),
         );
 
-        if (territory) await this.writeTerritories(game, territory, endedAt);
+        const territoriesWritten = territory
+            ? await this.writeTerritories(game, territory, endedAt)
+            : false;
 
         // Stamped last, so anything that failed above is simply retried.
+        const now = new Date();
         await this.app.repository.games.updateOne(
             { id: game.id },
             {
-                statsComputedAt: new Date(),
+                statsComputedAt: now,
                 statsStartedAt: null,
                 statsError: null,
+                territoriesComputedAt: territoriesWritten ? now : null,
             },
         );
 
@@ -546,13 +566,21 @@ export class StatsService {
      * Sampled up to the end the same way the live season was - every instant
      * before `endedAt` - so the stored scores are what the live board showed,
      * give or take a restart's gap, and become the record once they differ.
+     *
+     * False when the replay failed to settle - the same bargain as a failure
+     * mid-replay. A database error still throws, so the season is retried.
      */
     private async writeTerritories(
         game: MongoGame,
         territory: TerritoryReplay,
         endedAt: number,
-    ) {
-        territory.finish(endedAt);
+    ): Promise<boolean> {
+        try {
+            territory.finish(endedAt);
+        } catch (err) {
+            this.territoryFailed(game, err);
+            return false;
+        }
 
         const ledger = territory.ledger;
 
@@ -585,6 +613,15 @@ export class StatsService {
             game.id,
             seasons,
             sectors,
+        );
+
+        return true;
+    }
+
+    private territoryFailed(game: MongoGame, err: unknown) {
+        this.app.log.error(
+            { err, game: game.id.toString() },
+            "stats.territory_replay_failed",
         );
     }
 

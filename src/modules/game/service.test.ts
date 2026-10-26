@@ -40,6 +40,7 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     statsComputedAt: null,
     statsStartedAt: null,
     statsError: null,
+    territoriesComputedAt: null,
     recording: null,
     discordEventId: null,
     ...over,
