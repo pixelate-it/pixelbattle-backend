@@ -652,7 +652,8 @@ export class GameService {
      * Records an event id Discord just handed back. `undefined` when the
      * write threw: the row still says it has no event, so the next tick
      * creates another - and nothing would ever delete this one. It is
-     * cancelled here instead, and the retry starts clean.
+     * cancelled here instead, and the retry starts clean - unless the row
+     * shows the write committed after all, which is then a success.
      */
     private async saveEventId(
         withEvent: MongoGame,
@@ -665,6 +666,21 @@ export class GameService {
                 { err, game: withEvent.id.toString() },
                 "game.event_id_save_failed",
             );
+
+            /* The error can arrive after COMMIT (a connection dropped on the
+             * way back), and cancelling then would leave the row pointing at
+             * a cancelled event that `findMissingDiscordEvent` never lists
+             * again. Two keys, so this is a real read, not the cache. If it
+             * cannot tell either, cancel: an orphaned live event is the worse
+             * of the two, since the next tick would create a second one. */
+            const landed = await this.app.repository.games
+                .findOne({
+                    id: withEvent.id,
+                    discordEventId: withEvent.discordEventId,
+                })
+                .catch(() => null);
+            if (landed) return landed;
+
             await this.events.cancel(withEvent);
             return undefined;
         }

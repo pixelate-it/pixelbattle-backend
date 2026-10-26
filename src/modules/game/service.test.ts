@@ -81,6 +81,13 @@ function makeApp(seed: MongoGame[]) {
         findMissingDiscordEvent: async () => [],
         findCancelledWithDiscordEvent: async () => [],
         findById: async (id: bigint) => store.get(id) ?? null,
+        // Equality filters only - all the service asks this stand-in for.
+        findOne: async (filter: Partial<MongoGame>) =>
+            [...store.values()].find((game) =>
+                Object.entries(filter).every(
+                    ([key, value]) => game[key as keyof MongoGame] === value,
+                ),
+            ) ?? null,
         insertOne: async (game: MongoGame & { modes: unknown }) => {
             /* Real Postgres round-trips `modes` through JSON (see
              * base.repository.ts's insertOne) - the stand-in has to mimic
@@ -850,6 +857,50 @@ describe("GameService admin operations", () => {
         // Unconditional edits still land.
         const renamed = await service.edit(running, { name: "Season 2" });
         expect(renamed!.name).toBe("Season 2");
+    });
+});
+
+describe("GameService event id save", () => {
+    /* Reached through the private method: the Discord client is real, and
+     * what matters here is only what a failed write leads to. */
+    const save = async (committed: boolean) => {
+        const { app, store } = makeApp([makeGame({ id: 1n })]);
+        const service = track(await GameService.create(app));
+
+        const cancelled: string[] = [];
+        (service as any).events = {
+            cancel: async (game: MongoGame) => {
+                cancelled.push(game.discordEventId!);
+                return true;
+            },
+        };
+
+        const withEvent = { ...store.get(1n)!, discordEventId: "evt" };
+        const result = await (service as any).saveEventId(
+            withEvent,
+            async () => {
+                if (committed) store.set(1n, withEvent);
+                throw new Error("connection lost");
+            },
+        );
+
+        return { result, cancelled };
+    };
+
+    /* The connection dropped after COMMIT: cancelling would leave the row
+     * pointing at a dead event that nothing lists for a retry again. */
+    test("keeps the event when the write committed before the error", async () => {
+        const { result, cancelled } = await save(true);
+
+        expect(result?.discordEventId).toBe("evt");
+        expect(cancelled).toEqual([]);
+    });
+
+    test("cancels the event when the write never landed", async () => {
+        const { result, cancelled } = await save(false);
+
+        expect(result).toBeUndefined();
+        expect(cancelled).toEqual(["evt"]);
     });
 });
 
