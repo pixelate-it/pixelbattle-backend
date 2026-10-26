@@ -383,13 +383,20 @@ export const pixel: WebSocketOperation = {
         function listen(x: number, y: number) {
             /* Modes that track what is on the canvas hear about it here. Optional
              * chaining for the same reason stats is: the operation has to keep
-             * working without the plugin. */
-            connection.app.modes?.notify(
-                new Set([
-                    pack(x, y),
-                    ...composed.extra.map((extra) => pack(extra.x, extra.y)),
-                ]),
-            );
+             * working without the plugin. Caught on its own, so a mode's bug
+             * does not also cost the live stats below this placement. */
+            try {
+                connection.app.modes?.notify(
+                    new Set([
+                        pack(x, y),
+                        ...composed.extra.map((extra) =>
+                            pack(extra.x, extra.y),
+                        ),
+                    ]),
+                );
+            } catch (err) {
+                connection.log.error({ err }, "pixel.listener_failed");
+            }
 
             /* Live season totals, and the live mirror of the bot-detection
              * signals (plans/unsteady-hand-plan.md) - both keyed off this same

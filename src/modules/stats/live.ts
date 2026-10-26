@@ -10,6 +10,7 @@ import { unpackX, unpackY } from "@modules/canvas";
 import { isSystemAuthor } from "@modules/modes";
 import {
     configuredRules,
+    notePlayedAt,
     TerritoryLedger,
     TerritoryReplay,
     territoryTag,
@@ -95,24 +96,6 @@ interface SeedResult {
  * catching up one by one - a stalled process pays nobody for the stall, and a
  * burst of back-to-back samples would pay the stall's holders for all of it. */
 const MAX_SAMPLE_CATCH_UP = 10;
-
-/**
- * Records that `author` played for `tag` at `at`, unless something later is
- * already known. A pixel with no time loses to any pixel with one.
- */
-function notePlayedAt(
-    played: Map<bigint, PlayedFor>,
-    author: bigint,
-    tag: bigint,
-    at: number | null,
-) {
-    const time = at ?? -Infinity;
-    const known = played.get(author);
-
-    if (known && known.at > time) return;
-
-    played.set(author, { tag, at: time });
-}
 
 /** The first sample instant at or after `at`. */
 function sampleInstant(at: number) {

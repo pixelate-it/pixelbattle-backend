@@ -326,7 +326,6 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
         return this.settleWrite(result, issuedAt);
     }
 
-    /** Overwrites the cached count with a freshly measured one. */
     /**
      * Sets the cached count to the live one, measured in the same statement.
      * A count read beforehand and written back lost any join or leave that

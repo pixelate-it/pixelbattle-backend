@@ -58,6 +58,9 @@ const round = (share: number) => Math.round(share * 1000) / 1000;
  */
 let cached: {
     game: bigint;
+    /* A season ending keeps its id and its last sample, and `running` and
+     * `transferClosesAt` both change with the status. */
+    status: GameStatus;
     sampledAt: number | null;
     expires: number;
     value: Promise<TerritoryMap>;
@@ -97,12 +100,14 @@ export async function build(app: FastifyInstance): Promise<TerritoryMap> {
     /* A finished season's scores are the aggregation job's: the live ledger
      * only holds them if this process saw the season played, and after a
      * restart between seasons it is rebuilt to show the map and nothing
-     * else. */
-    if (
-        !scores.length &&
-        game.status === GameStatus.Ended &&
-        game.statsComputedAt
-    ) {
+     * else.
+     *
+     * Not gated on `game.statsComputedAt`: `current` is the row `end()` (or
+     * the boot) published, and nothing republishes it when the job stamps
+     * the season - so after a restart that beat the job, the gate stayed
+     * shut until the next season. Before the job runs there are no rows,
+     * and the answer is the same empty list. */
+    if (!scores.length && game.status === GameStatus.Ended) {
         const stored = await app.repository.territories.forGame(game.id);
 
         for (const row of stored.seasons) {
@@ -132,11 +137,6 @@ export async function build(app: FastifyInstance): Promise<TerritoryMap> {
     };
 }
 
-/** Exported for the tests - the cache is module state. */
-export function resetTerritoryCache() {
-    cached = null;
-}
-
 /**
  * The territory map and the tags' standings, for the running season - or,
  * between seasons, as the last one left them.
@@ -149,18 +149,19 @@ export const getTerritories: RouteOptions = {
     config: { rateLimit: limit("cached") },
     async handler(request, response) {
         const now = Date.now();
-        const game = request.server.game.id;
+        const { id: game, status } = request.server.game;
         const sampledAt = request.server.stats.live.territory.sampledAt;
 
         if (
             !cached ||
             cached.game !== game ||
+            cached.status !== status ||
             cached.sampledAt !== sampledAt ||
             cached.expires <= now
         ) {
             const value = build(request.server);
 
-            cached = { game, sampledAt, expires: now + TTL, value };
+            cached = { game, status, sampledAt, expires: now + TTL, value };
 
             // A failed build must not be served for the rest of the window.
             value.catch(() => {

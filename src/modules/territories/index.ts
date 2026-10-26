@@ -1,8 +1,8 @@
 /**
  * What other modules may use from `territories` - see plans/territories-plan.md.
  *
- * The same three ways in as every module (see `stats/index.ts`); this one has
- * no routes, plugin or errors yet.
+ * The same three ways in as every module (see `stats/index.ts`). Its routes
+ * are wiring and stay out of the barrel; it has no plugin or errors.
  */
 
 export * from "./entity";

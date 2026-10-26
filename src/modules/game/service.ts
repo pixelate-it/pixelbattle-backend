@@ -627,7 +627,14 @@ export class GameService {
                         ),
                 );
 
-                if (saved === undefined) continue;
+                /* Counted against the cap like a failed create: the reset
+                 * above assumed the round trip was over, and a save that
+                 * keeps failing would otherwise create and cancel an event
+                 * on every tick with nothing to stop it. */
+                if (saved === undefined) {
+                    this.eventAttempts.set(game.id, attempts + 1);
+                    continue;
+                }
                 if (!saved) {
                     await this.events.cancel({ ...fresh, discordEventId });
                     continue;

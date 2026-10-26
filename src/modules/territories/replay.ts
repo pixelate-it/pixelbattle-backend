@@ -2,6 +2,7 @@ import { pack, pixelPlacedAt, type RecordingEvent } from "@modules/canvas";
 import type { PixelMeta } from "@modules/canvas";
 import { fromLong } from "@utils";
 import {
+    notePlayedAt,
     TerritoryLedger,
     type PlayedFor,
     type TerritoryEligibility,
@@ -101,10 +102,7 @@ export class TerritoryReplay {
             /* By time rather than by arrival: a delta's pixels carry offsets
              * of their own, so within one chunk the last one written is not
              * necessarily the last one painted. */
-            const at = next.placedAt ?? -Infinity;
-            const known = this.played.get(next.author);
-            if (!known || known.at <= at)
-                this.played.set(next.author, { tag, at });
+            notePlayedAt(this.played, next.author, tag, next.placedAt);
         }
     }
 

@@ -85,6 +85,25 @@ export interface PlayedFor {
     at: number;
 }
 
+/**
+ * Records that `author` played for `tag` at `at`, unless something later is
+ * already known. A pixel with no time loses to any pixel with one. The one
+ * spelling of "the later placement wins", for the live side and the replay.
+ */
+export function notePlayedAt(
+    played: Map<bigint, PlayedFor>,
+    author: bigint,
+    tag: bigint,
+    at: number | null,
+) {
+    const time = at ?? -Infinity;
+    const known = played.get(author);
+
+    if (known && known.at > time) return;
+
+    played.set(author, { tag, at: time });
+}
+
 /** Whether a tag may hold sectors at a given instant. */
 export type TerritoryStanding = (tag: bigint, at: number) => boolean;
 
@@ -337,8 +356,27 @@ export class TerritoryLedger {
         return this.holders.get(pack(sx, sy)) ?? null;
     }
 
-    /** Every sector anybody has a mature pixel in, as of the last sample. */
+    /**
+     * Every sector anybody has a mature pixel in, plus every sector held as
+     * of the last sample. The second matters once a holder's pixels have all
+     * been painted over since: it still holds the sector until the next
+     * sample says otherwise, and the socket has told every client so.
+     */
     public *sectors(window: TerritoryWindow): Generator<SectorView> {
+        for (const [sector, holder] of this.holders) {
+            if (this.counts.has(sector)) continue;
+            if (this.area(sector, window) === 0) continue;
+
+            yield {
+                x: unpackX(sector),
+                y: unpackY(sector),
+                holder,
+                share: 0,
+                challenger: null,
+                challengerShare: 0,
+            };
+        }
+
         for (const [sector, tags] of this.counts) {
             const area = this.area(sector, window);
             if (area === 0) continue;

@@ -89,11 +89,17 @@ function intEnv(
 }
 
 /** As `intEnv`, for the knobs that are fractions. */
-function floatEnv(name: string, raw: string | undefined, fallback: number) {
+function floatEnv(
+    name: string,
+    raw: string | undefined,
+    fallback: number,
+    min = -Infinity,
+    max = Infinity,
+) {
     if (!raw?.trim()) return fallback;
 
     const parsed = Number(raw.trim());
-    if (!Number.isFinite(parsed)) {
+    if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
         bootLogger.warn({ name, raw, fallback }, "config.invalid_env_value");
         return fallback;
     }
@@ -384,6 +390,10 @@ export const config = {
             "TERRITORY_HOLD_SHARE",
             import.meta.env.TERRITORY_HOLD_SHARE,
             0.3,
+            /* A fraction. "30" (meant as a percentage) read as a share no
+             * tag can ever reach, and every sector stayed nobody's. */
+            0,
+            1,
         ),
     },
     tags: {
