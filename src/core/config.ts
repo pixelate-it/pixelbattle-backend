@@ -382,8 +382,11 @@ export const config = {
             import.meta.env.TERRITORY_SAMPLE_MS,
             60_000,
             /* The sampler steps by it: 0 made every instant NaN and it never
-             * sampled, and a negative step never caught up - a hung loop. */
-            1,
+             * sampled, and a negative step never caught up - a hung loop. A
+             * second, not 1 ms: the replays at boot and season end walk every
+             * instant of the season, and at 1 ms that is ~2.6e9 of them for
+             * a 30-day season. Finer than the live poll (2s) buys nothing. */
+            1000,
         ),
         // Share of a sector's area a tag needs to hold it.
         holdShare: floatEnv(
