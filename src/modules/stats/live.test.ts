@@ -602,6 +602,41 @@ describe("LiveStats.seed", () => {
             setSystemTime();
         }
     });
+
+    /* As in the aggregation: a territory bug costs the scores from before
+     * the boot, not the placement counts and signals the same replay rebuilds. */
+    test("a failing territory replay does not cost the rest of the seed", async () => {
+        setSystemTime(new Date(AT + 30 * 60_000));
+
+        try {
+            const changes = [0, 1, 2, 3].map((x) => ({
+                ...px(x, ALICE),
+                tag: Long.fromString("7"),
+            }));
+            const name = await writeRecording("1.mltn", [{ at: AT, changes }]);
+
+            const stats = new LiveStats();
+            const failures: unknown[] = [];
+            stats.tagActive = () => {
+                throw new Error("territory bug");
+            };
+            stats.territoryFailed = (err) => failures.push(err);
+
+            await stats.seed(1n, name, {
+                width: 4,
+                height: 4,
+                minX: 0,
+                minY: 0,
+            });
+
+            expect(failures).toHaveLength(1);
+            // Four placements: three chances to repeat a colour.
+            expect(stats.behaviorFor(ALICE)!.runOpportunities).toBe(3);
+            expect(stats.territory.scoreboard().size).toBe(0);
+        } finally {
+            setSystemTime();
+        }
+    });
 });
 
 describe("LiveStats territories", () => {

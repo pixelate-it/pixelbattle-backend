@@ -88,7 +88,8 @@ interface SeedResult {
     behavior: Map<bigint, BehaviorAccumulator>;
     ownership: Map<number, PixelOwnership>;
     heat: Heatmap;
-    territory: TerritoryLedger;
+    /* Null when the territory replay failed - see `territoryFailed`. */
+    territory: TerritoryLedger | null;
     playedFor: ReadonlyMap<bigint, PlayedFor>;
 }
 
@@ -285,6 +286,14 @@ export class LiveStats {
      * alike, so a restart cannot hand a dead tag back what it held.
      */
     public tagActive: TerritoryStanding = () => true;
+
+    /**
+     * Told when `seed()`'s territory replay throws. The replay then goes on
+     * without it, as the aggregation does: a territory bug costs the scores
+     * paid before the boot, not the placement counts, the SPRT signals and
+     * the heat map the same replay rebuilds. Set by `StatsService` to log.
+     */
+    public territoryFailed: (err: unknown) => void = () => {};
 
     /** Which game the counts belong to, so a season change cannot go unnoticed. */
     private game: bigint | null = null;
@@ -682,13 +691,16 @@ export class LiveStats {
         while (this.nextSample <= now) {
             const instant = this.nextSample;
 
+            /* Before the sample, not after: an instant that throws is a bug
+             * that throws again, and left due it was retried - and logged -
+             * on every 2s poll for the rest of the season. */
+            this.nextSample += period;
+
             this.territory.advance(instant);
             for (const change of this.territory.sample(window, (tag) =>
                 this.tagActive(tag, instant),
             ))
                 changed.set(pack(change.x, change.y), change);
-
-            this.nextSample += period;
         }
 
         return [...changed.values()];
@@ -698,12 +710,20 @@ export class LiveStats {
      * Settles who holds what from the counts as they stand, paying nothing -
      * for a finished season's map shown again after a restart. Everything on
      * the canvas has long matured by then, so it is all counted.
+     *
+     * Standing is judged at the season's last sample instant before
+     * `endedAt`, the one the aggregation's stored map ends on - not "now": a
+     * tag disbanded after the season ended held its sectors to the end, and
+     * judged at the far future it lost them on this map alone.
      */
-    public settleTerritories(window: TerritoryWindow) {
+    public settleTerritories(window: TerritoryWindow, endedAt: number) {
+        const period = this.territory.rules.sampleMs;
+        const last = sampleInstant(endedAt, period) - period;
+
         this.territory.advance(Infinity);
         this.territory.sample(
             window,
-            (tag) => this.tagActive(tag, Number.MAX_SAFE_INTEGER),
+            (tag) => this.tagActive(tag, last),
             false,
         );
     }
@@ -762,7 +782,7 @@ export class LiveStats {
              * sectors are thrown away: the live one was rebuilt from the
              * canvas, which is already the end state of this replay and then
              * some. */
-            const territory = new TerritoryReplay(
+            let territory: TerritoryReplay | null = new TerritoryReplay(
                 rules,
                 territoryTag,
                 (tag, at) => this.tagActive(tag, at),
@@ -777,7 +797,15 @@ export class LiveStats {
                  * season back: nothing will ever read what this builds. */
                 if (this.game !== game && this.restorable !== game) return;
 
-                territory.apply(event);
+                // Isolated like the aggregation's - see `territoryFailed`.
+                if (territory) {
+                    try {
+                        territory.apply(event);
+                    } catch (err) {
+                        territory = null;
+                        this.territoryFailed(err);
+                    }
+                }
 
                 if (event.type === "resize") {
                     heat.resize(
@@ -859,17 +887,24 @@ export class LiveStats {
                 }
             }
 
-            territory.finish(sampledFrom);
+            if (territory) {
+                try {
+                    territory.finish(sampledFrom);
+                } catch (err) {
+                    territory = null;
+                    this.territoryFailed(err);
+                }
+            }
 
-            const result = {
+            const result: SeedResult = {
                 game,
                 counts,
                 firstAt,
                 behavior,
                 ownership,
                 heat,
-                territory: territory.ledger,
-                playedFor: territory.played,
+                territory: territory?.ledger ?? null,
+                playedFor: territory?.played ?? new Map(),
             };
 
             /* Another season is live: a start reset this one away while the
@@ -897,7 +932,7 @@ export class LiveStats {
         territory,
         playedFor,
     }: SeedResult) {
-        this.territory.absorb(territory.scoreboard());
+        if (territory) this.territory.absorb(territory.scoreboard());
 
         /* By time, not "fill the gaps": the boot's rebuild only saw surviving
          * pixels, so where the replay knows of a later placement it is the

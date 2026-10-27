@@ -64,6 +64,8 @@ export class StatsService {
         const service = new StatsService(app);
 
         service.live.tagActive = standingFrom(service.disbanded);
+        service.live.territoryFailed = (err) =>
+            service.app.log.error({ err }, "stats.territory_replay_failed");
 
         /* Before the replay below, which asks it at every instant it samples:
          * a tag disbanded before the restart must not get back what it held.
@@ -155,8 +157,16 @@ export class StatsService {
             /* After `seed()`'s synchronous reset, which swaps in an empty
              * ledger, and before anything can await: the canvas already holds
              * the whole replayed season, and every write from here on reaches
-             * the ledger through `onWrite`. The replay only restores scores. */
-            this.rebuildTerritory();
+             * the ledger through `onWrite`. The replay only restores scores.
+             *
+             * Caught on its own: thrown from here it skipped the `await`
+             * below, and a replay that then failed was an unhandled
+             * rejection - fatal under Bun. */
+            try {
+                this.rebuildTerritory();
+            } catch (err) {
+                this.app.log.error({ err }, "stats.territory_rebuild_failed");
+            }
 
             await seeding;
 
@@ -208,7 +218,10 @@ export class StatsService {
 
         this.resetLive(game);
         this.rebuildTerritory();
-        this.live.settleTerritories(this.app.canvas);
+        this.live.settleTerritories(
+            this.app.canvas,
+            (game.endedAt ?? new Date()).getTime(),
+        );
     }
 
     /**
