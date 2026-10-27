@@ -92,6 +92,32 @@ export class SessionRepository extends BaseRepository<
     }
 
     /**
+     * Deletes session `id` only while `userId` is not banned, in one
+     * statement - `endSessions`, ending the sessions with a ban.
+     *
+     * The user row is read `FOR SHARE`, which is what closes the race rather
+     * than narrowing it: a ban's pointer write already in flight makes this
+     * wait for it and then re-check the row it wrote, and one arriving after
+     * waits for this delete. A read and a delete as two round trips left a
+     * ban landing between them, and the session went under the new ban.
+     */
+    async deleteUnlessBanned(id: bigint, userId: bigint) {
+        return this.deleteOne((eb) =>
+            eb.and([
+                eb("id", "=", id),
+                eb.exists(
+                    eb
+                        .selectFrom("users")
+                        .select("users.id")
+                        .where("users.id", "=", userId)
+                        .where("users.banned", "is", null)
+                        .forShare(),
+                ),
+            ]),
+        );
+    }
+
+    /**
      * Everything not presented in `maxAgeMs` - `SessionCleanupService`.
      *
      * "nothing-cached" rather than a read-then-invalidate: a session stale

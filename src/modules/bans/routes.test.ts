@@ -76,8 +76,8 @@ function makeApp(initial: MongoUser) {
         repository: {
             sessions: {
                 findMany: async () => [...sessions].map((id) => ({ id })),
-                deleteOne: async ({ id }: { id: bigint }) =>
-                    sessions.delete(id),
+                deleteUnlessBanned: async (id: bigint, player: bigint) =>
+                    !users.get(player)?.banned && sessions.delete(id),
             },
             users: {
                 async findById(id: bigint) {

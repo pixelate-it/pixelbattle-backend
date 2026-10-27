@@ -39,10 +39,11 @@ export async function liveBan(
  * ban was over. Ending them here makes the lift the point everybody holding
  * one has to log in again. The ban row itself stays: it is the history.
  *
- * One at a time through `deleteOne`, not a bulk delete, so each row's cache
- * entry is evicted rather than left to its TTL.
+ * One at a time, not a bulk delete, so each row's cache entry is evicted
+ * rather than left to its TTL.
  *
- * Stops as soon as the player is banned again: a ban issued while this runs
+ * Each delete holds only while the player is not banned again - checked in
+ * the delete itself, see `deleteUnlessBanned`: a ban issued while this runs
  * keeps the sessions for the same reason `issueBan` does, and signing the
  * player out under it answered them with a 401 and a failed refresh instead
  * of the ban.
@@ -52,12 +53,8 @@ export async function endSessions(app: FastifyInstance, player: bigint) {
         userId: player,
     });
 
-    for (const session of sessions) {
-        const user = await app.repository.users.findById(player);
-        if (user?.banned) return;
-
-        await app.repository.sessions.deleteOne({ id: session.id });
-    }
+    for (const session of sessions)
+        await app.repository.sessions.deleteUnlessBanned(session.id, player);
 }
 
 /**

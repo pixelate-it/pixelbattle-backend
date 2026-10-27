@@ -46,9 +46,10 @@ function makeApp() {
         repository: {
             sessions: {
                 findMany: async () => [...sessions].map((id) => ({ id })),
-                deleteOne: async ({ id }: { id: bigint }) => {
+                // The ban check is part of the delete, as in the SQL.
+                deleteUnlessBanned: async (id: bigint, player: bigint) => {
                     if (fail.sessions) throw new Error("statement timeout");
-                    sessions.delete(id);
+                    if (!users.get(player)?.banned) sessions.delete(id);
                 },
             },
             users: {
@@ -210,16 +211,14 @@ describe("liftBan", () => {
         const { app, users, sessions, ban } = makeApp();
         const issued = await ban();
 
-        const deleteOne = app.repository.sessions.deleteOne.bind(
-            app.repository.sessions,
-        );
-        (
-            app.repository.sessions as unknown as {
-                deleteOne: (filter: { id: bigint }) => Promise<unknown>;
-            }
-        ).deleteOne = async (filter) => {
-            await deleteOne(filter as never);
+        const deleteUnlessBanned =
+            app.repository.sessions.deleteUnlessBanned.bind(
+                app.repository.sessions,
+            );
+        app.repository.sessions.deleteUnlessBanned = async (id, player) => {
+            const deleted = await deleteUnlessBanned(id, player);
             users.set(PLAYER, { ...users.get(PLAYER)!, banned: 999n });
+            return deleted;
         };
 
         expect(await liftBan(app, PLAYER, issued.id, MODERATOR)).toBe(true);
