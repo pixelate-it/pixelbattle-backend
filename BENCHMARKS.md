@@ -841,46 +841,63 @@ one machine.
 `plans/territories-plan.md`. **Different hardware from everything above:** AMD
 Ryzen 7 5700X (16 threads), Bun 1.4.2 through the devshell — compare these
 numbers with each other, not with §1–§10. Same method as the header (a bare
-`CanvasService` through the private constructor, `LiveStats` built directly),
-median of five runs unless noted.
+`CanvasService` through the private constructor, `LiveStats` built directly).
+**Re-measured 2026-10-28 at both sector sizes**, after the first pass had been
+taken at 64 and the shipped default became 20: each size in its own process,
+one discarded warm-up run, then the median of five; the whole set run twice,
+and the two passes agree within 5%. Placements are uniform over the canvas
+with 50 tags; the full canvas is tagged in 30×30 blobs so sectors are actually
+held; a replay is one delta per 15 s flush on 1000×1000. Rules otherwise the
+defaults (10 min maturity, 0.3 share, 1 min samples).
 
-| what                                                        |            cost |
-| ----------------------------------------------------------- | --------------: |
-| `setPixel`, no hook (1M placements, 1000×1000)              |          140 ms |
-| `setPixel` with `onWrite` → `LiveStats.noteWrite`           |          558 ms |
-| **per placement, the hook's share**                         |         ~420 ns |
-| `rebuildFrom`, 1500×1000 fully painted and tagged (1.5M px) |          401 ms |
-| one sample at that size (384 sectors of 64)                 |          0.2 ms |
-| 1.5M writes all still maturing                              | 950 ms, +108 MB |
-| season-end replay, 1M px over 2 h                           |          790 ms |
-| season-end replay, 1M px over 30 days                       |          2.55 s |
+| what                                                        |       sectors of 64 |        sectors of 20 |
+| ----------------------------------------------------------- | ------------------: | -------------------: |
+| `setPixel`, no hook (1M placements, 1000×1000)              |              145 ms |               145 ms |
+| `setPixel` with `onWrite` → `LiveStats.noteWrite`           |              635 ms |               632 ms |
+| **per placement, the hook's share**                         |             ~490 ns |              ~490 ns |
+| `rebuildFrom`, 1500×1000 fully painted and tagged (1.5M px) |              313 ms |               315 ms |
+| one sample at that size                                     | 0.16 ms (384 sect.) | 0.75 ms (3750 sect.) |
+| 1.5M writes all still maturing                              |     480 ms, +135 MB |      488 ms, +135 MB |
+| season-end replay, 1M px over 2 h                           |              857 ms |               873 ms |
+| **season-end replay, 1M px over 30 days**                   |           **5.6 s** |           **16.6 s** |
 
-**The hook is 3× the bare write and does not matter.** It is ~420 ns against a
-placement rate in the hundreds per second — tens of microseconds a second. Most
-of it is the min-heap push, since every live placement is still maturing when
-it is written; the `Map.get` for the previous pixel is a small part.
+The first pass (at 64, a different synthetic season) read 2.55 s for the
+30-day replay and ~70 B a maturing pixel; this pass's data is harsher — more
+tags, more sectors contested — so read the two columns against each other,
+not against that.
+
+**The sector size only moves the samples.** Everything per pixel — the hook,
+the rebuild, the maturing queue — is the same at both sizes, because a write
+touches one sector whatever its size. What changes is how many sectors a
+sample walks: ~10× the sectors at 20 cost ~4.7× the time per sample.
+
+**The hook is ~4× the bare write and does not matter.** ~490 ns against a
+placement rate in the hundreds per second — tens of microseconds a second.
+Most of it is the min-heap push, since every live placement is still maturing
+when it is written; the `Map.get` for the previous pixel is a small part.
 
 **`rebuildFrom` is a boot-only cost** — the canvas was recovered before the
-hook existed. 0.4 s at the cap, once, synchronous, before the socket listener
+hook existed. 0.3 s at the cap, once, synchronous, before the socket listener
 is up. A cut, a rollback and a season start all go through `onWrite` or swap
 the ledger, so nothing rebuilds at run time.
 
-**A sample is free** at any size the game allows: it walks sectors, not pixels,
-and the cap is a few hundred of them.
+**A live sample is still free**: 0.75 ms a minute at the area cap.
 
-**The maturing queue is the one thing that scales with traffic** — ~70 B per
+**The maturing queue is the one thing that scales with traffic** — ~90 B per
 pixel painted in the last `maturityMs`. The 1.5M row is the worst case
 (everything on the canvas painted inside ten minutes); a busy real season is
 two orders of magnitude below it.
 
-**The replay's cost grows with the season's length, not only its pixels.**
-2 h → 30 days at the same million placements is 0.8 s → 2.5 s: ~43,000
-one-minute samples, each walking every sector anybody holds. Paid twice — by
-the season-end aggregation (which replays anyway) and by a mid-season boot's
-`seed()` (which is not awaited) — so it is seconds of background CPU, not a
-stall. If seasons ever run for many months, skipping samples where nothing
-changed since the last is the obvious next step; it is not worth its code at
-today's lengths.
+**The replay is where 20 costs, and it grows with the season's length.** At
+2 h the replay is dominated by its pixels and the size does not show; at 30
+days it is dominated by ~43,000 one-minute samples, and those are 3× dearer
+at 20: 5.6 s → 16.6 s. Paid twice — by the season-end aggregation (which
+replays anyway) and by a mid-season boot's `seed()` (which is not awaited)
+— so it is background CPU, not a stall, but it is
+now a quarter of a minute of it for a month-long season. Skipping samples
+where nothing changed since the last is the next step if seasons run that
+long; each skipped sample would still have to pay the same score as the one
+before it.
 
 ## Recommendations
 

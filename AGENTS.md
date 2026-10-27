@@ -220,7 +220,7 @@ The tag war played over the map: the canvas is cut into square sectors, a sector
 - **Holder changes go out over the socket** as `TerritoryUpdate` (`proto/common/v1/territory.proto`): `sample()` returns the sectors whose holder changed and `StatsService` broadcasts them, only when there are any. Shares and scores move every sample and stay HTTP-only. A restart between seasons settles the last map from the canvas without paying (`settleTerritories`) and the route reads that season's scores from the stored rows.
 - **The transfer window** (`TAG_TRANSFER_WINDOW_MS`, 3 days into a running season): after it, a player who has painted under a tag cannot join, be accepted into or found another — `assertTransferOpen` in `tags/service.ts` and the found route. Judged by the tag they last **painted** under (`LiveStats.lastTagOf`, fed by the same `onWrite`), not by membership, and going back to that tag is always allowed. It is the anti-bandwagon rule, together with the square root; there is deliberately no cap on a tag's size.
 
-Costs are in `BENCHMARKS.md` §11 (the hook is ~420 ns a placement).
+Costs are in `BENCHMARKS.md` §11 (the hook is ~490 ns a placement; the replay of a month-long season is ~17 s of background CPU at sectors of 20, three times what 64 cost).
 
 ### Snapshots beside a recording
 
