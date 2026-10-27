@@ -9,7 +9,11 @@ import {
 } from "./entity";
 import { config } from "@core/config";
 import { GameStatus } from "@modules/game/entity";
-import { AlreadyInTagError, TransferWindowClosedError } from "./errors";
+import {
+    AlreadyInTagError,
+    ApplicantTransferClosedError,
+    TransferWindowClosedError,
+} from "./errors";
 import {
     acceptRequest,
     addMember,
@@ -861,8 +865,9 @@ describe("transfer window", () => {
             closed([[OUTSIDER, OTHER_TAG]]),
         );
 
+        // Worded for the owner, who is not the one who played elsewhere.
         await expect(acceptRequest(app, tag, 100n, OWNER)).rejects.toThrow(
-            TransferWindowClosedError,
+            ApplicantTransferClosedError,
         );
         expect(reqStore.get(100n)!.status).toBe(TagRequestStatus.Pending);
         expect(userStore.get(OUTSIDER)!.tag).toBeNull();

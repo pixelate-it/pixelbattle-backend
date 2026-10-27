@@ -12,6 +12,7 @@ import {
     TagRequestResolvedError,
     TagTransferTargetError,
     TransferWindowClosedError,
+    ApplicantTransferClosedError,
 } from "./errors";
 import { config } from "@core/config";
 import { GameStatus } from "@modules/game/entity";
@@ -64,11 +65,15 @@ export function transferClosesAt(app: FastifyInstance): number | null {
  * Players with no pixel left on the canvas are only known once a boot's
  * replay has merged; until then they read as never having played. That is
  * seconds after a restart, and accepted.
+ *
+ * `applicant` is for an owner accepting `user`'s request: the refusal is
+ * worded for whoever asked, and that is not the player it is about.
  */
 export async function assertTransferOpen(
     app: FastifyInstance,
     user: bigint,
     target: bigint | null,
+    applicant = false,
 ) {
     const closesAt = transferClosesAt(app);
     if (closesAt === null || Date.now() < closesAt) return;
@@ -79,7 +84,9 @@ export async function assertTransferOpen(
     const tag = await app.repository.tags.findById(played);
     if (!tag || tag.disbandedAt !== null) return;
 
-    throw new TransferWindowClosedError(closesAt, played);
+    throw applicant
+        ? new ApplicantTransferClosedError(closesAt, played)
+        : new TransferWindowClosedError(closesAt, played);
 }
 
 /** The live number of members, measured rather than cached. */
@@ -300,7 +307,7 @@ export async function acceptRequest(
      * (`join` is not on this path). */
     const pending = await app.repository.tagRequests.findById(requestId);
     if (pending && pending.tag === tag.id)
-        await assertTransferOpen(app, pending.user, tag.id);
+        await assertTransferOpen(app, pending.user, tag.id, true);
 
     const claimed = await app.repository.tagRequests.resolve(
         tag.id,
