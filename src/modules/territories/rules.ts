@@ -1,5 +1,6 @@
 import { config } from "@core/config";
 import type { PixelMeta } from "@modules/canvas";
+import type { MongoGame } from "@modules/game/entity";
 import { isSystemAuthor } from "@modules/modes";
 import type { TerritoryRules } from "./ledger";
 
@@ -20,20 +21,23 @@ export function territoryTag(meta: PixelMeta): bigint | null {
     return meta.tag;
 }
 
-/** The rules a season is played by, from the deployment's config. */
+/**
+ * The rules a new season is created with, from the deployment's config. Read
+ * only when a game is created, and as a placeholder by a ledger that has no
+ * season to play.
+ */
 export function configuredRules(): TerritoryRules {
     return { ...config.territories };
 }
 
 /**
- * The rules one season is played by: the deployment's, with the sector size
- * the season was created with. Every ledger for a season - live, a boot's
- * replay, the season-end aggregation - is built from this, so they agree on
- * what a sector is even if the configured size has changed since.
+ * The rules one season is played by: the ones stored on it, and nothing from
+ * the environment. Every ledger for a season - live, a boot's replay, the
+ * season-end aggregation - is built from this, so they agree on what a sector
+ * is and on what was paid even if the config has changed since.
  */
-export function rulesFor(game: { sectorSize?: number | null }): TerritoryRules {
-    return {
-        ...config.territories,
-        sectorSize: game.sectorSize ?? config.territories.sectorSize,
-    };
+export function rulesFor(
+    game: Pick<MongoGame, "territoryRules">,
+): TerritoryRules {
+    return { ...game.territoryRules };
 }

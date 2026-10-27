@@ -87,7 +87,7 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     startedAt: new Date(NOW),
     endedAt: new Date(NOW + 3_600_000),
     tagsEnabled: true,
-    sectorSize: 4,
+    territoryRules: { ...config.territories, sectorSize: 4 },
     modes: [],
     statsComputedAt: null,
     statsStartedAt: null,
@@ -414,6 +414,29 @@ describe("StatsService.runPending", () => {
                 samples * (period / 60_000),
                 10,
             );
+        });
+
+        /* The season's stored rules, not the deployment's: a maturity changed
+         * in the config since the season began must not re-score it. */
+        test("plays a season by its own rules, not the config's", async () => {
+            const recording = await writeRecording("1.mltn", [
+                { at: NOW + 1000, changes: five(5n) },
+            ]);
+
+            const { app, territoryRows } = makeApp([
+                makeGame({
+                    recording,
+                    territoryRules: {
+                        ...config.territories,
+                        sectorSize: 4,
+                        // Longer than the season: nothing ever matures.
+                        maturityMs: 2 * 3_600_000,
+                    },
+                }),
+            ]);
+            await makeService(app).runPending();
+
+            expect(territoryRows.get(1n)).toEqual({ seasons: [], sectors: [] });
         });
 
         test("holds a disbanded tag to nothing from its disband on", async () => {

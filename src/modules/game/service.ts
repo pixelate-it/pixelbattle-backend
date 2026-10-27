@@ -1319,7 +1319,7 @@ export class GameService {
             startedAt: null,
             endedAt: null,
             tagsEnabled: draft.tagsEnabled ?? config.game.tagsEnabled,
-            sectorSize: config.territories.sectorSize,
+            territoryRules: { ...config.territories },
             statsComputedAt: null,
             statsStartedAt: null,
             statsError: null,
@@ -1339,6 +1339,7 @@ export class GameService {
             await this.app.repository.games.insertOne({
                 ...game,
                 modes: toJsonb(game.modes),
+                territoryRules: toJsonb(game.territoryRules),
             });
 
             const discordEventId = await this.events.create(game);
@@ -2015,7 +2016,7 @@ export class GameService {
             endsAt: null,
             startedAt: now,
             endedAt: null,
-            sectorSize: config.territories.sectorSize,
+            territoryRules: { ...config.territories },
             tagsEnabled: config.game.tagsEnabled,
             /* A bootstrapped season runs plain. Modes are a per-season choice
              * an admin makes, and there is nobody to have made it here. */
@@ -2031,6 +2032,7 @@ export class GameService {
         await this.app.repository.games.insertOne({
             ...game,
             modes: toJsonb(game.modes),
+            territoryRules: toJsonb(game.territoryRules),
         });
 
         this.app.log.info({ game: game.id.toString() }, "game.bootstrapped");

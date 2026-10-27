@@ -4,7 +4,11 @@ import type { ColumnType } from "kysely";
 import type { MongoUser } from "@modules/users/entity";
 import type { MongoBan } from "@modules/bans/entity";
 import type { MongoSession } from "@modules/auth/entity";
-import type { GameModeConfig, MongoGame } from "@modules/game/entity";
+import type {
+    GameModeConfig,
+    MongoGame,
+    TerritoryRules,
+} from "@modules/game/entity";
 import type { MongoTag, MongoTagRequest } from "@modules/tags/entity";
 import type {
     MongoUserSeasonStats,
@@ -123,8 +127,11 @@ export type SessionsTable = MongoSession;
  * until its event exists, so a `sparse` index still collided on the second
  * one).
  */
-export type GamesTable = Omit<MongoGame, "modes"> & {
+export type GamesTable = Omit<MongoGame, "modes" | "territoryRules"> & {
     modes: ColumnType<GameModeConfig[], string, string>;
+    /* Written once, at insert: `never` on update makes re-pinning a running
+     * season's rules a type error rather than a review finding. */
+    territoryRules: ColumnType<TerritoryRules, string, never>;
 };
 
 /**

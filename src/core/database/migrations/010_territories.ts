@@ -1,15 +1,23 @@
-import { type Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 
 /**
  * The territories' durable half - plans/territories-plan.md.
  *
- * `games.sectorSize` is the one territory rule a season is pinned to. The
- * others (`maturityMs`, `holdShare`, `sampleMs`) are tunables a deployment
- * may adjust, and the season-end replay simply uses whatever is configured
- * then; the sector size cannot change like that, because it is what the
- * stored map's coordinates mean. Defaulted to the same 20 as
- * `config.territories.sectorSize`, so a season already running when this is
- * applied plays at the calibrated size rather than an arbitrary one.
+ * `games.territoryRules` pins every territory rule to the season it was
+ * created for. The sector size has to be: it is what the stored map's
+ * coordinates mean. The others have to be as well, because the live ledger,
+ * a boot's replay and the season-end aggregation each rebuild the season's
+ * score from them - read from the environment instead, a tunable changed
+ * mid-season silently re-scored everything already paid at the next boot.
+ * The `TERRITORY_*` variables are what a *new* season is created with.
+ * Defaulted to those variables' own defaults, so a season already running
+ * when this is applied plays by the calibrated rules.
+ *
+ * `games.territoriesComputedAt` says when the aggregation job stored a
+ * season's territories. `statsComputedAt` cannot: a season without the tag
+ * war, one aggregated before territories existed and one whose territory
+ * replay failed all have it stamped and no territory rows - exactly what a
+ * season in which nobody held anything looks like.
  *
  * Both tables are rewritten whole per season by the aggregation job - a
  * delete and an insert in one transaction - so `id` is a plain snowflake
@@ -19,7 +27,14 @@ import { type Kysely } from "kysely";
 export async function up(db: Kysely<any>): Promise<void> {
     await db.schema
         .alterTable("games")
-        .addColumn("sectorSize", "integer", (c) => c.notNull().defaultTo(20))
+        .addColumn("territoryRules", "jsonb", (c) =>
+            c
+                .notNull()
+                .defaultTo(
+                    sql`'{"sectorSize":20,"maturityMs":600000,"holdShare":0.3,"sampleMs":60000}'`,
+                ),
+        )
+        .addColumn("territoriesComputedAt", "timestamptz")
         .execute();
 
     await db.schema
@@ -67,5 +82,9 @@ export async function up(db: Kysely<any>): Promise<void> {
 export async function down(db: Kysely<any>): Promise<void> {
     await db.schema.dropTable("territory_sectors").execute();
     await db.schema.dropTable("territory_seasons").execute();
-    await db.schema.alterTable("games").dropColumn("sectorSize").execute();
+    await db.schema
+        .alterTable("games")
+        .dropColumn("territoriesComputedAt")
+        .dropColumn("territoryRules")
+        .execute();
 }

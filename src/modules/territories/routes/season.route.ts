@@ -49,7 +49,7 @@ export const season: RouteOptions<
                 game: summary,
                 pending: true,
                 unavailable: false,
-                sectorSize: game.sectorSize,
+                sectorSize: game.territoryRules.sectorSize,
                 sectors: [],
                 scores: [],
                 tags: [],
@@ -66,7 +66,7 @@ export const season: RouteOptions<
                 game: summary,
                 pending: false,
                 unavailable: true,
-                sectorSize: game.sectorSize,
+                sectorSize: game.territoryRules.sectorSize,
                 sectors: [],
                 scores: [],
                 tags: [],
@@ -83,7 +83,7 @@ export const season: RouteOptions<
             game: summary,
             pending: false,
             unavailable: false,
-            sectorSize: game.sectorSize,
+            sectorSize: game.territoryRules.sectorSize,
             sectors: sectors.map(({ x, y, tag }) => ({ x, y, tag })),
             scores: seasons.map(
                 ({ tag, score, peakSectors, finalSectors }) => ({

@@ -97,9 +97,10 @@ interface SeedResult {
  * burst of back-to-back samples would pay the stall's holders for all of it. */
 const MAX_SAMPLE_CATCH_UP = 10;
 
-/** The first sample instant at or after `at`. */
-function sampleInstant(at: number) {
-    const period = configuredRules().sampleMs;
+/* The first sample instant at or after `at`. `period` is the season's own
+ * `sampleMs`: the configured one put the live samples on other instants than
+ * the replays take, once the config had changed since the season began. */
+function sampleInstant(at: number, period: number) {
     return Math.ceil(at / period) * period;
 }
 
@@ -259,7 +260,10 @@ export class LiveStats {
     public territory = new TerritoryLedger(configuredRules(), territoryTag);
 
     /** The next sample instant the live season has not taken yet. */
-    private nextSample = sampleInstant(Date.now());
+    private nextSample = sampleInstant(
+        Date.now(),
+        this.territory.rules.sampleMs,
+    );
 
     /**
      * The tag each player last placed a pixel under this season - what the
@@ -592,7 +596,7 @@ export class LiveStats {
         this.orphan = null;
         this.heat.reset(width, height, minX, minY);
         this.territory = new TerritoryLedger(rules, territoryTag);
-        this.nextSample = sampleInstant(Date.now());
+        this.nextSample = sampleInstant(Date.now(), rules.sampleMs);
         this.playedFor = new Map();
     }
 

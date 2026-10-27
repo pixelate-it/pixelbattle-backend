@@ -20,7 +20,7 @@ export interface MongoTerritorySeason {
 export interface MongoTerritorySector {
     id: bigint;
     game: bigint;
-    /** Sector coordinates - `floor(pixel / game.sectorSize)`. */
+    /** Sector coordinates - `floor(pixel / game.territoryRules.sectorSize)`. */
     x: number;
     y: number;
     tag: bigint;

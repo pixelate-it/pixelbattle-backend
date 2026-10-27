@@ -126,7 +126,7 @@ describe("GET /territories/seasons/:id", () => {
                     id: 10n,
                     name: "Season",
                     endedAt: null,
-                    sectorSize: 64,
+                    territoryRules: { ...RULES, sectorSize: 64 },
                     ...game,
                 }),
             },

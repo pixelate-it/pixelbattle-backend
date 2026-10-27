@@ -1,29 +1,9 @@
 import { pack, unpackX, unpackY, type PixelMeta } from "@modules/canvas";
+import type { TerritoryRules } from "@modules/game/entity";
 
-/** The knobs a season's territories are played by. */
-export interface TerritoryRules {
-    /** Side of a square sector, in pixels. */
-    sectorSize: number;
-
-    /**
-     * How long a pixel has to stand before it counts towards its tag.
-     *
-     * This is the whole difference between holding a sector and raiding one:
-     * a flood that is painted over within this long never counts at all, and
-     * a raid has to be defended for this long before it takes anything. It
-     * also stands in for a siege timer, which is why there is none.
-     */
-    maturityMs: number;
-
-    /** Share of a sector's area (inside the canvas) a tag needs to hold it. */
-    holdShare: number;
-
-    /**
-     * How often `sample` is meant to run. Only used to weigh a sample's
-     * score, so a season's total means the same thing whatever the period.
-     */
-    sampleMs: number;
-}
+/* Declared on the game entity, since every season stores its own and an
+ * entity may not import another module; this is still where it is used. */
+export type { TerritoryRules };
 
 /** The part of the plane the canvas covers, as `CanvasService` keeps it. */
 export interface TerritoryWindow {
