@@ -151,7 +151,7 @@ export class StatsService {
                 filename,
                 this.app.canvas,
                 end,
-                rulesFor(game),
+                this.rulesFor(game),
             );
 
             /* After `seed()`'s synchronous reset, which swaps in an empty
@@ -190,6 +190,16 @@ export class StatsService {
         this.live.rebuildFrom(this.app.canvas.pixels);
     }
 
+    /** `rulesFor`, logging a stored rule it had to replace. */
+    private rulesFor(game: MongoGame) {
+        return rulesFor(game, (fields) =>
+            this.app.log.error(
+                { game: game.id.toString(), fields },
+                "territories.rules_invalid",
+            ),
+        );
+    }
+
     /** Starts the live totals over for `game`, at the canvas' own window. */
     private resetLive(game: MongoGame) {
         const canvas = this.app.canvas;
@@ -200,7 +210,7 @@ export class StatsService {
             canvas.height,
             canvas.minX,
             canvas.minY,
-            rulesFor(game),
+            this.rulesFor(game),
         );
     }
 
@@ -317,7 +327,7 @@ export class StatsService {
             game.height,
             game.minX ?? 0,
             game.minY ?? 0,
-            rulesFor(game),
+            this.rulesFor(game),
         );
     }
 
@@ -431,7 +441,7 @@ export class StatsService {
             game.tagsEnabled === false
                 ? null
                 : new TerritoryReplay(
-                      rulesFor(game),
+                      this.rulesFor(game),
                       territoryTag,
                       standingFrom(
                           await this.app.repository.tags.disbandedSince(
