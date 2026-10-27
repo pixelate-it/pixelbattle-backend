@@ -27,11 +27,16 @@ interface TagDoc {
  * The map reads the live ledger, the canvas' window and one batched lookup
  * of the tags - a stand-in for those is the whole world it needs.
  */
-function makeApp(ledger: TerritoryLedger, tags: TagDoc[]): FastifyInstance {
+function makeApp(
+    ledger: TerritoryLedger,
+    tags: TagDoc[],
+    status = GameStatus.Running,
+    stored: { tag: bigint; score: number; finalSectors: number }[] = [],
+): FastifyInstance {
     return {
         game: {
             id: 10n,
-            status: GameStatus.Running,
+            status,
             startedAt: new Date(STARTED),
             startsAt: new Date(STARTED),
             tagsEnabled: true,
@@ -42,6 +47,12 @@ function makeApp(ledger: TerritoryLedger, tags: TagDoc[]): FastifyInstance {
             tags: {
                 findByIds: async (ids: bigint[]) =>
                     tags.filter((tag) => ids.includes(tag.id)),
+            },
+            territories: {
+                forGame: async () => ({
+                    seasons: stored.map((row) => ({ ...row, peakSectors: 1 })),
+                    sectors: [],
+                }),
             },
         },
     } as unknown as FastifyInstance;
@@ -231,6 +242,43 @@ describe("GET /territories", () => {
         ]);
         expect(map.scores.map((s) => s.tag)).toEqual([1n, 2n]);
         expect(map.tags.map((t) => t.id).sort()).toEqual([1n, 2n]);
+    });
+
+    /* Between seasons the live ledger still holds what this process paid,
+     * and the job's record can differ from it; once stored, the record is
+     * what the board shows, not only after a restart emptied the ledger. */
+    describe("a finished season's scores", () => {
+        const played = () => {
+            const ledger = new TerritoryLedger(RULES, (m) => m.tag);
+            paint(ledger, 1n, 0, 0, 4);
+            ledger.advance(1_700_000_000_000);
+            ledger.sample({ minX: 0, minY: 0, width: 8, height: 4 });
+            return ledger;
+        };
+
+        test("are the stored ones once the job has run", async () => {
+            const map = await build(
+                makeApp(played(), [tag(1n, "Red")], GameStatus.Ended, [
+                    { tag: 1n, score: 42.123, finalSectors: 3 },
+                ]),
+            );
+
+            expect(map.scores).toEqual([
+                { tag: 1n, score: 42.12, sectors: 3, peakSectors: 1 },
+            ]);
+        });
+
+        test("are the live ones until it has", async () => {
+            const ledger = played();
+            const map = await build(
+                makeApp(ledger, [tag(1n, "Red")], GameStatus.Ended),
+            );
+
+            expect(map.scores.map((s) => s.tag)).toEqual([1n]);
+            expect(map.scores[0]!.score).toBe(
+                Math.round(ledger.scoreboard().get(1n)!.score * 100) / 100,
+            );
+        });
     });
 
     test("says which tags are disbanded", async () => {

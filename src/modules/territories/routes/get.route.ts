@@ -85,41 +85,37 @@ export async function build(app: FastifyInstance): Promise<TerritoryMap> {
         if (sector.challenger !== null) named.add(sector.challenger);
     }
 
-    const scores: ScoreEntry[] = [];
-
-    for (const [tag, score] of ledger.scoreboard()) {
-        scores.push({
-            tag,
-            score: Math.round(score.score * 100) / 100,
-            sectors: score.sectors,
-            peakSectors: score.peakSectors,
-        });
-        named.add(tag);
-    }
-
-    /* A finished season's scores are the aggregation job's: the live ledger
-     * only holds them if this process saw the season played, and after a
-     * restart between seasons it is rebuilt to show the map and nothing
-     * else.
+    /* A finished season's scores are the aggregation job's, as soon as it
+     * has stored them - over the live ledger's too, not only in place of an
+     * empty one. The two can differ (the replay pays for downtime the live
+     * season never sampled, a compaction takes placements out of the file),
+     * and serving the live tally until a restart made the board change its
+     * mind with nothing having happened. Until the job runs there are no
+     * rows, and the live tally - empty after a restart - is all there is.
      *
      * Not gated on `game.statsComputedAt`: `current` is the row `end()` (or
      * the boot) published, and nothing republishes it when the job stamps
-     * the season - so after a restart that beat the job, the gate stayed
-     * shut until the next season. Before the job runs there are no rows,
-     * and the answer is the same empty list. */
-    if (!scores.length && game.status === GameStatus.Ended) {
-        const stored = await app.repository.territories.forGame(game.id);
+     * the season - so the gate stayed shut until the next season. */
+    const stored =
+        game.status === GameStatus.Ended
+            ? (await app.repository.territories.forGame(game.id)).seasons
+            : [];
 
-        for (const row of stored.seasons) {
-            scores.push({
-                tag: row.tag,
-                score: Math.round(row.score * 100) / 100,
-                sectors: row.finalSectors,
-                peakSectors: row.peakSectors,
-            });
-            named.add(row.tag);
-        }
-    }
+    const scores: ScoreEntry[] = stored.length
+        ? stored.map((row) => ({
+              tag: row.tag,
+              score: Math.round(row.score * 100) / 100,
+              sectors: row.finalSectors,
+              peakSectors: row.peakSectors,
+          }))
+        : [...ledger.scoreboard()].map(([tag, score]) => ({
+              tag,
+              score: Math.round(score.score * 100) / 100,
+              sectors: score.sectors,
+              peakSectors: score.peakSectors,
+          }));
+
+    for (const { tag } of scores) named.add(tag);
 
     scores.sort((a, b) => b.score - a.score || (a.tag < b.tag ? -1 : 1));
 
