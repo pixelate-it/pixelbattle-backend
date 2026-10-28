@@ -72,21 +72,30 @@ export class TagRequestRepository extends BaseRepository<
         );
     }
 
-    /** Cancels everything still outstanding for a tag, on disband. */
+    /**
+     * Cancels everything still outstanding for a tag, on disband.
+     *
+     * Evicts the rows the write itself returns. It used to read the pending
+     * rows first and evict those, so a request inserted - and cached by
+     * `insertOne` - between that read and the write was cancelled in the
+     * table and still read as Pending for a cache TTL. Only `id` is cached,
+     * so the written row's keys are the ones the cache holds.
+     */
     async cancelAllFor(tag: bigint) {
-        const filter = { tag, status: TagRequestStatus.Pending };
-
-        // Read first: the cache is evicted by document, not by filter.
-        const pending = await this.findMany(filter);
-
-        return this.updateMany(
-            filter,
-            {
+        const cancelled = await this.db
+            .updateTable("tag_requests")
+            .set({
                 status: TagRequestStatus.Cancelled,
                 resolvedAt: new Date(),
                 resolvedBy: null,
-            },
-            pending,
-        );
+            })
+            .where("tag", "=", tag)
+            .where("status", "=", TagRequestStatus.Pending)
+            .returningAll()
+            .execute();
+
+        this.invalidate(cancelled);
+
+        return cancelled.length;
     }
 }
