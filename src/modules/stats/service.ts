@@ -558,6 +558,14 @@ export class StatsService {
             ? await this.writeTerritories(game, territory, endedAt)
             : false;
 
+        /* Nothing written this time takes away what an earlier run wrote. A
+         * re-run - after a crash between that write and the stamp below - left
+         * the old rows in place: the season itself read `unavailable`, while
+         * `/territories/campaign` went on summing them. Cleared whatever the
+         * stamp said, since that crash is exactly the case it never got set. */
+        if (!territoriesWritten)
+            await this.app.repository.territories.writeSeason(game.id, [], []);
+
         // Stamped last, so anything that failed above is simply retried.
         const now = new Date();
         await this.app.repository.games.updateOne(

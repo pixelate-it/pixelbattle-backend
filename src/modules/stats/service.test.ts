@@ -482,7 +482,7 @@ describe("StatsService.runPending", () => {
             ]);
             await makeService(app).runPending();
 
-            expect(territoryRows.size).toBe(0);
+            expect(territoryRows.get(1n)).toEqual({ seasons: [], sectors: [] });
             expect(games.get(1n)!.territoriesComputedAt).toBeNull();
         });
 
@@ -496,6 +496,14 @@ describe("StatsService.runPending", () => {
             const { app, games, seasonRows, territoryRows } = makeApp([
                 makeGame({ recording }),
             ]);
+            /* What an earlier run left, crashed before its stamp. Left in
+             * place, the campaign summed a season reading `unavailable`. */
+            territoryRows.set(1n, {
+                seasons: [
+                    { tag: 5n, score: 9, peakSectors: 1, finalSectors: 1 },
+                ],
+                sectors: [{ x: 0, y: 0, tag: 5n }],
+            } as never);
             const apply = spyOn(
                 TerritoryReplay.prototype,
                 "apply",
@@ -510,7 +518,7 @@ describe("StatsService.runPending", () => {
             }
 
             expect(seasonRows).toHaveLength(1);
-            expect(territoryRows.size).toBe(0);
+            expect(territoryRows.get(1n)).toEqual({ seasons: [], sectors: [] });
             expect(games.get(1n)!.statsComputedAt).toBeInstanceOf(Date);
             expect(games.get(1n)!.statsError).toBeNull();
             expect(games.get(1n)!.territoriesComputedAt).toBeNull();
