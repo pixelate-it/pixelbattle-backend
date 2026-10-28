@@ -345,44 +345,15 @@ export const pixel: WebSocketOperation = {
             });
         }
 
-        /* Modes that track what is on the canvas hear about it here. Optional
-         * chaining for the same reason stats is: the operation has to keep
-         * working without the plugin. */
-        connection.app.modes?.notify(
-            new Set([
-                pack(x, y),
-                ...composed.extra.map((extra) => pack(extra.x, extra.y)),
-            ]),
-        );
-
-        /* Live season totals, and the live mirror of the bot-detection
-         * signals (plans/unsteady-hand-plan.md) - both keyed off this same
-         * placement. Counted here because an overwritten pixel leaves no
-         * trace on the canvas, so neither has any other live source. The
-         * heat map is deliberately *not* counted here - it follows flushes, so
-         * that it matches a replay of the recording (see LiveStats). Optional
-         * chaining: the operation must keep working without the stats plugin.
-         * Every extra is its own delta on disk and its own placement to
-         * aggregate.ts's replay, so it gets its own record() call here too -
-         * otherwise the live mirror undercounts an account using a mode that
-         * produces extras, disagreeing with the season-end totals for
-         * exactly the accounts this exists to flag. */
-        connection.app.stats?.live.record(user.id, x, y, composed.color);
-        for (const extra of composed.extra) {
-            /* Already recorded, just above: a mode may name the coordinate the
-             * player aimed at in order to override its colour, and that is still
-             * one placement. Recording it twice gave the account an extra
-             * placement, an extra same-colour run and an extra zero-interval
-             * sample - which the season-end replay of the recording, where it is
-             * one delta, never sees. */
-            if (extra.x === x && extra.y === y) continue;
-
-            connection.app.stats?.live.record(
-                user.id,
-                extra.x,
-                extra.y,
-                extra.color,
-            );
+        /* Past this point the pixel is on the canvas and the cooldown is
+         * spent, so the listeners below must not be able to stop `announce()`:
+         * a throw from one used to skip the ack and the broadcast both, and
+         * the player saw a refusal for a pixel everyone else would only see
+         * on their next image fetch. */
+        try {
+            listen(x, y);
+        } catch (err) {
+            connection.log.error({ err }, "pixel.listener_failed");
         }
 
         connection.log.info(
@@ -407,5 +378,55 @@ export const pixel: WebSocketOperation = {
             tid,
             publisher: connection.app.publisher,
         });
+
+        // Takes the coordinates: a hoisted function loses their narrowing.
+        function listen(x: number, y: number) {
+            /* Modes that track what is on the canvas hear about it here. Optional
+             * chaining for the same reason stats is: the operation has to keep
+             * working without the plugin. Caught on its own, so a mode's bug
+             * does not also cost the live stats below this placement. */
+            try {
+                connection.app.modes?.notify(
+                    new Set([
+                        pack(x, y),
+                        ...composed.extra.map((extra) =>
+                            pack(extra.x, extra.y),
+                        ),
+                    ]),
+                );
+            } catch (err) {
+                connection.log.error({ err }, "pixel.listener_failed");
+            }
+
+            /* Live season totals, and the live mirror of the bot-detection
+             * signals (plans/unsteady-hand-plan.md) - both keyed off this same
+             * placement. Counted here because an overwritten pixel leaves no
+             * trace on the canvas, so neither has any other live source. The
+             * heat map is deliberately *not* counted here - it follows flushes, so
+             * that it matches a replay of the recording (see LiveStats). Optional
+             * chaining: the operation must keep working without the stats plugin.
+             * Every extra is its own delta on disk and its own placement to
+             * aggregate.ts's replay, so it gets its own record() call here too -
+             * otherwise the live mirror undercounts an account using a mode that
+             * produces extras, disagreeing with the season-end totals for
+             * exactly the accounts this exists to flag. */
+            connection.app.stats?.live.record(user.id, x, y, composed.color);
+            for (const extra of composed.extra) {
+                /* Already recorded, just above: a mode may name the coordinate the
+                 * player aimed at in order to override its colour, and that is still
+                 * one placement. Recording it twice gave the account an extra
+                 * placement, an extra same-colour run and an extra zero-interval
+                 * sample - which the season-end replay of the recording, where it is
+                 * one delta, never sees. */
+                if (extra.x === x && extra.y === y) continue;
+
+                connection.app.stats?.live.record(
+                    user.id,
+                    extra.x,
+                    extra.y,
+                    extra.color,
+                );
+            }
+        }
     },
 };

@@ -35,10 +35,12 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     startedAt: null,
     endedAt: null,
     tagsEnabled: true,
+    territoryRules: { ...config.territories, sectorSize: 64 },
     modes: [],
     statsComputedAt: null,
     statsStartedAt: null,
     statsError: null,
+    territoriesComputedAt: null,
     recording: null,
     discordEventId: null,
     ...over,
@@ -79,6 +81,13 @@ function makeApp(seed: MongoGame[]) {
         findMissingDiscordEvent: async () => [],
         findCancelledWithDiscordEvent: async () => [],
         findById: async (id: bigint) => store.get(id) ?? null,
+        // Equality filters only - all the service asks this stand-in for.
+        findOne: async (filter: Partial<MongoGame>) =>
+            [...store.values()].find((game) =>
+                Object.entries(filter).every(
+                    ([key, value]) => game[key as keyof MongoGame] === value,
+                ),
+            ) ?? null,
         insertOne: async (game: MongoGame & { modes: unknown }) => {
             /* Real Postgres round-trips `modes` through JSON (see
              * base.repository.ts's insertOne) - the stand-in has to mimic
@@ -628,6 +637,30 @@ describe("GameService scheduling", () => {
         expect(canvas.calls).toContain("restoreSnapshot");
     });
 
+    /* A pre-scheduled first season is `current` before it starts, so the
+     * unwind hands `current` back to that same game - and the rollback write
+     * used to read "it is current" as "it already started" and skip itself,
+     * leaving the row Running under a Scheduled `current` that nothing ever
+     * retried. */
+    test("rolls a failed start back when the game was already current", async () => {
+        const { service, store, canvas } = await attach([
+            makeGame({ id: 1n, startsAt: new Date(NOW - MINUTE) }),
+        ]);
+
+        expect(service.current.id).toBe(1n);
+
+        (canvas.recording as unknown as { roll: () => Promise<string> }).roll =
+            async () => {
+                throw new Error("no space left on device");
+            };
+
+        await tick(service);
+
+        expect(store.get(1n)!.status).toBe(GameStatus.Scheduled);
+        expect(store.get(1n)!.startedAt).toBeNull();
+        expect(service.current.status).toBe(GameStatus.Scheduled);
+    });
+
     /* Regression: the unwind awaited `recording.close()` before the status
      * write, so a close that rejected skipped it and left the row Running -
      * every later start then hit `games_one_running_uidx`. */
@@ -824,6 +857,50 @@ describe("GameService admin operations", () => {
         // Unconditional edits still land.
         const renamed = await service.edit(running, { name: "Season 2" });
         expect(renamed!.name).toBe("Season 2");
+    });
+});
+
+describe("GameService event id save", () => {
+    /* Reached through the private method: the Discord client is real, and
+     * what matters here is only what a failed write leads to. */
+    const save = async (committed: boolean) => {
+        const { app, store } = makeApp([makeGame({ id: 1n })]);
+        const service = track(await GameService.create(app));
+
+        const cancelled: string[] = [];
+        (service as any).events = {
+            cancel: async (game: MongoGame) => {
+                cancelled.push(game.discordEventId!);
+                return true;
+            },
+        };
+
+        const withEvent = { ...store.get(1n)!, discordEventId: "evt" };
+        const result = await (service as any).saveEventId(
+            withEvent,
+            async () => {
+                if (committed) store.set(1n, withEvent);
+                throw new Error("connection lost");
+            },
+        );
+
+        return { result, cancelled };
+    };
+
+    /* The connection dropped after COMMIT: cancelling would leave the row
+     * pointing at a dead event that nothing lists for a retry again. */
+    test("keeps the event when the write committed before the error", async () => {
+        const { result, cancelled } = await save(true);
+
+        expect(result?.discordEventId).toBe("evt");
+        expect(cancelled).toEqual([]);
+    });
+
+    test("cancels the event when the write never landed", async () => {
+        const { result, cancelled } = await save(false);
+
+        expect(result).toBeUndefined();
+        expect(cancelled).toEqual(["evt"]);
     });
 });
 
@@ -1171,6 +1248,68 @@ describe("GameService mode revert", () => {
         expect(result).toBeNull();
         expect(reverted).toBe(false);
         expect(stopped).toBe(false);
+    });
+
+    /* A later-issued write to the row that answers first makes the mode
+     * switch's own publish a refused one, and `current` only catches up on
+     * the re-read. `resume()` rebinds from `current` straight away, so it
+     * used to bind a season without the mode it was asked to start. */
+    test("resumes a mode against a current that has it, even when its publish was refused", async () => {
+        const { app, store } = makeApp([running()]);
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        let seen: string[] = [];
+        (app as unknown as { modes: unknown }).modes = {
+            stop: async () => 0,
+            resume: () => {
+                seen = service.current.modes.map((mode) => mode.id);
+            },
+            reload: () => {},
+            pause: () => {},
+            unpause: () => {},
+            notify: () => {},
+        };
+
+        const games = app.repository.games as unknown as {
+            updateOne: (...args: unknown[]) => Promise<unknown>;
+        };
+        const updateOne = games.updateOne;
+        let release = () => {};
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        games.updateOne = async (...args) => {
+            const update = args[1] as { modes?: unknown };
+            if (update.modes !== undefined) await gate;
+            return updateOne(...args);
+        };
+
+        const enabling = service.enableMode(
+            "inflation" as never,
+            {},
+            (requested) =>
+                requested.map((mode) => ({
+                    id: mode.id as never,
+                    config: mode.config ?? {},
+                    disabledAt: null,
+                    enabledAt: new Date(),
+                    trialUntil: null,
+                })),
+        );
+
+        // Let the mode write get issued and park on the gate.
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+
+        await service.edit(service.current, { name: "Renamed" });
+
+        release();
+        await enabling;
+
+        expect(store.get(1n)!.modes.map((mode) => mode.id)).toContain(
+            "inflation",
+        );
+        expect(seen).toContain("inflation");
     });
 
     /**

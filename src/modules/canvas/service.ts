@@ -69,6 +69,29 @@ export class CanvasService {
      */
     public onFlush?: (ids: ReadonlySet<number>) => void;
 
+    /**
+     * Notified of every single pixel's change, with what was there before.
+     *
+     * `setPixel` and `restore` call it, and so does a `reframe` for each pixel
+     * a cut drops. The wholesale swaps - `blank`, `restoreSnapshot` - do not:
+     * they replace the whole canvas, and whoever consumes this has to be told
+     * of that by the same caller that did it (a season start, a failed one).
+     *
+     * Assigned from outside, like `onFlush`. The territories count from it;
+     * an unflushed write has to reach them, and so does a cut, which a flush
+     * never reports at all.
+     *
+     * `placed` is true only from `setPixel`: a restore puts back what a
+     * player painted earlier and is nobody's move now, which matters to
+     * anything judging what a player did last.
+     */
+    public onWrite?: (
+        key: number,
+        prev: PixelMeta | undefined,
+        next: PixelMeta | undefined,
+        placed: boolean,
+    ) => void;
+
     /* Whether anything has changed since the last PNG render. Deliberately not
      * `changes`, which is the recording's pending-delta set and gets emptied
      * by flush() every syncTime - it says nothing about what the last *image*
@@ -509,6 +532,7 @@ export class CanvasService {
         for (const [key, meta] of this.pixels) {
             if (!inside(meta.x, meta.y)) {
                 destroyed++;
+                this.emitWrite(key, meta, undefined, false);
                 continue;
             }
             pixels.set(key, meta);
@@ -734,9 +758,11 @@ export class CanvasService {
     public setPixel(pixel: Pixel, at: number | null = Date.now()) {
         const { color, ...data } = pixel;
         const key = pack(pixel.x, pixel.y);
+        const next = { ...data, placedAt: at };
 
         this.setColor(pixel.x, pixel.y, color);
-        this.pixels.set(key, { ...data, placedAt: at });
+        this.emitWrite(key, this.pixels.get(key), next, true);
+        this.pixels.set(key, next);
         this.changes.add(key);
 
         for (const watcher of this.writeWatchers) watcher.add(key);
@@ -846,9 +872,31 @@ export class CanvasService {
      */
     public restore(pixel: Pixel, at: number | null) {
         const { color, ...data } = pixel;
+        const key = pack(pixel.x, pixel.y);
+        const next = { ...data, placedAt: at };
 
         this.setColor(pixel.x, pixel.y, color);
-        this.pixels.set(pack(pixel.x, pixel.y), { ...data, placedAt: at });
+        this.emitWrite(key, this.pixels.get(key), next, false);
+        this.pixels.set(key, next);
+    }
+
+    /* `onWrite` sits between the colour and the meta, so a throw from it left
+     * the pixel half-written - and, in a placement, skipped the ack and the
+     * broadcast for a pixel already on the canvas. Caught like `onFlush`: a
+     * listener's failure is the listener's. */
+    private emitWrite(
+        key: number,
+        prev: PixelMeta | undefined,
+        next: PixelMeta | undefined,
+        placed: boolean,
+    ) {
+        try {
+            this.onWrite?.(key, prev, next, placed);
+        } catch (err) {
+            if (this.logger)
+                this.logger.error({ err }, "canvas.write_hook_failed");
+            else console.error("canvas.write_hook_failed", err);
+        }
     }
 
     public setColor(x: number, y: number, color: number) {

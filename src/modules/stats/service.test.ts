@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -10,6 +10,11 @@ import { GameStatus, type MongoGame } from "@modules/game";
 import { achievements } from "./achievements";
 import { StatsService } from "./service";
 import type { MongoUserSeasonStats, MongoUserStats } from "./entity";
+import {
+    TerritoryReplay,
+    type TerritorySeasonRow,
+    type TerritorySectorRow,
+} from "@modules/territories";
 
 const NOW = new Date("2026-07-26T12:00:00.000Z").getTime();
 
@@ -82,10 +87,12 @@ const makeGame = (over: Partial<MongoGame> = {}): MongoGame => ({
     startedAt: new Date(NOW),
     endedAt: new Date(NOW + 3_600_000),
     tagsEnabled: true,
+    territoryRules: { ...config.territories, sectorSize: 4 },
     modes: [],
     statsComputedAt: null,
     statsStartedAt: null,
     statsError: null,
+    territoriesComputedAt: null,
     recording: null,
     discordEventId: null,
     ...over,
@@ -100,6 +107,12 @@ function makeApp(seed: MongoGame[]) {
     const games = new Map(seed.map((game) => [game.id, game]));
     const seasonRows: MongoUserSeasonStats[] = [];
     const userRows = new Map<bigint, MongoUserStats>();
+    const territoryRows = new Map<
+        bigint,
+        { seasons: TerritorySeasonRow[]; sectors: TerritorySectorRow[] }
+    >();
+    const disbanded = new Map<bigint, number>();
+    const missingTags = new Set<bigint>();
 
     const app = {
         log: { info() {}, warn() {}, error() {}, debug() {} },
@@ -213,10 +226,36 @@ function makeApp(seed: MongoGame[]) {
                     return rows.length;
                 },
             },
+            tags: {
+                disbandedSince: async () => disbanded,
+                // Every tag exists, unless a test says it does not.
+                findByIds: async (ids: bigint[]) =>
+                    ids
+                        .filter((id) => !missingTags.has(id))
+                        .map((id) => ({ id })),
+            },
+            territories: {
+                // Replaces the season whole, as the real transaction does.
+                writeSeason: async (
+                    game: bigint,
+                    seasons: TerritorySeasonRow[],
+                    sectors: TerritorySectorRow[],
+                ) => {
+                    territoryRows.set(game, { seasons, sectors });
+                },
+            },
         },
     } as unknown as FastifyInstance;
 
-    return { app, games, seasonRows, userRows };
+    return {
+        app,
+        games,
+        seasonRows,
+        userRows,
+        territoryRows,
+        disbanded,
+        missingTags,
+    };
 }
 
 /** Builds the service without arming its interval. */
@@ -334,6 +373,148 @@ describe("StatsService.runPending", () => {
         /* The crux: lifetime totals are re-derived from the season rows, so a
          * retry cannot double-count the way $inc would. */
         expect(userRows.get(who(7n))!.placed).toBe(lifetime);
+    });
+
+    describe("territories", () => {
+        /* The fixture canvas is 4x4 and the game's sectors are 4 wide, so the
+         * whole canvas is one sector of 16; the default 30% share is 5. */
+        const five = (tag: bigint) => [
+            ...[0, 1, 2, 3].map((x) => px(x, who(7n), tag)),
+            { ...px(0, who(7n), tag), y: 1 },
+        ];
+
+        test("stores who held what and the score it earned", async () => {
+            const recording = await writeRecording("1.mltn", [
+                { at: NOW + 1000, changes: five(5n) },
+            ]);
+
+            const { app, games, territoryRows } = makeApp([
+                makeGame({ recording }),
+            ]);
+            await makeService(app).runPending();
+
+            expect(games.get(1n)!.territoriesComputedAt).toBeInstanceOf(Date);
+
+            const stored = territoryRows.get(1n)!;
+            const period = config.territories.sampleMs;
+            const matured = NOW + 1000 + config.territories.maturityMs;
+
+            /* Every instant from the first one after the pixels matured up to,
+             * not including, the season's end. */
+            const samples =
+                (Math.ceil((NOW + 3_600_000) / period) * period -
+                    Math.ceil(matured / period) * period) /
+                period;
+
+            expect(stored.sectors).toEqual([{ x: 0, y: 0, tag: 5n }]);
+            expect(stored.seasons).toHaveLength(1);
+            expect(stored.seasons[0]!.tag).toBe(5n);
+            expect(stored.seasons[0]!.finalSectors).toBe(1);
+            expect(stored.seasons[0]!.score).toBeCloseTo(
+                samples * (period / 60_000),
+                10,
+            );
+        });
+
+        /* The season's stored rules, not the deployment's: a maturity changed
+         * in the config since the season began must not re-score it. */
+        test("plays a season by its own rules, not the config's", async () => {
+            const recording = await writeRecording("1.mltn", [
+                { at: NOW + 1000, changes: five(5n) },
+            ]);
+
+            const { app, territoryRows } = makeApp([
+                makeGame({
+                    recording,
+                    territoryRules: {
+                        ...config.territories,
+                        sectorSize: 4,
+                        // Longer than the season: nothing ever matures.
+                        maturityMs: 2 * 3_600_000,
+                    },
+                }),
+            ]);
+            await makeService(app).runPending();
+
+            expect(territoryRows.get(1n)).toEqual({ seasons: [], sectors: [] });
+        });
+
+        test("holds a disbanded tag to nothing from its disband on", async () => {
+            const recording = await writeRecording("1.mltn", [
+                { at: NOW + 1000, changes: five(5n) },
+            ]);
+
+            const { app, territoryRows, disbanded } = makeApp([
+                makeGame({ recording }),
+            ]);
+            disbanded.set(5n, NOW + 1000);
+
+            await makeService(app).runPending();
+
+            expect(territoryRows.get(1n)!.sectors).toEqual([]);
+            expect(territoryRows.get(1n)!.seasons).toEqual([]);
+        });
+
+        /* An id with no row behind it would fail the foreign key on every
+         * retry until the season was given up on. */
+        test("leaves out a tag that has no row", async () => {
+            const recording = await writeRecording("1.mltn", [
+                { at: NOW + 1000, changes: five(5n) },
+            ]);
+
+            const { app, territoryRows, missingTags } = makeApp([
+                makeGame({ recording }),
+            ]);
+            missingTags.add(5n);
+
+            await makeService(app).runPending();
+
+            expect(territoryRows.get(1n)).toEqual({ seasons: [], sectors: [] });
+        });
+
+        test("writes nothing for a season without the tag war", async () => {
+            const recording = await writeRecording("1.mltn", [
+                { at: NOW + 1000, changes: five(5n) },
+            ]);
+
+            const { app, games, territoryRows } = makeApp([
+                makeGame({ recording, tagsEnabled: false }),
+            ]);
+            await makeService(app).runPending();
+
+            expect(territoryRows.size).toBe(0);
+            expect(games.get(1n)!.territoriesComputedAt).toBeNull();
+        });
+
+        /* A territory bug costs the season its territories, not its player
+         * stats - the season used to be given up on with neither. */
+        test("still writes the player stats when the replay throws", async () => {
+            const recording = await writeRecording("1.mltn", [
+                { at: NOW + 1000, changes: five(5n) },
+            ]);
+
+            const { app, games, seasonRows, territoryRows } = makeApp([
+                makeGame({ recording }),
+            ]);
+            const apply = spyOn(
+                TerritoryReplay.prototype,
+                "apply",
+            ).mockImplementation(() => {
+                throw new Error("territory bug");
+            });
+
+            try {
+                await makeService(app).runPending();
+            } finally {
+                apply.mockRestore();
+            }
+
+            expect(seasonRows).toHaveLength(1);
+            expect(territoryRows.size).toBe(0);
+            expect(games.get(1n)!.statsComputedAt).toBeInstanceOf(Date);
+            expect(games.get(1n)!.statsError).toBeNull();
+            expect(games.get(1n)!.territoriesComputedAt).toBeNull();
+        });
     });
 
     test("only one of two concurrent runs claims the season", async () => {

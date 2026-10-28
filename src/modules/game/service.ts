@@ -464,11 +464,18 @@ export class GameService {
      * the end-check never looked at it, and every later start hit
      * `games_one_running_uidx` until a restart.
      *
-     * Conditional on Running, and skipped once the game is `current` again -
-     * a later start of the same game must not be undone by a stale retry.
+     * Conditional on Running, and skipped once the game is `current` and
+     * Running again - a later start of the same game must not be undone by a
+     * stale retry. The status matters: a pre-scheduled first season is
+     * `current` before it ever starts, so the unwind puts that same game back
+     * as `current` and the id alone read as "already started" - the row was
+     * left Running under a Scheduled `current`, and nothing ever retried it.
      */
     private async unstrandStart(id: bigint) {
-        if (this.current.id === id) {
+        if (
+            this.current.id === id &&
+            this.current.status === GameStatus.Running
+        ) {
             if (this.strandedStart === id) this.strandedStart = null;
             return;
         }
@@ -611,11 +618,23 @@ export class GameService {
                  * a game that is not going to happen. Only a still-Scheduled
                  * game keeps it. */
                 const seq = this.nextWriteSeq();
-                const saved = await this.app.repository.games.updateOne(
-                    { id: game.id, status: GameStatus.Scheduled },
-                    { discordEventId },
+                const saved = await this.saveEventId(
+                    { ...fresh, discordEventId },
+                    () =>
+                        this.app.repository.games.updateOne(
+                            { id: game.id, status: GameStatus.Scheduled },
+                            { discordEventId },
+                        ),
                 );
 
+                /* Counted against the cap like a failed create: the reset
+                 * above assumed the round trip was over, and a save that
+                 * keeps failing would otherwise create and cancel an event
+                 * on every tick with nothing to stop it. */
+                if (saved === undefined) {
+                    this.eventAttempts.set(game.id, attempts + 1);
+                    continue;
+                }
                 if (!saved) {
                     await this.events.cancel({ ...fresh, discordEventId });
                     continue;
@@ -626,6 +645,44 @@ export class GameService {
             } finally {
                 this.eventsInFlight.delete(game.id);
             }
+        }
+    }
+
+    /**
+     * Records an event id Discord just handed back. `undefined` when the
+     * write threw: the row still says it has no event, so the next tick
+     * creates another - and nothing would ever delete this one. It is
+     * cancelled here instead, and the retry starts clean - unless the row
+     * shows the write committed after all, which is then a success.
+     */
+    private async saveEventId(
+        withEvent: MongoGame,
+        write: () => Promise<MongoGame | null>,
+    ): Promise<MongoGame | null | undefined> {
+        try {
+            return await write();
+        } catch (err) {
+            this.app.log.error(
+                { err, game: withEvent.id.toString() },
+                "game.event_id_save_failed",
+            );
+
+            /* The error can arrive after COMMIT (a connection dropped on the
+             * way back), and cancelling then would leave the row pointing at
+             * a cancelled event that `findMissingDiscordEvent` never lists
+             * again. Two keys, so this is a real read, not the cache. If it
+             * cannot tell either, cancel: an orphaned live event is the worse
+             * of the two, since the next tick would create a second one. */
+            const landed = await this.app.repository.games
+                .findOne({
+                    id: withEvent.id,
+                    discordEventId: withEvent.discordEventId,
+                })
+                .catch(() => null);
+            if (landed) return landed;
+
+            await this.events.cancel(withEvent);
+            return undefined;
         }
     }
 
@@ -828,9 +885,17 @@ export class GameService {
             /* Inside the `try`, so a failure here is a failed start like any
              * other. It used to run after it, past the rollback: one database
              * error at this point left a season running with no modes started,
-             * no live stats reset and no announcement, for its whole life. */
-            this.claimCurrent(
+             * no live stats reset and no announcement, for its whole life.
+             *
+             * Published, not claimed: `current` already became this game
+             * under the lock above, and a mode switch or an edit can land
+             * while the image builds. Claiming the row this save returned
+             * took the newest ticket outright and put the row from before
+             * that write back on `current`. */
+            const savedSeq = this.nextWriteSeq();
+            this.publishCurrent(
                 await this.save(game.id, { recording: filename }),
+                savedSeq,
             );
         } catch (err) {
             /* Without this the game is stranded: no longer Scheduled so
@@ -1254,9 +1319,11 @@ export class GameService {
             startedAt: null,
             endedAt: null,
             tagsEnabled: draft.tagsEnabled ?? config.game.tagsEnabled,
+            territoryRules: { ...config.territories },
             statsComputedAt: null,
             statsStartedAt: null,
             statsError: null,
+            territoriesComputedAt: null,
             recording: null,
             discordEventId: null,
         };
@@ -1272,6 +1339,7 @@ export class GameService {
             await this.app.repository.games.insertOne({
                 ...game,
                 modes: toJsonb(game.modes),
+                territoryRules: toJsonb(game.territoryRules),
             });
 
             const discordEventId = await this.events.create(game);
@@ -1284,15 +1352,21 @@ export class GameService {
              * a game due within seconds can be started by the tick meanwhile,
              * and its event is then the live one. */
             const seq = this.nextWriteSeq();
-            const saved = await this.app.repository.games.updateOne(
-                (eb) =>
-                    eb.and([
-                        eb("id", "=", game.id),
-                        eb("status", "!=", GameStatus.Cancelled),
-                    ]),
-                { discordEventId },
+            const saved = await this.saveEventId(
+                { ...game, discordEventId },
+                () =>
+                    this.app.repository.games.updateOne(
+                        (eb) =>
+                            eb.and([
+                                eb("id", "=", game.id),
+                                eb("status", "!=", GameStatus.Cancelled),
+                            ]),
+                        { discordEventId },
+                    ),
             );
 
+            // The game is scheduled either way; the tick retries the event.
+            if (saved === undefined) return game;
             if (!saved) {
                 await this.events.cancel({ ...game, discordEventId });
                 return (
@@ -1459,7 +1533,8 @@ export class GameService {
             serializeModesForUpdate({ modes }),
         );
         if (!updated) return null;
-        this.publishCurrent(updated, seq);
+        // Awaited: `stop()` rebinds from `current` - see `publishCurrent`.
+        await this.publishCurrent(updated, seq);
 
         const released =
             (await this.app.modes?.stop(
@@ -1611,7 +1686,8 @@ export class GameService {
                 serializeModesForUpdate({ modes }),
             );
             if (!updated) return null;
-            this.publishCurrent(updated, seq);
+            // Awaited: `resume()` rebinds from `current` - see `publishCurrent`.
+            await this.publishCurrent(updated, seq);
 
             this.app.modes?.resume(id);
 
@@ -1793,9 +1869,14 @@ export class GameService {
      * "issued later", which is the only order this can know. A write whose
      * result is refused here is not lost - the row holds it, and the next read
      * or write of `current` carries it.
+     *
+     * Resolves once `current` carries this write, re-read included. Most
+     * callers need not wait; one that acts on `current` straight after - a
+     * mode switch rebinding `ModeService` from it - must, or it acts on the
+     * row the refused write was meant to replace.
      */
-    private publishCurrent(updated: MongoGame, seq: number) {
-        if (updated.id !== this.current.id) return;
+    private publishCurrent(updated: MongoGame, seq: number): Promise<void> {
+        if (updated.id !== this.current.id) return Promise.resolve();
 
         /* Refused, but not dropped: issue order is not commit order, so the
          * refused row may be the one that committed last and carry a change
@@ -1806,10 +1887,7 @@ export class GameService {
         const overlapped = this.ticketsAt.get(seq) !== this.publishCount;
         this.ticketsAt.delete(seq);
 
-        if (seq <= this.publishedSeq) {
-            void this.republishCurrent(updated.id);
-            return;
-        }
+        if (seq <= this.publishedSeq) return this.republishCurrent(updated.id);
 
         this.publishedSeq = seq;
         this.publishCount++;
@@ -1819,7 +1897,9 @@ export class GameService {
          * that committed first, so its row lacks the earlier write's change
          * and, arriving last, overwrote a row that had both. Another row was
          * published while this write was in flight, so read the row back. */
-        if (overlapped) void this.republishCurrent(updated.id);
+        if (overlapped) return this.republishCurrent(updated.id);
+
+        return Promise.resolve();
     }
 
     /** Re-reads the current row and publishes it - see `publishCurrent`. */
@@ -1831,9 +1911,18 @@ export class GameService {
             this.ticketsAt.delete(seq);
 
             if (row && seq > this.publishedSeq && row.id === this.current.id) {
+                const before = JSON.stringify(this.current.modes ?? []);
+
                 this.publishedSeq = seq;
                 this.publishCount++;
                 this.current = this.withUnsavedWindow(row);
+
+                /* `ModeService` rebinds only when told to or when the season
+                 * changes, so a re-read that brings a mode switch back - the
+                 * one a refused publish lost - has to tell it, or a disabled
+                 * mode stays bound and keeps painting. */
+                if (JSON.stringify(this.current.modes ?? []) !== before)
+                    this.app.modes?.reload();
             }
         } catch (err) {
             this.app.log.warn(
@@ -1867,7 +1956,12 @@ export class GameService {
      */
     private claimCurrent(document: MongoGame) {
         this.publishedSeq = this.nextWriteSeq();
-        this.current = document;
+        /* Through the window debt like every other assignment. A start ends
+         * by claiming the row its `recording` save returned, and an expansion
+         * landing while that save was out has already moved the canvas - the
+         * row is from before it, so taken as-is it put the old size back on
+         * `current` and broadcast it to every client. */
+        this.current = this.withUnsavedWindow(document);
     }
 
     private async save(id: bigint, changes: Partial<MongoGame>) {
@@ -1922,6 +2016,7 @@ export class GameService {
             endsAt: null,
             startedAt: now,
             endedAt: null,
+            territoryRules: { ...config.territories },
             tagsEnabled: config.game.tagsEnabled,
             /* A bootstrapped season runs plain. Modes are a per-season choice
              * an admin makes, and there is nobody to have made it here. */
@@ -1929,6 +2024,7 @@ export class GameService {
             statsComputedAt: null,
             statsStartedAt: null,
             statsError: null,
+            territoriesComputedAt: null,
             recording: null,
             discordEventId: null,
         };
@@ -1936,6 +2032,7 @@ export class GameService {
         await this.app.repository.games.insertOne({
             ...game,
             modes: toJsonb(game.modes),
+            territoryRules: toJsonb(game.territoryRules),
         });
 
         this.app.log.info({ game: game.id.toString() }, "game.bootstrapped");

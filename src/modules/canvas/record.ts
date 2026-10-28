@@ -2124,6 +2124,24 @@ export class RecordingService {
         // Before the checksum - see `writable`.
         this.finalizing = true;
 
+        try {
+            /* The caller's flush cleared `changes` before its write awaited,
+             * and `writable` was still true throughout it - so a placement
+             * accepted meanwhile is on the canvas and in no delta. Flushed
+             * again here, now that nothing new can be accepted, or the
+             * checksum would cover a pixel the file never records. The caller
+             * holds the canvas lock, which is what `flush()` assumes.
+             *
+             * A resize whose chunk failed is owed too: only `writeDelta` pays
+             * that debt, and a season ending with nothing left to flush would
+             * seal a file whose last window is the one before it. */
+            await this.canvas.flush();
+            if (this.windowUnwritten) await this.writeWindow();
+        } catch (err) {
+            this.finalizing = false;
+            throw err;
+        }
+
         const timestamp = Date.now();
         const checksum = this.canvas.checksum();
 

@@ -43,8 +43,8 @@ function makeApp(expired: MongoBan[], banned: bigint | null) {
         repository: {
             sessions: {
                 findMany: async () => [...sessions].map((id) => ({ id })),
-                deleteOne: async ({ id }: { id: bigint }) =>
-                    sessions.delete(id),
+                deleteUnlessBanned: async (id: bigint) =>
+                    current === null && sessions.delete(id),
             },
             bans: {
                 expired: async () => expired,

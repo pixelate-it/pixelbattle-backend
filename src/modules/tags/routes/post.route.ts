@@ -10,6 +10,7 @@ import { config } from "@core/config";
 import { isDuplicateKeyError } from "@core/database";
 import { UserRole } from "@modules/users";
 import { TagJoinMode } from "../entity";
+import { assertTransferOpen } from "../service";
 import { COLOR_SCHEMA, JOIN_MODE_SCHEMA, NAME_SCHEMA } from "../types";
 import { serializeTag } from "./serialize";
 import { limit } from "@core/rate-limit";
@@ -67,6 +68,11 @@ export const post: RouteOptions<
 
         // Founding is joining; an explicit leave first keeps that unsurprising.
         if (user.tag !== null) throw new AlreadyInTagError();
+
+        /* Founding is joining a tag nobody has played for yet, so after the
+         * window it is the same move as any other - and the cheapest way
+         * round the window if it were not checked here. */
+        await assertTransferOpen(request.server, user.id, null);
 
         /* Before the cooldown, deliberately. Both refusals can be true at once,
          * and the cooldown's answer - "try again in a week" - sends someone

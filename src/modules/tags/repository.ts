@@ -59,6 +59,22 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
         return tag && tag.disbandedAt === null ? tag : null;
     }
 
+    /**
+     * Every tag dissolved at or after `since`, with when.
+     *
+     * The territories' standing rule: a tag stops holding sectors the moment
+     * it is disbanded. Only a tag disbanded during a season can have pixels
+     * in it - nobody can paint under one that was already gone - so this is
+     * bounded by one season's disbands rather than the table's history.
+     */
+    async disbandedSince(since: Date): Promise<Map<bigint, number>> {
+        const rows = await this.findMany((eb) =>
+            eb("disbandedAt", ">=", since),
+        );
+
+        return new Map(rows.map((tag) => [tag.id, tag.disbandedAt!.getTime()]));
+    }
+
     /** The live tag this user administers, if any. */
     async findOwnedBy(owner: bigint) {
         return this.findOne({ owner, disbandedAt: null });
@@ -310,8 +326,31 @@ export class TagRepository extends BaseRepository<Database, "tags", "id"> {
         return this.settleWrite(result, issuedAt);
     }
 
-    /** Overwrites the cached count with a freshly measured one. */
-    async syncMembers(id: bigint, memberCount: number) {
-        return this.updateOne({ id }, { memberCount });
+    /**
+     * Sets the cached count to the live one, measured in the same statement.
+     * A count read beforehand and written back lost any join or leave that
+     * committed in between, and put a non-zero count back on a tag `disband`
+     * had just pinned at 0.
+     */
+    async syncMembers(id: bigint) {
+        const issuedAt = this.writeWatermark();
+
+        const result = await this.db
+            .updateTable("tags")
+            .set((eb) => ({
+                memberCount: eb
+                    .selectFrom("users")
+                    .select((count) => count.fn.countAll<number>().as("n"))
+                    .where("users.tag", "=", id),
+            }))
+            .where("id", "=", id)
+            .where("disbandedAt", "is", null)
+            .returningAll()
+            .executeTakeFirst();
+
+        if (!result) return null;
+
+        // As in `bumpMembers`.
+        return this.settleWrite(result, issuedAt);
     }
 }

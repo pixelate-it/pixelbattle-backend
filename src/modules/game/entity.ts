@@ -31,6 +31,32 @@ export enum GameStatus {
     Cancelled = 3,
 }
 
+/** The knobs a season's territories are played by - see `TerritoryLedger`. */
+export interface TerritoryRules {
+    /** Side of a square sector, in pixels. */
+    sectorSize: number;
+
+    /**
+     * How long a pixel has to stand before it counts towards its tag.
+     *
+     * This is the whole difference between holding a sector and raiding one:
+     * a flood that is painted over within this long never counts at all, and
+     * a raid has to be defended for this long before it takes anything. It
+     * also stands in for a siege timer, which is why there is none.
+     */
+    maturityMs: number;
+
+    /** Share of a sector's area (inside the canvas) a tag needs to hold it. */
+    holdShare: number;
+
+    /**
+     * How often `sample` is meant to run, which also sets the instants it
+     * runs at. Weighs a sample's score, so a season's total means the same
+     * thing whatever the period.
+     */
+    sampleMs: number;
+}
+
 /** One mode a season runs, with its settings already merged onto defaults. */
 export interface GameModeConfig {
     id: ModeId;
@@ -134,6 +160,17 @@ export interface MongoGame {
     tagsEnabled: boolean;
 
     /**
+     * The territory rules this season is played by, fixed when the game is
+     * created from the `TERRITORY_*` config and never written again.
+     *
+     * Every ledger for the season - live, a boot's replay, the season-end
+     * aggregation - is built from these and nothing else, so a tunable
+     * changed mid-season cannot re-score what was already paid. See
+     * migration 010 and `rulesFor`.
+     */
+    territoryRules: TerritoryRules;
+
+    /**
      * Modes this season runs, or empty for a plain pixel battle.
      *
      * A set, not a sequence: the order modes apply in comes from the registry,
@@ -161,6 +198,17 @@ export interface MongoGame {
 
     /** Why aggregation was abandoned, when it can never succeed. */
     statsError: string | null;
+
+    /**
+     * When the aggregation job stored this season's territories, or null
+     * while it has not - including for good: a season without the tag war,
+     * one aggregated before territories existed, or one whose territory
+     * replay failed. Separate from `statsComputedAt` because each of those
+     * has player stats and no territory rows, which is otherwise
+     * indistinguishable from a season in which nobody held anything. See
+     * migration 010.
+     */
+    territoriesComputedAt: Date | null;
 
     /** Basename of the .mltn recording this game owns. */
     recording: string | null;

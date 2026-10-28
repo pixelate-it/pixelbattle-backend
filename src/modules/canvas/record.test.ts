@@ -1608,6 +1608,68 @@ describe("RecordingService.finalize", () => {
         expect(recording.writable).toBe(true);
     });
 
+    /* `end()` flushes and then seals, and the flush clears `changes` before
+     * its write awaits - with `writable` still true, so a placement can land
+     * in between. Sealed without a second flush, that pixel was in the
+     * footer's checksum and in no delta, and gone after the next restart. */
+    test("a placement made during the last flush is recorded before the footer", async () => {
+        const canvas = makeCanvas(4, 4);
+        const recording = await attach(canvas);
+
+        canvas.setPixel({ x: 0, y: 0, color: 0xff0000, author: 7n, tag: null });
+        const flushing = canvas.flush();
+
+        expect(recording.writable).toBe(true);
+        canvas.setPixel({ x: 1, y: 1, color: 0x00ff00, author: 8n, tag: null });
+
+        await flushing;
+
+        const filename = recording.filename!;
+        await recording.finalize();
+
+        const decoded = await chunks(dir, filename);
+        const footer = decoded.at(-1)!.footer!;
+
+        expect(decoded.filter((chunk) => chunk.delta)).toHaveLength(2);
+        expect(footer.totalPixelsPlaced!.toString()).toBe("2");
+
+        const replayed = makeCanvas(4, 4);
+        await attach(replayed);
+
+        expect(replayed.checksum()).toBe(canvas.checksum());
+    });
+
+    /* Only a delta pays a failed resize's debt, so a season that ended with
+     * nothing left to flush sealed a file whose last window was the old one. */
+    test("a resize that failed to write is written before the footer", async () => {
+        const canvas = makeCanvas(2, 2);
+        const recording = await attach(canvas);
+
+        canvas.resize(4, 4, "bottom-right");
+
+        const file = (
+            recording as unknown as {
+                file: { write(...args: unknown[]): Promise<unknown> };
+            }
+        ).file;
+        const realWrite = file.write.bind(file);
+        file.write = () => {
+            file.write = realWrite;
+            return Promise.reject(new Error("input/output error"));
+        };
+
+        await expect(recording.writeResize()).rejects.toThrow();
+
+        const filename = recording.filename!;
+        await recording.finalize();
+
+        const decoded = await chunks(dir, filename);
+
+        expect(decoded.at(-2)!.resize!.width).toBe(4);
+        expect(decoded.at(-2)!.resize!.minX).toBe(-2);
+        expect(decoded.at(-1)!.footer).toBeTruthy();
+    });
+
     test("close() leaves no footer, so a restart can carry on", async () => {
         const canvas = makeCanvas(4, 4);
         const recording = await attach(canvas);

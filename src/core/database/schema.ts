@@ -4,12 +4,20 @@ import type { ColumnType } from "kysely";
 import type { MongoUser } from "@modules/users/entity";
 import type { MongoBan } from "@modules/bans/entity";
 import type { MongoSession } from "@modules/auth/entity";
-import type { GameModeConfig, MongoGame } from "@modules/game/entity";
+import type {
+    GameModeConfig,
+    MongoGame,
+    TerritoryRules,
+} from "@modules/game/entity";
 import type { MongoTag, MongoTagRequest } from "@modules/tags/entity";
 import type {
     MongoUserSeasonStats,
     MongoUserStats,
 } from "@modules/stats/entity";
+import type {
+    MongoTerritorySeason,
+    MongoTerritorySector,
+} from "@modules/territories/entity";
 
 /**
  * The Postgres side of the schema, filled in one table per module during the
@@ -40,6 +48,8 @@ export interface Database {
     tag_requests: TagRequestsTable;
     user_season_stats: UserSeasonStatsTable;
     user_stats: UserStatsTable;
+    territory_seasons: TerritorySeasonsTable;
+    territory_sectors: TerritorySectorsTable;
 }
 
 /**
@@ -117,8 +127,11 @@ export type SessionsTable = MongoSession;
  * until its event exists, so a `sparse` index still collided on the second
  * one).
  */
-export type GamesTable = Omit<MongoGame, "modes"> & {
+export type GamesTable = Omit<MongoGame, "modes" | "territoryRules"> & {
     modes: ColumnType<GameModeConfig[], string, string>;
+    /* Written once, at insert: `never` on update makes re-pinning a running
+     * season's rules a type error rather than a review finding. */
+    territoryRules: ColumnType<TerritoryRules, string, never>;
 };
 
 /**
@@ -167,3 +180,12 @@ export type UserSeasonStatsTable = Omit<MongoUserSeasonStats, "behavior"> & {
  * on. See `MongoUserStats`'s own doc comment.
  */
 export type UserStatsTable = MongoUserStats;
+
+/**
+ * `score` is `double precision`, which `pg` hands back as a JS number - unlike
+ * `numeric`, it is not a decimal string, and nothing here needs more than a
+ * double's precision for a sum of square roots.
+ */
+export type TerritorySeasonsTable = MongoTerritorySeason;
+
+export type TerritorySectorsTable = MongoTerritorySector;

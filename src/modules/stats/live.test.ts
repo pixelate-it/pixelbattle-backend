@@ -1,10 +1,18 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+    afterEach,
+    beforeEach,
+    describe,
+    expect,
+    setSystemTime,
+    test,
+} from "bun:test";
 import { mkdtemp, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import Long from "long";
 import { RecordingChunk } from "@proto";
 import { config } from "@core/config";
+import { pack } from "@modules/canvas";
 import { LiveStats } from "./live";
 
 const AT = 1_700_000_000_000;
@@ -511,5 +519,273 @@ describe("LiveStats.seed", () => {
          * colour made it through - the documented overwrite, not a merge. */
         expect(stats.behaviorFor(ALICE)!.colorEntropy).toBeCloseTo(0, 10);
         expect(stats.behaviorFor(ALICE)!.distinctColors).toBe(1);
+    });
+
+    /* The canvas only knows surviving pixels: Alice's last placement, under
+     * tag 8, was painted over, and an older pixel under tag 7 survived. The
+     * replay knows better and has to win - by time, not by who came first. */
+    test("lets the replay correct who played for whom by time", async () => {
+        const later = (tag: string) => ({
+            x: 1,
+            y: 0,
+            color: 0x112233,
+            author: Long.fromBigInt(ALICE),
+            tag: Long.fromString(tag),
+        });
+        const name = await writeRecording("1.mltn", [
+            { at: AT + 5_000, changes: [later("8")] },
+        ]);
+
+        const stats = new LiveStats();
+        const seeding = stats.seed(1n, name, {
+            width: 4,
+            height: 4,
+            minX: 0,
+            minY: 0,
+        });
+
+        stats.rebuildFrom(
+            new Map([
+                [
+                    pack(0, 0),
+                    { x: 0, y: 0, author: ALICE, tag: 7n, placedAt: AT },
+                ],
+            ]),
+            AT,
+        );
+        expect(stats.lastTagOf(ALICE)).toBe(7n);
+
+        await seeding;
+        expect(stats.lastTagOf(ALICE)).toBe(8n);
+    });
+
+    /* The replay pays every sample instant before the live sampler's first,
+     * so the scores a restart would otherwise lose come back. */
+    test("restores territory scores earned before the restart", async () => {
+        const period = config.territories.sampleMs;
+        const now = AT + 30 * 60_000;
+        setSystemTime(new Date(now));
+
+        try {
+            const tag = Long.fromString("7");
+            // Five of the 16 pixels the 4x4 canvas leaves of sector (0, 0).
+            const changes = [0, 1, 2, 3, 4].map((i) => ({
+                x: i % 4,
+                y: Math.floor(i / 4),
+                color: 0x112233,
+                author: Long.fromBigInt(ALICE),
+                tag,
+            }));
+            const name = await writeRecording("1.mltn", [{ at: AT, changes }]);
+
+            const stats = new LiveStats();
+            await stats.seed(1n, name, {
+                width: 4,
+                height: 4,
+                minX: 0,
+                minY: 0,
+            });
+
+            /* Held from the first instant the pixels had matured at, up to
+             * (not including) the first one the live sampler takes. */
+            const first =
+                Math.ceil((AT + config.territories.maturityMs) / period) *
+                period;
+            const last = Math.ceil(now / period) * period;
+            const samples = (last - first) / period;
+
+            expect(stats.territory.scoreboard().get(7n)!.score).toBeCloseTo(
+                samples * (period / 60_000),
+                10,
+            );
+        } finally {
+            setSystemTime();
+        }
+    });
+
+    /* As in the aggregation: a territory bug costs the scores from before
+     * the boot, not the placement counts and signals the same replay rebuilds. */
+    test("a failing territory replay does not cost the rest of the seed", async () => {
+        setSystemTime(new Date(AT + 30 * 60_000));
+
+        try {
+            const changes = [0, 1, 2, 3].map((x) => ({
+                ...px(x, ALICE),
+                tag: Long.fromString("7"),
+            }));
+            const name = await writeRecording("1.mltn", [{ at: AT, changes }]);
+
+            const stats = new LiveStats();
+            const failures: unknown[] = [];
+            stats.tagActive = () => {
+                throw new Error("territory bug");
+            };
+            stats.territoryFailed = (err) => failures.push(err);
+
+            await stats.seed(1n, name, {
+                width: 4,
+                height: 4,
+                minX: 0,
+                minY: 0,
+            });
+
+            expect(failures).toHaveLength(1);
+            // Four placements: three chances to repeat a colour.
+            expect(stats.behaviorFor(ALICE)!.runOpportunities).toBe(3);
+            expect(stats.territory.scoreboard().size).toBe(0);
+        } finally {
+            setSystemTime();
+        }
+    });
+});
+
+describe("LiveStats territories", () => {
+    const period = config.territories.sampleMs;
+    const window = { minX: 0, minY: 0, width: 4, height: 4 };
+
+    /** A ledger holding sector (0, 0) for tag 7 with pixels of no known time. */
+    function holding(stats: LiveStats) {
+        for (let i = 0; i < 5; i++) {
+            const x = i % 4;
+            const y = Math.floor(i / 4);
+            stats.territory.write(pack(x, y), undefined, {
+                x,
+                y,
+                author: ALICE,
+                tag: 7n,
+                placedAt: null,
+            });
+        }
+    }
+
+    afterEach(() => setSystemTime());
+
+    test("takes every instant that has come, and only those", () => {
+        setSystemTime(new Date(AT));
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 4);
+        holding(stats);
+
+        const first = Math.ceil(AT / period) * period;
+        stats.sampleTerritories(window, first + 2 * period);
+        stats.sampleTerritories(window, first + 2 * period + 1);
+
+        expect(stats.territory.scoreboard().get(7n)!.score).toBeCloseTo(
+            3 * (period / 60_000),
+            10,
+        );
+    });
+
+    test("does not pay a long stall instant by instant", () => {
+        setSystemTime(new Date(AT));
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 4);
+        holding(stats);
+
+        stats.sampleTerritories(window, AT + 1000 * period);
+
+        expect(stats.territory.scoreboard().get(7n)!.score).toBeCloseTo(
+            period / 60_000,
+            10,
+        );
+    });
+
+    test("remembers the tag a player last painted under, not a mode's", () => {
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 4);
+
+        const meta = (author: bigint, tag: bigint | null) => ({
+            x: 0,
+            y: 0,
+            author,
+            tag,
+            placedAt: AT,
+        });
+
+        stats.noteWrite(pack(0, 0), undefined, meta(ALICE, 7n));
+        stats.noteWrite(pack(0, 0), meta(ALICE, 7n), meta(ALICE, 8n));
+        // Untagged since: still counted as having played for 8.
+        stats.noteWrite(pack(0, 0), meta(ALICE, 8n), meta(ALICE, null));
+        stats.noteWrite(pack(1, 0), undefined, meta(INFECTION, 9n));
+
+        expect(stats.lastTagOf(ALICE)).toBe(8n);
+        expect(stats.lastTagOf(INFECTION)).toBeNull();
+        expect(stats.lastTagOf(BOB)).toBeNull();
+    });
+
+    /* A rollback restoring Alice's older pixel is not Alice playing for her
+     * old tag again. */
+    test("a restore does not change who played for whom", () => {
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 4);
+
+        const meta = (tag: bigint) => ({
+            x: 0,
+            y: 0,
+            author: ALICE,
+            tag,
+            placedAt: AT,
+        });
+
+        stats.noteWrite(pack(0, 0), undefined, meta(8n), true);
+        stats.noteWrite(pack(0, 0), meta(8n), meta(7n), false);
+
+        expect(stats.lastTagOf(ALICE)).toBe(8n);
+    });
+
+    /* A rollback with no compaction restores through `setPixel`, so the hook
+     * reads it as a placement - at the pixel's own, older time. */
+    test("an older pixel written as a placement does not change who played for whom", () => {
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 4);
+
+        const meta = (tag: bigint, placedAt: number) => ({
+            x: 0,
+            y: 0,
+            author: ALICE,
+            tag,
+            placedAt,
+        });
+
+        stats.noteWrite(pack(0, 0), undefined, meta(8n, AT), true);
+        stats.noteWrite(pack(0, 0), meta(8n, AT), meta(7n, AT - 60_000), true);
+
+        expect(stats.lastTagOf(ALICE)).toBe(8n);
+    });
+
+    /* Map order is insertion order, not time: the rebuild has to pick by the
+     * newest surviving pixel. */
+    test("rebuilds who played for whom by the newest pixel", () => {
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 4);
+
+        const pixels = new Map([
+            [pack(0, 0), { x: 0, y: 0, author: ALICE, tag: 8n, placedAt: AT }],
+            [
+                pack(1, 0),
+                { x: 1, y: 0, author: ALICE, tag: 7n, placedAt: AT - 1 },
+            ],
+        ]);
+
+        stats.rebuildFrom(pixels, AT);
+        expect(stats.lastTagOf(ALICE)).toBe(8n);
+    });
+
+    test("a failed season start puts the old ledger back", () => {
+        const stats = new LiveStats();
+        stats.reset(1n, 4, 4);
+        holding(stats);
+        stats.sampleTerritories(window, Date.now() + period);
+
+        const before = stats.territory;
+        const snapshot = stats.capture();
+
+        stats.reset(2n, 8, 8);
+        expect(stats.territory).not.toBe(before);
+        expect(stats.territory.scoreboard().size).toBe(0);
+
+        stats.restore(snapshot);
+        expect(stats.territory).toBe(before);
+        expect(stats.territory.holderOf(0, 0)).toBe(7n);
     });
 });

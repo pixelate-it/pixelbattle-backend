@@ -1,5 +1,5 @@
 import { orderBy } from "es-toolkit";
-import type { CanvasService } from "@modules/canvas";
+import type { CanvasService, PixelMeta } from "@modules/canvas";
 import {
     pack,
     pixelPlacedAt,
@@ -8,6 +8,18 @@ import {
 } from "@modules/canvas";
 import { unpackX, unpackY } from "@modules/canvas";
 import { isSystemAuthor } from "@modules/modes";
+import {
+    configuredRules,
+    notePlayedAt,
+    TerritoryLedger,
+    TerritoryReplay,
+    territoryTag,
+    type PlayedFor,
+    type SectorChange,
+    type TerritoryRules,
+    type TerritoryStanding,
+    type TerritoryWindow,
+} from "@modules/territories";
 import {
     colorEntropy,
     emptyBehavior,
@@ -63,6 +75,9 @@ export interface LiveSnapshot {
     game: bigint | null;
     heat: HeatmapSnapshot;
     seeding: Promise<void> | null;
+    territory: TerritoryLedger;
+    nextSample: number;
+    playedFor: Map<bigint, PlayedFor>;
 }
 
 /** What one `seed()` replay rebuilt, before it is folded into the live maps. */
@@ -73,6 +88,21 @@ interface SeedResult {
     behavior: Map<bigint, BehaviorAccumulator>;
     ownership: Map<number, PixelOwnership>;
     heat: Heatmap;
+    /* Null when the territory replay failed - see `territoryFailed`. */
+    territory: TerritoryLedger | null;
+    playedFor: ReadonlyMap<bigint, PlayedFor>;
+}
+
+/* How far behind its instants the territory sampler may fall before it stops
+ * catching up one by one - a stalled process pays nobody for the stall, and a
+ * burst of back-to-back samples would pay the stall's holders for all of it. */
+const MAX_SAMPLE_CATCH_UP = 10;
+
+/* The first sample instant at or after `at`. `period` is the season's own
+ * `sampleMs`: the configured one put the live samples on other instants than
+ * the replays take, once the config had changed since the season began. */
+function sampleInstant(at: number, period: number) {
+    return Math.ceil(at / period) * period;
 }
 
 export interface LiveStanding {
@@ -219,6 +249,51 @@ export class LiveStats {
 
     /** Per-pixel placement counts for the running season. */
     public readonly heat = new Heatmap();
+
+    /**
+     * Who holds which sector this season - plans/territories-plan.md.
+     *
+     * Fed every canvas write through `CanvasService.onWrite`, so unlike the
+     * rest of this class it does not depend on anyone remembering to call it
+     * from the right places. Replaced, not cleared, by `reset`, so a
+     * `capture` keeps the old season's for `restore`.
+     */
+    public territory = new TerritoryLedger(configuredRules(), territoryTag);
+
+    /** The next sample instant the live season has not taken yet. */
+    private nextSample = sampleInstant(
+        Date.now(),
+        this.territory.rules.sampleMs,
+    );
+
+    /**
+     * The tag each player last placed a pixel under this season - what the
+     * tags' transfer window is judged against (`assertTransferOpen`).
+     *
+     * Heard through `noteWrite` like the ledger, so it covers every placement
+     * however it arrived; rebuilt from the canvas at boot and corrected by
+     * `seed()`'s replay, which sees the overwritten pixels too. Each entry
+     * keeps when it was painted, because the two boot sources only agree on
+     * who played last when compared by time: the canvas knows only the
+     * surviving pixels, so it can name a tag the player has since left.
+     */
+    private playedFor = new Map<bigint, PlayedFor>();
+
+    /**
+     * Whether a tag may hold sectors at an instant - in practice, whether it
+     * had been disbanded by then. Kept current by `StatsService`, which can
+     * reach the database; read by the live sampler and by `seed()`'s replay
+     * alike, so a restart cannot hand a dead tag back what it held.
+     */
+    public tagActive: TerritoryStanding = () => true;
+
+    /**
+     * Told when `seed()`'s territory replay throws. The replay then goes on
+     * without it, as the aggregation does: a territory bug costs the scores
+     * paid before the boot, not the placement counts, the SPRT signals and
+     * the heat map the same replay rebuilds. Set by `StatsService` to log.
+     */
+    public territoryFailed: (err: unknown) => void = () => {};
 
     /** Which game the counts belong to, so a season change cannot go unnoticed. */
     private game: bigint | null = null;
@@ -461,6 +536,9 @@ export class LiveStats {
             game: this.game,
             heat: this.heat.capture(),
             seeding: this.seeding,
+            territory: this.territory,
+            nextSample: this.nextSample,
+            playedFor: this.playedFor,
         };
     }
 
@@ -478,6 +556,11 @@ export class LiveStats {
          * promise is right to skip. */
         this.seeding = snapshot.seeding;
         this.heat.restore(snapshot.heat);
+        /* Matches the canvas `restoreSnapshot` has just put back, since no
+         * write reaches a ledger once `reset` has swapped it out. */
+        this.territory = snapshot.territory;
+        this.nextSample = snapshot.nextSample;
+        this.playedFor = snapshot.playedFor;
 
         if (this.orphan && this.orphan.game === snapshot.game) {
             this.merge(this.orphan);
@@ -509,6 +592,9 @@ export class LiveStats {
         height = 0,
         minX = 0,
         minY = 0,
+        /* The season's own territory rules - `rulesFor(game)`. Defaulted to
+         * the deployment's for the callers that have no game to hand. */
+        rules: TerritoryRules = configuredRules(),
     ) {
         this.placed = new Map();
         this.firstAt = new Map();
@@ -518,6 +604,128 @@ export class LiveStats {
         this.seeding = null;
         this.orphan = null;
         this.heat.reset(width, height, minX, minY);
+        this.territory = new TerritoryLedger(rules, territoryTag);
+        this.nextSample = sampleInstant(Date.now(), rules.sampleMs);
+        this.playedFor = new Map();
+    }
+
+    /**
+     * One pixel changed on the canvas - see `CanvasService.onWrite`. Feeds
+     * the territory ledger and the record of who played for which tag.
+     *
+     * Only a placement says who played for whom: a rollback restoring a
+     * victim's older pixel would otherwise put their old tag back as the one
+     * they last played for, after they had moved on.
+     */
+    public noteWrite(
+        key: number,
+        prev: PixelMeta | undefined,
+        next: PixelMeta | undefined,
+        placed = true,
+    ) {
+        this.territory.write(key, prev, next);
+
+        if (next && placed) this.notePlayed(next);
+    }
+
+    /** The tag `user` last placed a pixel under this season, if any. */
+    public lastTagOf(user: bigint): bigint | null {
+        return this.playedFor.get(user)?.tag ?? null;
+    }
+
+    /**
+     * Counts a whole canvas into the territory ledger and the played-for
+     * record, for a boot - see `StatsService.rebuildTerritory`.
+     */
+    public rebuildFrom(pixels: Map<number, PixelMeta>, at = Date.now()) {
+        this.territory.rebuild(pixels, at);
+
+        /* By each player's newest surviving pixel, not by Map order, which
+         * is insertion order and says nothing about time. `seed()`'s replay
+         * then wins wherever it knows of a later placement. */
+        for (const meta of pixels.values()) {
+            const tag = territoryTag(meta);
+            if (tag === null || meta.author === null) continue;
+
+            notePlayedAt(this.playedFor, meta.author, tag, meta.placedAt);
+        }
+    }
+
+    /* Through `territoryTag`, so a mode's pixel names nobody and an untagged
+     * one leaves the last tag standing. Ordered by time like every other
+     * caller: a live placement is the newest thing there is and wins anyway,
+     * but a rollback without a compaction restores a victim's older pixel
+     * through `setPixel` too, and an unconditional write put the tag they
+     * had since left back as the one they last played for. */
+    private notePlayed(meta: PixelMeta) {
+        const tag = territoryTag(meta);
+        if (tag !== null && meta.author !== null)
+            notePlayedAt(this.playedFor, meta.author, tag, meta.placedAt);
+    }
+
+    /** Whether a territory sample instant has come. */
+    public territoryDue(now = Date.now()) {
+        return this.nextSample <= now;
+    }
+
+    /**
+     * Takes every territory sample whose instant has come, against the canvas
+     * as it is now. Called often (see `StatsService`); a call with nothing
+     * due costs a comparison.
+     *
+     * @returns the sectors whose holder changed in any of them, each with the
+     * holder it ended on. One that changed and changed back within a single
+     * catch-up is still reported, with the holder it already had - harmless
+     * to a client applying it.
+     */
+    public sampleTerritories(
+        window: TerritoryWindow,
+        now = Date.now(),
+    ): SectorChange[] {
+        const period = this.territory.rules.sampleMs;
+        const changed = new Map<number, SectorChange>();
+
+        if (now - this.nextSample > MAX_SAMPLE_CATCH_UP * period)
+            this.nextSample = Math.floor(now / period) * period;
+
+        while (this.nextSample <= now) {
+            const instant = this.nextSample;
+
+            /* Before the sample, not after: an instant that throws is a bug
+             * that throws again, and left due it was retried - and logged -
+             * on every 2s poll for the rest of the season. */
+            this.nextSample += period;
+
+            this.territory.advance(instant);
+            for (const change of this.territory.sample(window, (tag) =>
+                this.tagActive(tag, instant),
+            ))
+                changed.set(pack(change.x, change.y), change);
+        }
+
+        return [...changed.values()];
+    }
+
+    /**
+     * Settles who holds what from the counts as they stand, paying nothing -
+     * for a finished season's map shown again after a restart. Everything on
+     * the canvas has long matured by then, so it is all counted.
+     *
+     * Standing is judged at the season's last sample instant before
+     * `endedAt`, the one the aggregation's stored map ends on - not "now": a
+     * tag disbanded after the season ended held its sectors to the end, and
+     * judged at the far future it lost them on this map alone.
+     */
+    public settleTerritories(window: TerritoryWindow, endedAt: number) {
+        const period = this.territory.rules.sampleMs;
+        const last = sampleInstant(endedAt, period) - period;
+
+        this.territory.advance(Infinity);
+        this.territory.sample(
+            window,
+            (tag) => this.tagActive(tag, last),
+            false,
+        );
     }
 
     /**
@@ -542,10 +750,11 @@ export class LiveStats {
          * well, a boot whose replay outlasted a flush counted those
          * placements and that heat window twice for the rest of the season. */
         end?: number,
+        rules: TerritoryRules = configuredRules(),
     ): Promise<void> {
         if (this.game === game && this.seeding) return this.seeding;
 
-        this.reset(game, size.width, size.height, size.minX, size.minY);
+        this.reset(game, size.width, size.height, size.minX, size.minY, rules);
 
         this.seeding = (async () => {
             /* Everything the replay rebuilds goes into structures of its own,
@@ -568,6 +777,18 @@ export class LiveStats {
             const heat = new Heatmap();
             heat.reset(size.width, size.height, size.minX, size.minY);
 
+            /* Pays every sample instant before the live sampler's first, and
+             * none after it - the two halves add up in `merge`. The ledger's
+             * sectors are thrown away: the live one was rebuilt from the
+             * canvas, which is already the end state of this replay and then
+             * some. */
+            let territory: TerritoryReplay | null = new TerritoryReplay(
+                rules,
+                territoryTag,
+                (tag, at) => this.tagActive(tag, at),
+            );
+            const sampledFrom = this.nextSample;
+
             for await (const event of readRecordingEvents(
                 recordingPath(filename),
                 end !== undefined ? { end } : undefined,
@@ -575,6 +796,16 @@ export class LiveStats {
                 /* Reset away, and no start in flight that could put this
                  * season back: nothing will ever read what this builds. */
                 if (this.game !== game && this.restorable !== game) return;
+
+                // Isolated like the aggregation's - see `territoryFailed`.
+                if (territory) {
+                    try {
+                        territory.apply(event);
+                    } catch (err) {
+                        territory = null;
+                        this.territoryFailed(err);
+                    }
+                }
 
                 if (event.type === "resize") {
                     heat.resize(
@@ -656,7 +887,25 @@ export class LiveStats {
                 }
             }
 
-            const result = { game, counts, firstAt, behavior, ownership, heat };
+            if (territory) {
+                try {
+                    territory.finish(sampledFrom);
+                } catch (err) {
+                    territory = null;
+                    this.territoryFailed(err);
+                }
+            }
+
+            const result: SeedResult = {
+                game,
+                counts,
+                firstAt,
+                behavior,
+                ownership,
+                heat,
+                territory: territory?.ledger ?? null,
+                playedFor: territory?.played ?? new Map(),
+            };
 
             /* Another season is live: a start reset this one away while the
              * replay ran. Parked rather than dropped while that start can
@@ -674,7 +923,23 @@ export class LiveStats {
     }
 
     /** Folds a finished replay into the live maps of its season. */
-    private merge({ counts, firstAt, behavior, ownership, heat }: SeedResult) {
+    private merge({
+        counts,
+        firstAt,
+        behavior,
+        ownership,
+        heat,
+        territory,
+        playedFor,
+    }: SeedResult) {
+        if (territory) this.territory.absorb(territory.scoreboard());
+
+        /* By time, not "fill the gaps": the boot's rebuild only saw surviving
+         * pixels, so where the replay knows of a later placement it is the
+         * truth - and anything placed live since the boot is later still. */
+        for (const [author, played] of playedFor)
+            notePlayedAt(this.playedFor, author, played.tag, played.at);
+
         /* The replay's are from before the boot, so earlier than anything
          * counted live meanwhile. */
         for (const [author, at] of firstAt) {

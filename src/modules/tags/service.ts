@@ -11,7 +11,11 @@ import {
     TagRequestPendingError,
     TagRequestResolvedError,
     TagTransferTargetError,
+    TransferWindowClosedError,
+    ApplicantTransferClosedError,
 } from "./errors";
+import { config } from "@core/config";
+import { GameStatus } from "@modules/game/entity";
 import { TagJoinMode, TagRequestStatus, type MongoTag } from "./entity";
 
 /**
@@ -28,6 +32,62 @@ import { TagJoinMode, TagRequestStatus, type MongoTag } from "./entity";
  * `GameService.start()` claims a game. A null return means the user moved
  * underneath us, never that the write silently did nothing.
  */
+
+/**
+ * When the running season's transfer window closes, or null when there is no
+ * window to enforce - between seasons, or in one without the tag war.
+ */
+export function transferClosesAt(app: FastifyInstance): number | null {
+    const game = app.game;
+
+    if (game.status !== GameStatus.Running || game.tagsEnabled === false)
+        return null;
+
+    const started = game.startedAt ?? game.startsAt;
+    return started.getTime() + config.tags.transferWindowMs;
+}
+
+/**
+ * Refuses a move into `target` (null: a tag about to be founded) once the
+ * transfer window has closed, for anyone who has already painted under a
+ * different tag this season.
+ *
+ * Judged by the tag they last *painted* under, not the one they are in: it is
+ * the playing that commits a player, and someone who joined and never placed
+ * a pixel has not been part of anybody's war. Going back to the tag they
+ * played for is always allowed.
+ *
+ * So is anything at all once that tag is disbanded: the team the player was
+ * committed to no longer exists, and without this its painters could join
+ * nothing for the rest of the season - the one tag allowed being one nobody
+ * can join - which also let an owner strand a whole roster by disbanding.
+ *
+ * Players with no pixel left on the canvas are only known once a boot's
+ * replay has merged; until then they read as never having played. That is
+ * seconds after a restart, and accepted.
+ *
+ * `applicant` is for an owner accepting `user`'s request: the refusal is
+ * worded for whoever asked, and that is not the player it is about.
+ */
+export async function assertTransferOpen(
+    app: FastifyInstance,
+    user: bigint,
+    target: bigint | null,
+    applicant = false,
+) {
+    const closesAt = transferClosesAt(app);
+    if (closesAt === null || Date.now() < closesAt) return;
+
+    const played = app.stats?.live.lastTagOf(user) ?? null;
+    if (played === null || played === target) return;
+
+    const tag = await app.repository.tags.findById(played);
+    if (!tag || tag.disbandedAt !== null) return;
+
+    throw applicant
+        ? new ApplicantTransferClosedError(closesAt, played)
+        : new TransferWindowClosedError(closesAt, played);
+}
 
 /** The live number of members, measured rather than cached. */
 export async function countMembers(app: FastifyInstance, tag: bigint) {
@@ -50,7 +110,7 @@ export async function reconcileMembers(app: FastifyInstance, tag: MongoTag) {
         "tag.member_count_drifted",
     );
 
-    return (await app.repository.tags.syncMembers(tag.id, memberCount)) ?? tag;
+    return (await app.repository.tags.syncMembers(tag.id)) ?? tag;
 }
 
 /** Puts a user straight into a tag. Callers enforce the join policy. */
@@ -82,6 +142,10 @@ export async function join(
     tag: MongoTag,
     user: bigint,
 ): Promise<boolean> {
+    /* For a request too, not only an instant join: a request the owner could
+     * never accept would only sit in their queue. */
+    await assertTransferOpen(app, user, tag.id);
+
     if (tag.joinMode === TagJoinMode.Public) {
         await addMember(app, tag.id, user);
         return true;
@@ -235,6 +299,16 @@ export async function acceptRequest(
     requestId: bigint,
     owner: bigint,
 ): Promise<boolean> {
+    /* Before the claim, so a refusal leaves the request pending for the owner
+     * to reject rather than resolving it as accepted with nobody moved. A
+     * read ahead of the claim, so not atomic with it: an accept checked just
+     * before the window closes can move the applicant just after. Accepted -
+     * the claim follows within a round trip or two, and nothing re-checks it
+     * (`join` is not on this path). */
+    const pending = await app.repository.tagRequests.findById(requestId);
+    if (pending && pending.tag === tag.id)
+        await assertTransferOpen(app, pending.user, tag.id, true);
+
     const claimed = await app.repository.tagRequests.resolve(
         tag.id,
         requestId,
