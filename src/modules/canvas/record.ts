@@ -1892,8 +1892,19 @@ export class RecordingService {
          * came after it. Deleted rather than rewritten, because a cache is
          * allowed to simply not be there - so deleting it too early costs
          * nothing if the swap then fails, and deleting it too late can cost a
-         * rolled-back canvas. */
-        await rm(this.recoverPath(filepath), { force: true }).catch(() => {});
+         * rolled-back canvas.
+         *
+         * So a delete that fails stops the compaction, the same as a failed
+         * link or rename below. `force` already answers a missing file, so
+         * what is left is a snapshot still sitting there - and swapping the
+         * file in beside it is the very window this ordering exists to
+         * close. */
+        try {
+            await rm(this.recoverPath(filepath), { force: true });
+        } catch (err) {
+            await rm(temporary, { force: true }).catch(() => {});
+            throw err;
+        }
 
         /* A hard link, not a rename, for the archive copy: it adds a second
          * name for the same content without ever touching `filepath` itself,

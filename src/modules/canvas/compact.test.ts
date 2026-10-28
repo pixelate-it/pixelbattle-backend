@@ -6,7 +6,7 @@ import {
     setSystemTime,
     test,
 } from "bun:test";
-import { mkdtemp, readdir, readFile, rm } from "fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
@@ -458,6 +458,48 @@ describe("rollback compaction", () => {
         } finally {
             config.recording.snapshotMs = previousSnapshotMs;
         }
+    });
+
+    /* A snapshot that cannot be deleted stops the swap. It used to be swallowed,
+     * and the rewrite went in beside a snapshot naming offsets in the old file
+     * - one that happened to land on a boundary in the new one restored the
+     * canvas from before the rollback. A non-empty directory under the
+     * snapshot's name is a delete `force` does not answer. */
+    test("leaves the file alone when the snapshot cannot be deleted", async () => {
+        const canvas = makeCanvas(8, 8);
+        recording = await RecordingService.create(canvas, logger, meta());
+        canvas.recording = recording;
+
+        await paint(canvas, NOW - 30 * 60_000, [
+            { x: 1, y: 1, color: 0x000000, author: BOT },
+        ]);
+
+        const filename = recording.filename!;
+        await mkdir(join(dir, `${filename}.recover`, "stuck"), {
+            recursive: true,
+        });
+
+        setSystemTime(new Date(NOW));
+
+        await expect(
+            revertPixels(
+                { canvas, ...RUNNING } as unknown as FastifyInstance,
+                BOT,
+                NOW - HOUR,
+                filename,
+                true,
+                { compact: true },
+            ),
+        ).rejects.toThrow();
+
+        expect(await placements(filename)).toEqual([
+            { x: 1, y: 1, author: BOT },
+        ]);
+        const names = await readdir(dir);
+        expect(names.some((name) => name.includes(".compacting."))).toBe(false);
+        expect(names.some((name) => name.includes(".pre-rollback-"))).toBe(
+            false,
+        );
     });
 
     /* The recording keeps being appended to afterwards, through a handle that
