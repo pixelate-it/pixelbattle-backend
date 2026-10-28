@@ -4,7 +4,7 @@ import { UserRole, type MongoUser } from "@modules/users";
 import { snowflake, webhook } from "@utils";
 import type { MongoBan } from "./entity";
 import { AlreadyBannedError } from "./errors";
-import { issueBan, liftBan } from "./issue";
+import { issueBan, liftBan, revokeUnenforced } from "./issue";
 
 /* `issueBan` posts to the moderation webhook, whose URL comes from `.env`. */
 beforeAll(() => {
@@ -176,6 +176,34 @@ describe("issueBan", () => {
         await ban();
 
         await expect(ban()).rejects.toBeInstanceOf(AlreadyBannedError);
+    });
+});
+
+describe("revokeUnenforced", () => {
+    test("revokes a live row nothing points at", async () => {
+        const { app, users, bans, ban } = makeApp();
+
+        const orphan = await ban();
+        users.set(PLAYER, { ...users.get(PLAYER)!, banned: null });
+
+        await revokeUnenforced(app, users.get(PLAYER)!, MODERATOR);
+
+        expect(bans.get(orphan.id)!.revokedAt).not.toBeNull();
+    });
+
+    /* An unban landing between another moderator's insert and their pointer
+     * write: revoking the row made that write fail, and the ban silently did
+     * not happen. */
+    test("leaves a young row with no pointer yet to its own moderator", async () => {
+        const { app, users, bans, fail, ban } = makeApp();
+        fail.freshIds = true;
+
+        const inFlight = await ban();
+        users.set(PLAYER, { ...users.get(PLAYER)!, banned: null });
+
+        await revokeUnenforced(app, users.get(PLAYER)!, MODERATOR);
+
+        expect(bans.get(inFlight.id)!.revokedAt).toBeNull();
     });
 });
 

@@ -133,6 +133,11 @@ export async function liftBan(
  * Revokes a live ban row nothing points at - what a lift whose revoke failed
  * leaves behind. A retried `DELETE /bans/:id` finds no pointer and would
  * otherwise answer 204 with the row still live.
+ *
+ * A young row is left alone, for the reason `createLiveBan` gives: it is as
+ * likely another moderator's ban between its insert and its pointer write.
+ * Revoked here, that ban's pointer write failed and its moderator was told
+ * "already banned" while the player went unbanned.
  */
 export async function revokeUnenforced(
     app: FastifyInstance,
@@ -145,6 +150,7 @@ export async function revokeUnenforced(
     });
 
     if (!live || live.id === player.banned) return;
+    if (Date.now() - createdAt(live.id).getTime() < POINTER_GRACE_MS) return;
 
     await revokeBan(app, live.id, revokedBy);
 }
