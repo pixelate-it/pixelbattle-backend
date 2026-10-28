@@ -2,6 +2,7 @@ import type { RouteOptions } from "fastify";
 import type { IncomingMessage, Server, ServerResponse } from "http";
 import { config } from "@core/config";
 import { isDuplicateKeyError } from "@core/database";
+import { EntityNotFoundError } from "@core/errors/api";
 import { TagNameTakenError, TagRenameCooldownError } from "../errors";
 import type { TagJoinMode } from "../entity";
 import {
@@ -97,10 +98,14 @@ export const patch: RouteOptions<
         }
 
         try {
+            /* Live as part of the write, as `disband` is: the read above can
+             * be a disband ago, and the write then renamed a dead tag, armed
+             * its cooldown and posted the change to the moderation channel. */
             const updated = await request.server.repository.tags.updateOne(
-                { id: tag.id },
+                { id: tag.id, disbandedAt: null },
                 request.body,
             );
+            if (!updated) throw new EntityNotFoundError("tag");
 
             // A moderator patching someone else's tag is an override worth a
             // record; the owner patching their own is routine and unlogged,
@@ -125,7 +130,7 @@ export const patch: RouteOptions<
                 }
             }
 
-            return response.code(200).send(serializeTag(updated ?? tag));
+            return response.code(200).send(serializeTag(updated));
         } catch (err) {
             /* The rename did not happen, so the cooldown it armed has to go
              * back the way it was - otherwise a name collision costs the owner
