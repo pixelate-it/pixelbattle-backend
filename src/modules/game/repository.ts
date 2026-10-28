@@ -25,19 +25,19 @@ export class GameRepository extends BaseRepository<Database, "games", "id"> {
      * Ordered by when seasons actually *finished*, not when they were
      * scheduled to begin - a long season that started first can easily end
      * last. `startsAt` only breaks ties, which is what migrated documents
-     * (no `endedAt`) fall back to.
+     * (no `endedAt`) fall back to - behind every season that has one, hence
+     * `nulls last`: Postgres sorts a null `desc` first, so a migrated season
+     * used to win over the one that actually finished last.
      */
     async findLastEnded() {
-        const [game] = await this.findMany(
-            { status: GameStatus.Ended },
-            {
-                orderBy: [
-                    ["endedAt", "desc"],
-                    ["startsAt", "desc"],
-                ],
-                limit: 1,
-            },
-        );
+        const game = await this.db
+            .selectFrom("games")
+            .selectAll()
+            .where("status", "=", GameStatus.Ended)
+            .orderBy("endedAt", (ob) => ob.desc().nullsLast())
+            .orderBy("startsAt", "desc")
+            .limit(1)
+            .executeTakeFirst();
 
         return game ?? null;
     }
