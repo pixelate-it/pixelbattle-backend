@@ -168,10 +168,27 @@ async function resolveUser(
         return { user: null, auth: null };
     }
 
+    // A well-signed token of another shape - see `bindUser`.
+    if (!auth.sub || !auth.sid) return { user: null, auth: null };
+
     /* Deliberately outside the try above: a repository failure here is a
      * real infrastructure problem, not a forged token, and must not be
-     * counted as one. */
-    const user = await app.repository.users.findById(BigInt(auth.sub));
+     * counted as one.
+     *
+     * The session is checked as `bindUser` checks it. Without it, an access
+     * token outliving its session - a logout, the reaper, a stolen copy -
+     * still connected as its player and took `clients.auth` from the real
+     * one with `DUPLICATE_SESSION`, as often as it liked, until it expired.
+     * `authorize()` refused its placements, but not the eviction. A ban is
+     * deliberately not checked: the banned player's socket is how
+     * `notifyBanChange` tells them the ban is over. */
+    const id = BigInt(auth.sub);
+    const [session, user] = await Promise.all([
+        app.repository.sessions.findById(BigInt(auth.sid)),
+        app.repository.users.findById(id),
+    ]);
+    if (!session || session.userId !== id) return { user: null, auth: null };
+
     return { user: user ?? null, auth };
 }
 
