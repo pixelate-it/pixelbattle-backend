@@ -98,7 +98,12 @@ export const heatmap: RouteOptions<
             });
         }
 
-        const png = await cached.value;
+        /* Held locally: `cached` is shared, and another request can replace it
+         * (or a failed render clear it) while this one awaits. Read back after
+         * the await, it labelled these bytes with another render's ETag - or
+         * was null, and answered 500. */
+        const entry = cached;
+        const png = await entry.value;
 
         /* The version is a genuine content tag, so a client polling for
          * changes gets a 304 instead of the whole image whenever the canvas
@@ -106,7 +111,7 @@ export const heatmap: RouteOptions<
         /* The season goes in it too. `version` counts up from 0 per process, so
          * after a restart a client holding `heat-5` from the previous season
          * would be told 304 for an image of a different one. */
-        const etag = `W/"heat-${cached.game}-${cached.version}"`;
+        const etag = `W/"heat-${entry.game}-${entry.version}"`;
 
         if (request.headers["if-none-match"] === etag) {
             return response.code(304).send();
