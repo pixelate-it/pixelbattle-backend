@@ -56,58 +56,100 @@ export class SeasonStatsRepository extends BaseRepository<
      * `id` is deliberately left out of the update set, mirroring Mongo's
      * `$setOnInsert` (the row's identity is minted once, on first insert,
      * and never touched again).
+     *
+     * One transaction, and a player the run no longer writes loses their row.
+     * The batches used to commit one by one, so a season given up on partway
+     * (`StatsService.abandon`) kept the batches before the failure, and was
+     * stamped computed: the season route served that half as the final
+     * leaderboard. And an upsert alone never removes anything, so a row a
+     * re-run stopped producing stayed in the leaderboard and in every lifetime
+     * rollup.
      */
     async writeSeason(
         game: bigint,
         rows: Omit<MongoUserSeasonStats, "id" | "game">[],
     ) {
-        for (const batch of chunk(rows, BATCH)) {
-            if (!batch.length) continue;
+        const touched = await this.db.transaction().execute(async (trx) => {
+            const ids: bigint[] = [];
 
-            const written = await this.db
-                .insertInto("user_season_stats")
-                .values(
-                    batch.map((row) => ({
-                        id: snowflake.generate(),
-                        game,
-                        user: row.user,
-                        placed: row.placed,
-                        survived: row.survived,
-                        firstAt: row.firstAt,
-                        lastAt: row.lastAt,
-                        tag: row.tag,
-                        rank: row.rank,
-                        achievements: row.achievements,
-                        behavior: toJsonbOrNull(row.behavior),
-                    })),
-                )
-                .onConflict((oc) =>
-                    oc.columns(["user", "game"]).doUpdateSet((eb) => ({
-                        placed: eb.ref("excluded.placed"),
-                        survived: eb.ref("excluded.survived"),
-                        firstAt: eb.ref("excluded.firstAt"),
-                        lastAt: eb.ref("excluded.lastAt"),
-                        tag: eb.ref("excluded.tag"),
-                        rank: eb.ref("excluded.rank"),
-                        achievements: eb.ref("excluded.achievements"),
-                        behavior: eb.ref("excluded.behavior"),
-                    })),
-                )
-                .returning(["id"])
-                .execute();
+            for (const batch of chunk(rows, BATCH)) {
+                if (!batch.length) continue;
 
-            /* Bulk upsert bypasses the cache the same way UserStatsRepository.write's
-             * does, and this one is meant to be re-run idempotently
-             * (GameRepository.claimStats retries a run that died partway) - without
-             * this, forUserInGame having cached a row from an earlier run (its
-             * findOne still calls saveToCache even though it can't cache-hit a
-             * two-key filter) would keep serving pre-recompute numbers for up to a
-             * full cacheTTL. RETURNING id is all evictById needs: this table has
-             * no secondary cache keys, which is what makes evicting by id alone -
-             * rather than a full pre-write row this bulk path never reads - correct. */
-            const seq = this.nextSeq();
-            for (const row of written) this.evictById(row.id, seq);
-        }
+                const written = await trx
+                    .insertInto("user_season_stats")
+                    .values(
+                        batch.map((row) => ({
+                            id: snowflake.generate(),
+                            game,
+                            user: row.user,
+                            placed: row.placed,
+                            survived: row.survived,
+                            firstAt: row.firstAt,
+                            lastAt: row.lastAt,
+                            tag: row.tag,
+                            rank: row.rank,
+                            achievements: row.achievements,
+                            behavior: toJsonbOrNull(row.behavior),
+                        })),
+                    )
+                    .onConflict((oc) =>
+                        oc.columns(["user", "game"]).doUpdateSet((eb) => ({
+                            placed: eb.ref("excluded.placed"),
+                            survived: eb.ref("excluded.survived"),
+                            firstAt: eb.ref("excluded.firstAt"),
+                            lastAt: eb.ref("excluded.lastAt"),
+                            tag: eb.ref("excluded.tag"),
+                            rank: eb.ref("excluded.rank"),
+                            achievements: eb.ref("excluded.achievements"),
+                            behavior: eb.ref("excluded.behavior"),
+                        })),
+                    )
+                    .returning(["id"])
+                    .execute();
+
+                for (const row of written) ids.push(row.id);
+            }
+
+            /* Compared in JS rather than with `not in`, which binds one
+             * parameter per player and would hit Postgres' 65,535 ceiling the
+             * way `rollup` once did. */
+            const kept = new Set(rows.map((row) => String(row.user)));
+            const stale = (
+                await trx
+                    .selectFrom("user_season_stats")
+                    .select("user")
+                    .where("game", "=", game)
+                    .execute()
+            )
+                .map((row) => row.user)
+                .filter((user) => !kept.has(String(user)));
+
+            for (const slice of chunk(stale, ROLLUP_BATCH)) {
+                const removed = await trx
+                    .deleteFrom("user_season_stats")
+                    .where("game", "=", game)
+                    .where("user", "in", slice)
+                    .returning(["id"])
+                    .execute();
+
+                for (const row of removed) ids.push(row.id);
+            }
+
+            return ids;
+        });
+
+        /* Bulk upsert bypasses the cache the same way UserStatsRepository.write's
+         * does, and this one is meant to be re-run idempotently
+         * (GameRepository.claimStats retries a run that died partway) - without
+         * this, forUserInGame having cached a row from an earlier run (its
+         * findOne still calls saveToCache even though it can't cache-hit a
+         * two-key filter) would keep serving pre-recompute numbers for up to a
+         * full cacheTTL. RETURNING id is all evictById needs: this table has
+         * no secondary cache keys, which is what makes evicting by id alone -
+         * rather than a full pre-write row this bulk path never reads - correct.
+         * After the commit, so a read in between cannot cache the old row. */
+        const seq = this.nextSeq();
+        for (const id of touched) this.evictById(id, seq);
 
         return rows.length;
     }
