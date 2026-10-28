@@ -14,8 +14,8 @@ import {
     TransferWindowClosedError,
     ApplicantTransferClosedError,
 } from "./errors";
-import { config } from "@core/config";
 import { GameStatus } from "@modules/game/entity";
+import { rulesFor } from "@modules/territories";
 import { TagJoinMode, TagRequestStatus, type MongoTag } from "./entity";
 
 /**
@@ -43,8 +43,10 @@ export function transferClosesAt(app: FastifyInstance): number | null {
     if (game.status !== GameStatus.Running || game.tagsEnabled === false)
         return null;
 
+    /* The season's own window, not the environment's - see
+     * `TerritoryRules.transferWindowMs`. */
     const started = game.startedAt ?? game.startsAt;
-    return started.getTime() + config.tags.transferWindowMs;
+    return started.getTime() + rulesFor(game).transferWindowMs;
 }
 
 /**

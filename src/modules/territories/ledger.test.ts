@@ -7,6 +7,7 @@ const RULES: TerritoryRules = {
     maturityMs: 1000,
     holdShare: 0.25,
     sampleMs: 60_000,
+    transferWindowMs: 0,
 };
 
 // A 4x4 sector is 16 pixels; 0.25 of it is 4.

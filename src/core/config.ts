@@ -398,6 +398,17 @@ export const config = {
             0,
             1,
         ),
+        /* How long into a running season players may still change sides.
+         * After it, someone who has painted under one tag cannot join
+         * another - the bandwagon onto whoever is winning is what this
+         * stops. Newcomers are never held to it. See `assertTransferOpen`.
+         * Here rather than under `tags` because it is pinned to the season
+         * with the rest of these. */
+        transferWindowMs: intEnv(
+            "TAG_TRANSFER_WINDOW_MS",
+            import.meta.env.TAG_TRANSFER_WINDOW_MS,
+            3 * 24 * 60 * 60 * 1000,
+        ),
     },
     tags: {
         /* How long after dissolving a tag its owner must wait before founding
@@ -433,15 +444,6 @@ export const config = {
             "TAG_RENAME_COOLDOWN_MS",
             import.meta.env.TAG_RENAME_COOLDOWN_MS,
             2 * 60 * 60 * 1000,
-        ),
-        /* How long into a running season players may still change sides.
-         * After it, someone who has painted under one tag cannot join
-         * another - the bandwagon onto whoever is winning is what this
-         * stops. Newcomers are never held to it. See `assertTransferOpen`. */
-        transferWindowMs: intEnv(
-            "TAG_TRANSFER_WINDOW_MS",
-            import.meta.env.TAG_TRANSFER_WINDOW_MS,
-            3 * 24 * 60 * 60 * 1000,
         ),
     },
     moderation: {

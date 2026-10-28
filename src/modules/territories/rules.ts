@@ -38,7 +38,13 @@ const VALID: { [K in keyof TerritoryRules]: (value: unknown) => boolean } = {
     maturityMs: (v) => Number.isInteger(v),
     sampleMs: (v) => Number.isInteger(v) && (v as number) >= 1000,
     holdShare: (v) => typeof v === "number" && v >= 0 && v <= 1,
+    transferWindowMs: (v) => Number.isInteger(v),
 };
+
+/* Rules pinned after seasons already existed. A row from before has no such
+ * field, which is not a broken row: it takes the config, as the season always
+ * did, without being reported. A field present and wrong still is. */
+const LATER: ReadonlySet<keyof TerritoryRules> = new Set(["transferWindowMs"]);
 
 /**
  * The rules one season is played by: the ones stored on it, and nothing from
@@ -63,7 +69,8 @@ export function rulesFor(
 
     for (const key of Object.keys(VALID) as (keyof TerritoryRules)[]) {
         if (VALID[key](stored[key])) rules[key] = stored[key] as number;
-        else invalid.push(key);
+        else if (!(LATER.has(key) && stored[key] === undefined))
+            invalid.push(key);
     }
 
     if (invalid.length > 0) onInvalid?.(invalid);

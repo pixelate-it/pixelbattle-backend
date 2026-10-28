@@ -67,7 +67,12 @@ function makeApp(
     /* The running season, for the transfer window. Absent, no season runs
      * and the window never applies - which is what every test predating it
      * assumes. */
-    season?: { startedAt: Date; played: Map<bigint, bigint> },
+    season?: {
+        startedAt: Date;
+        played: Map<bigint, bigint>;
+        // The season's pinned window; absent, the config's.
+        transferWindowMs?: number;
+    },
 ) {
     const tagStore = new Map(tags.map((tag) => [tag.id, tag]));
     const userStore = new Map(users.map((user) => [user.id, user]));
@@ -100,6 +105,12 @@ function makeApp(
             startedAt: season?.startedAt ?? null,
             startsAt: season?.startedAt ?? new Date(0),
             tagsEnabled: true,
+            territoryRules: {
+                ...config.territories,
+                transferWindowMs:
+                    season?.transferWindowMs ??
+                    config.territories.transferWindowMs,
+            },
         },
         stats: {
             live: {
@@ -752,7 +763,7 @@ describe("tag requests", () => {
 
 describe("transfer window", () => {
     const OTHER_TAG = 20n;
-    const window = config.tags.transferWindowMs;
+    const window = config.territories.transferWindowMs;
 
     /** A season that started long enough ago for the window to be shut. */
     const closed = (played: [bigint, bigint][]) => ({
@@ -844,6 +855,26 @@ describe("transfer window", () => {
         );
 
         expect(await join(app, makeTag(), OUTSIDER)).toBe(true);
+    });
+
+    /* The window is the season's own. Read from the environment, a variable
+     * changed mid-season and a restart reopened or shut it under everybody. */
+    test("goes by the window the season was created with", async () => {
+        const { app } = makeApp(
+            [makeTag(), other()],
+            [makeUser(OWNER, 10n), makeUser(OUTSIDER, null)],
+            [],
+            {
+                // Open by the config's window, shut by the season's.
+                startedAt: new Date(Date.now() - window + 60_000),
+                played: new Map([[OUTSIDER, OTHER_TAG]]),
+                transferWindowMs: 30_000,
+            },
+        );
+
+        await expect(join(app, makeTag(), OUTSIDER)).rejects.toThrow(
+            TransferWindowClosedError,
+        );
     });
 
     /* Refused before the claim, so the owner can still reject it rather than

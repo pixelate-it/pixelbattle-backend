@@ -9,6 +9,7 @@ const RULES: TerritoryRules = {
     maturityMs: 1000,
     holdShare: 0.25,
     sampleMs: 500,
+    transferWindowMs: 0,
 };
 
 const T0 = 1_700_000_000_000;

@@ -55,6 +55,15 @@ export interface TerritoryRules {
      * thing whatever the period.
      */
     sampleMs: number;
+
+    /**
+     * How long into the season players may still change sides - see
+     * `assertTransferOpen`. Not a ledger rule, but the other half of the
+     * anti-bandwagon pair with the square root, and pinned for the same
+     * reason: read from the environment, a changed variable reopened or shut
+     * the window of a season already running.
+     */
+    transferWindowMs: number;
 }
 
 /** One mode a season runs, with its settings already merged onto defaults. */

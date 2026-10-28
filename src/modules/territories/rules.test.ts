@@ -8,6 +8,7 @@ const STORED: TerritoryRules = {
     maturityMs: 1234,
     holdShare: 0.5,
     sampleMs: 5000,
+    transferWindowMs: 42_000,
 };
 
 describe("rulesFor", () => {
@@ -40,8 +41,39 @@ describe("rulesFor", () => {
             maturityMs: 1234,
             holdShare: config.territories.holdShare,
             sampleMs: config.territories.sampleMs,
+            transferWindowMs: 42_000,
         });
         expect(invalid.sort()).toEqual(["holdShare", "sampleMs", "sectorSize"]);
+    });
+
+    /* A season created before the window was pinned has no such field. It
+     * keeps the config's, as it always did, and is not a broken row. */
+    test("takes the config's transfer window, quietly, for a row from before it", () => {
+        const { transferWindowMs: _, ...older } = STORED;
+        const invalid: unknown[] = [];
+
+        expect(
+            rulesFor({ territoryRules: older as TerritoryRules }, (f) =>
+                invalid.push(...f),
+            ).transferWindowMs,
+        ).toBe(config.territories.transferWindowMs);
+        expect(invalid).toEqual([]);
+    });
+
+    test("still reports a transfer window that is there and wrong", () => {
+        const invalid: unknown[] = [];
+
+        rulesFor(
+            {
+                territoryRules: {
+                    ...STORED,
+                    transferWindowMs: "3d" as unknown as number,
+                },
+            },
+            (f) => invalid.push(...f),
+        );
+
+        expect(invalid).toEqual(["transferWindowMs"]);
     });
 
     test("fills a rule the row does not carry", () => {

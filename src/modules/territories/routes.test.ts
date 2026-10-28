@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import type { FastifyInstance } from "fastify";
-import { config } from "@core/config";
 import { pack } from "@modules/canvas";
 import { GameStatus } from "@modules/game/entity";
 import { TerritoryLedger, type TerritoryRules } from "./ledger";
@@ -12,6 +11,8 @@ const RULES: TerritoryRules = {
     maturityMs: 1000,
     holdShare: 0.25,
     sampleMs: 60_000,
+    // Not the config's, so the window is seen to come from the season.
+    transferWindowMs: 5 * 60_000,
 };
 
 const STARTED = 1_690_000_000_000;
@@ -40,6 +41,7 @@ function makeApp(
             startedAt: new Date(STARTED),
             startsAt: new Date(STARTED),
             tagsEnabled: true,
+            territoryRules: RULES,
         },
         canvas: { minX: 0, minY: 0, width: 8, height: 4 },
         stats: { live: { territory: ledger } },
@@ -219,9 +221,7 @@ describe("GET /territories", () => {
 
         expect(map.running).toBe(true);
         expect(map.sampledAt).toBe(1_700_000_000_000);
-        expect(map.transferClosesAt).toBe(
-            STARTED + config.tags.transferWindowMs,
-        );
+        expect(map.transferClosesAt).toBe(STARTED + RULES.transferWindowMs);
         expect(map.sectors).toEqual([
             {
                 x: 0,
