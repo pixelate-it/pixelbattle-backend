@@ -137,9 +137,13 @@ export const patch: RouteOptions<
                 : undefined,
         );
 
+        /* Null also when the scheduler is starting this game right now, which
+         * an edit with no start time in it can only have lost to. */
         if (!updated) {
             throw new InvalidGameStateError(
-                "Only a scheduled game can be moved to a different start time",
+                startsAt !== undefined || modes !== undefined
+                    ? "Only a scheduled game can be moved to a different start time"
+                    : "The game is starting right now; try again",
             );
         }
 

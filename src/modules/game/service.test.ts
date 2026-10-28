@@ -858,6 +858,22 @@ describe("GameService admin operations", () => {
         const renamed = await service.edit(running, { name: "Season 2" });
         expect(renamed!.name).toBe("Season 2");
     });
+
+    /* The recording header is rolled from the row `start()` claimed, so an
+     * end time landing after the claim would never reach it. */
+    test("refuses any edit of a game that is being started", async () => {
+        const { app, store } = makeApp([makeGame({ id: 1n })]);
+
+        const service = track(await GameService.create(app));
+        await service.attach(makeCanvas());
+
+        const scheduled = { ...store.get(1n)! };
+        (service as unknown as { starting: bigint | null }).starting = 1n;
+
+        const endsAt = new Date(NOW + 60 * MINUTE);
+        expect(await service.edit(scheduled, { endsAt })).toBeNull();
+        expect(store.get(1n)!.endsAt).not.toEqual(endsAt);
+    });
 });
 
 describe("GameService event id save", () => {

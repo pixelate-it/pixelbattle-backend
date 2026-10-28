@@ -1403,8 +1403,15 @@ export class GameService {
         requireStatus?: GameStatus,
     ): Promise<MongoGame | null> {
         /* Being started right now - see `starting` - and, the other way round,
-         * holding it off while this write is in flight - see `transitioning`. */
-        const guarded = requireStatus === GameStatus.Scheduled;
+         * holding it off while this write is in flight - see `transitioning`.
+         *
+         * Every edit of a game read as Scheduled, not only a status-conditioned
+         * one: `start()` rolls the recording from the row it claimed, so an
+         * `endsAt` or `cooldown` landing after the claim went into the game
+         * row but never into the header, which nothing can rewrite. */
+        const guarded =
+            requireStatus === GameStatus.Scheduled ||
+            game.status === GameStatus.Scheduled;
         if (guarded && game.id === this.starting) return null;
         if (guarded) this.holdTransition(game.id);
 
