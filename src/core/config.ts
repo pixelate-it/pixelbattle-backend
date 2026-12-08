@@ -1,34 +1,6 @@
 import type { Algorithm } from "fast-jwt";
-import pino from "pino";
-
-/**
- * Whether this process is `bun test`.
- *
- * `bun test` sets `NODE_ENV=test` and its value wins over the `.env` the
- * project ships - which matters, because **Bun loads that `.env` into every
- * script in the project, the test runner included**. So a unit test does not
- * get a blank environment: it gets the developer's real credentials, real
- * database string and real webhook URLs unless something says otherwise.
- *
- * This is what says otherwise, for the one class of them that reaches the
- * outside world on its own.
- */
-const TESTING = import.meta.env.NODE_ENV === "test";
-
-/**
- * A structured logger for config validation that runs before `app.log`
- * exists - this module is imported (and its top-level code run) well before
- * `core/index.ts` constructs the Fastify instance, so there is no decorator
- * to log through yet. Deliberately not `console.warn`: every other boot-time
- * misconfig warning in this codebase (`pow.lockout_tier_threshold_unconditional`,
- * `pow.difficulty_accepts_any_nonce`) is a structured pino event an operator's
- * log pipeline can filter on, and a config-parsing warning is exactly the same
- * kind of thing. Silenced under the test runner for the same reason the
- * webhook is, just below.
- */
-const bootLogger = pino({
-    level: TESTING ? "silent" : (import.meta.env.LOG_LEVEL ?? "info"),
-});
+import { databaseConfig } from "@core/database/config";
+import { floatEnv, intEnv, TESTING } from "@core/env";
 
 /**
  * Silences a webhook under the test runner.
@@ -46,67 +18,6 @@ const bootLogger = pino({
  */
 const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
 
-/**
- * An integer env var, where a *set* value that doesn't actually parse falls
- * back to `fallback` instead of becoming `NaN`. Every numeric knob in this
- * file goes through it or `floatEnv`.
- *
- * The `raw ? parseInt(raw) : fallback` idiom this file used to use only
- * guarded an *unset* env var - a set-but-malformed one (a typo, a stray
- * unit suffix) is still truthy and still reached `parseInt`, which returns
- * `NaN` just as silently. A `NaN` interval fires about every millisecond -
- * `GAME_TICK_MS=fifteen` read the database a thousand times a second - and
- * the two clock-drift bounds below compare *against* `NaN`, and every such
- * comparison is `false`, so the deployment read as a perfectly synchronised
- * player base instead of failing loudly. Warned here rather than silently
- * falling back, for the same reason the websocket plugin's own boot-time
- * misconfig checks warn instead of clamping: reinterpreting a deployment's
- * config without saying so is the worse surprise.
- *
- * A blank value counts as unset: `Number("")` is 0, so a value of only
- * whitespace would otherwise read as a deliberate zero - a 0 ms interval, or
- * a proof-of-work that accepts any nonce.
- */
-function intEnv(
-    name: string,
-    raw: string | undefined,
-    fallback: number,
-    min = -Infinity,
-) {
-    if (!raw?.trim()) return fallback;
-
-    /* The whole value, not `parseInt`'s longest numeric prefix: that read
-     * "15 seconds" as 15 and "1_000" as 1 without a word - a 15 ms game tick
-     * where 15 s was meant. `min` is for the knobs something divides by or
-     * steps with, where a 0 or a negative is not a setting but a hang. */
-    const parsed = Number(raw.trim());
-    if (!Number.isInteger(parsed) || parsed < min) {
-        bootLogger.warn({ name, raw, fallback }, "config.invalid_env_value");
-        return fallback;
-    }
-
-    return parsed;
-}
-
-/** As `intEnv`, for the knobs that are fractions. */
-function floatEnv(
-    name: string,
-    raw: string | undefined,
-    fallback: number,
-    min = -Infinity,
-    max = Infinity,
-) {
-    if (!raw?.trim()) return fallback;
-
-    const parsed = Number(raw.trim());
-    if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
-        bootLogger.warn({ name, raw, fallback }, "config.invalid_env_value");
-        return fallback;
-    }
-
-    return parsed;
-}
-
 export const config = {
     /**
      * `NODE_ENV === "production"`/`"development"`, read once here rather than
@@ -118,43 +29,8 @@ export const config = {
     isProd: import.meta.env.NODE_ENV === "production",
     isDev: import.meta.env.NODE_ENV === "development",
 
-    /** Postgres connection string. Schema is applied by hand: `bun run migrate`. */
-    database: import.meta.env.DATABASE!,
-
-    /**
-     * `pg.Pool`'s own defaults leave `connectionTimeoutMillis` at `0` - no
-     * timeout at all, so an unreachable Postgres or an exhausted pool hangs
-     * a query forever instead of failing loudly. Given a real value here
-     * for the same reason the WebSocket side already bounds everything that
-     * can otherwise wait indefinitely (`idleTimeout`, `ackTimeout`, ...).
-     */
-    databasePool: {
-        max: intEnv("POSTGRES_POOL_MAX", import.meta.env.POSTGRES_POOL_MAX, 10),
-        idleTimeoutMs: intEnv(
-            "POSTGRES_POOL_IDLE_TIMEOUT_MS",
-            import.meta.env.POSTGRES_POOL_IDLE_TIMEOUT_MS,
-            10_000,
-        ),
-        connectionTimeoutMs: intEnv(
-            "POSTGRES_POOL_CONNECTION_TIMEOUT_MS",
-            import.meta.env.POSTGRES_POOL_CONNECTION_TIMEOUT_MS,
-            10_000,
-        ),
-        /* The same argument one level down: a connection timeout bounds
-         * waiting *for* a client, nothing bounds what a client then waits on.
-         * A query stuck behind a lock or on a half-open socket held its pooled
-         * client forever, and ten of those were the whole pool - every
-         * `bindUser` and every placement's `authorize()` then failed on the
-         * connection timeout above. Server-side, so Postgres cancels the
-         * statement rather than the client walking away from a connection
-         * that is still busy. `migrate.ts` passes 0: an index build is
-         * allowed to take as long as it takes. */
-        statementTimeoutMs: intEnv(
-            "POSTGRES_STATEMENT_TIMEOUT_MS",
-            import.meta.env.POSTGRES_STATEMENT_TIMEOUT_MS,
-            5_000,
-        ),
-    },
+    database: databaseConfig.database!,
+    databasePool: databaseConfig.databasePool,
     webhook: {
         moderation: webhookUrl(import.meta.env.DISCORD_MODERATION_WEBHOOK_URL),
         // Optional - anti-bot telemetry (lockouts, suspicious timing) posts

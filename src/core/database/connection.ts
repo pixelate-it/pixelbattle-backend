@@ -21,10 +21,8 @@ types.setTypeParser(types.builtins.INT8, (value) => BigInt(value));
 /**
  * One pool per process, shared by every repository.
  *
- * Every caller (`core/app/repository.ts`, `migrate.ts`) passes
- * `config.databasePool` explicitly - the individual fields below default on
- * their own so a caller need not spell out every one, but the object itself
- * is required.
+ * Callers pass their pool settings explicitly. Fields omitted from the object
+ * use the defaults below.
  */
 export function createDatabase(
     connectionString: string,

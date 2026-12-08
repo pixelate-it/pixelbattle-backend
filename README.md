@@ -93,6 +93,15 @@ git submodule update --init --recursive
 | `bun run typecheck` | `tsc --noEmit` |
 | `bun test` | Run the test suite |
 
+### Migrations from a release image
+
+Export `DATABASE` and use the same release tag you plan to deploy. Run migrations
+before starting the new backend.
+
+```bash
+docker run --rm -e DATABASE ghcr.io/pixelate-it/pixelbattle-backend:TAG bun run migrate
+```
+
 ### Local services (`docker-compose.yml`)
 
 Postgres and Redis are `profile: dev` — opt-in, since production points `DATABASE`/`REDIS_URL` at external connections this file doesn't provision:
