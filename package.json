@@ -21,7 +21,7 @@
         "@types/pg": "^8.23.1",
         "kysely-bun-sqlite": "^0.4.0",
         "pino-pretty": "^13.2.0",
-        "prettier": "^3.10.1",
+        "prettier": "^3.10.2",
         "protobufjs-cli": "^2.7.1"
     },
     "peerDependencies": {
@@ -31,7 +31,7 @@
         "@fastify/cookie": "^11.1.5",
         "@fastify/cors": "^11.4.3",
         "@fastify/formbody": "^9.0.2",
-        "@fastify/helmet": "^13.2.0",
+        "@fastify/helmet": "^13.2.1",
         "@fastify/jwt": "^10.2.9",
         "@fastify/oauth2": "^8.3.2",
         "@fastify/rate-limit": "^11.3.0",
