@@ -15,6 +15,8 @@ RUN bun run proto:generate:build
 
 FROM oven/bun:1.4-alpine
 
+LABEL org.opencontainers.image.licenses="MPL-2.0"
+
 RUN apk add --no-cache libstdc++ libgcc tini
 
 ENV NODE_ENV=production
@@ -30,6 +32,11 @@ COPY --from=builder /app/src ./src
 COPY assets ./assets
 COPY shared ./shared
 COPY proto ./proto
+
+# Include the project notices and the recording schemas used for generation.
+COPY LICENSE README.md ./
+COPY molten/LICENSE ./molten/LICENSE
+COPY molten/ore/*.proto ./molten/ore/
 
 # The same image serves both modes. Protected deployments mount the pinned
 # module read-only at /app/anticheat/src and set ANTICHEAT_MODE=required.

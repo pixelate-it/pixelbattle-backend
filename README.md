@@ -175,3 +175,13 @@ Bun runs the game, recording, protocol and moderation tests. Repository tests us
 - [`pixelbattle-protocol`](https://github.com/pixelate-it/pixelbattle-protocol) — wire protocol and close-code contract shared by both sides
 - [`pixelbattle-shared`](https://github.com/pixelate-it/pixelbattle-shared) — TypeScript shared between frontend and backend
 - [`molten`](https://github.com/pixelate-it/molten) — the canvas recording format and its renderer
+
+## License
+
+The backend source code is available under the [Mozilla Public License 2.0](LICENSE).
+This includes the public interface for optional server modules. The separately
+distributed private module has its own terms.
+
+The [protocol](proto/LICENSE) and [shared utilities](shared/LICENSE) use MIT.
+The [recording schemas](molten/LICENSE) use MPL-2.0. Third-party components
+retain their respective licenses.

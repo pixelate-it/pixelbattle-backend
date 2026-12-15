@@ -1,6 +1,8 @@
 # Allow only the runtime source and build inputs.
 *
 !Dockerfile
+!LICENSE
+!README.md
 !package.json
 !bun.lock
 !tsconfig.json
@@ -13,6 +15,7 @@
 !shared/
 !shared/**
 !molten/
+!molten/LICENSE
 !molten/ore/
 !molten/ore/*.proto
 **/.git
