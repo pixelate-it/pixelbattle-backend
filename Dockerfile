@@ -26,7 +26,7 @@ WORKDIR /app
 COPY package.json bun.lock tsconfig.json ./
 RUN bun install --frozen-lockfile --production
 
-# src carries the proto.js/.d.ts the builder stage generated - molten itself
+# src/proto/generated carries the JS codec built above - molten itself
 # (the ore/*.proto schema source) isn't needed once that codegen is done.
 COPY --from=builder /app/src ./src
 COPY assets ./assets

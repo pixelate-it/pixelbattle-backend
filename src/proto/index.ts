@@ -1,4 +1,4 @@
-import { common, molten, pixelbattle } from "./proto";
+import { common, molten, pixelbattle } from "./generated/proto";
 
 // common.v1
 

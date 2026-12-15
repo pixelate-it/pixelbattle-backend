@@ -75,7 +75,7 @@ bun run dev
 ```
 
 3. Start the frontend at `http://localhost:9001`. The API listens on port 8080 and the WebSocket on port 4080. Use the same hostname across all three URLs. Check `GET /features`, `GET /game` and `GET /pixels.png`. A new database starts one season automatically.
-4. With blank OAuth fields anyone can watch. To place pixels register your own OAuth app, set its client ID and secret together and restart. For GitHub use `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and the callback `http://localhost:8080/auth/login/github/callback`. For another provider replace the provider segment with `google`, `twitch` or `discord`. The Discord bot token is only needed for scheduled events. Check the matching `auth.*` name in `/features`. Login redirects to the configured frontend.
+4. With blank OAuth fields anyone can watch. To place pixels register your own OAuth app, set its client ID and secret together and restart. For GitHub use `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and the callback `http://localhost:8080/auth/login/github/callback`. For another provider replace the provider segment with `google`, `twitch` or `discord`. Discord login requires only `DISCORD_BOT_ID` and `DISCORD_BOT_SECRET`. Set both `DISCORD_GUILD_ID` and `DISCORD_BOT_TOKEN` to request `guilds.join` and add players to the guild after login. Scheduled events also require `DISCORD_GAME_EVENTS=true` and Manage Events permission. Check the matching `auth.*` name in `/features`. Login redirects to the configured frontend.
 5. For the first administrator, sign in once, verify the account ID and its external identity locally and stop the backend. Run the following in psql as the database owner. Confirm the returned account before restarting. An existing admin can manage subsequent roles in the UI.
 
 ```sql
@@ -89,11 +89,20 @@ RETURNING id, username;
 COMMIT;
 ```
 
+### Working with sibling checkouts
+
+Each application runs on its own with its usual `.env`. To change addresses for all three together, copy `workspace.env.example` to `workspace.env` in the backend, edit the host and ports, then run `source ../pixelbattle-backend/workspace.env` in each Bash terminal before starting the backend, frontend or bot. This optional file only exports public settings. Keep secrets in the individual applications. Restart Vite or rebuild the frontend after changing addresses.
+
+The frontend uses `FRONTEND_PORT` for dev and preview. The API and bot share `BACKEND_URL`, which the template also exports as `VITE_BACKEND`. Set `VITE_SOCKET` to the public WebSocket origin using HTTP(S). Behind a proxy, set all three public origins explicitly. Local listener ports can differ.
+
 ### Components
 
-- `proto/` supplies the shared protobuf messages and WebSocket close codes.
+- `proto/` pins pixelbattle-protocol. It supplies protobuf schemas and the shared WebSocket close codes imported as `@protocol`.
+- `src/proto/index.ts` exports the generated bindings as `@proto`. Only the generator writes `src/proto/generated/`.
 - `shared/` supplies TypeScript types and helpers for both applications.
 - `molten/ore/` supplies the recording schemas.
+
+For a protocol change, edit the standalone `pixelbattle-protocol` checkout once. Pin the reviewed commit in both applications. Run `bun run proto:check` from the backend to compare the two pins and submodule checkouts, then regenerate with `bun run proto:generate` here and `pnpm proto:generate` in the frontend. The check accepts an alternate frontend directory as its first argument.
 
 ### Optional server module
 
@@ -126,7 +135,7 @@ pull request jobs. Standalone source archives omit the optional module.
 | `bun run dev` | Dev server, `--watch`, pretty logging |
 | `bun run prod` | Production entrypoint (`src/core/index.ts`) |
 | `bun run migrate` | Apply pending Postgres migrations |
-| `bun run proto:generate` | Regenerate `src/proto/proto.js` (+ `.d.ts`) from `proto/`, `molten/ore/`, and the app's own `.proto` files |
+| `bun run proto:generate` | Regenerate `src/proto/generated/proto.js` (+ `.d.ts`) from `proto/`, `molten/ore/`, and the app's own `.proto` files |
 | `bun run proto:generate:build` | The same without the `.d.ts` step (`pbts`) — what the Docker build uses |
 | `bun run typecheck` | `tsc --noEmit` |
 | `bun test` | Run the test suite |
@@ -166,7 +175,7 @@ Bun runs the game, recording, protocol and moderation tests. Repository tests us
 - Set `FRONTEND_URL` to the exact HTTPS origin serving the application. Set `BACKEND_URL` to the public API origin. Forward WebSocket upgrades for `/socket` to the socket listener. Keep the two listeners private behind ingress. For an API and socket on one hostname, leave `COOKIE_DOMAIN=` blank. On trusted sibling hosts set their shared parent explicitly, for example `.game.example.org`. Omitting the variable preserves the legacy last-two-label default on subdomains. The cookie domain must also match when clearing existing sessions.
 - Direct connections use the peer address. Set `TRUST_CLOUDFLARE=true` only if a trusted tunnel is the sole ingress to **both** ports and replaces the connecting IP header. Behind an ordinary proxy without separate client attribution, limits apply to its address.
 - Keep one writer per game. Back up PostgreSQL and the corresponding recordings together. Persist avatars too. Configure a unique worker ID and private database credentials. Redis is optional. Leave Discord, metrics and Redis settings empty when unused.
-- For the Compose application set `DATABASE` in .env to a PostgreSQL host reachable **from the container**. Use `host.docker.internal` for a host service or `postgres` for the development profile on the same network. Set `REDIS_URL` only when available. Run `docker compose build pixelbattle`, then `docker compose run --rm --no-deps pixelbattle bun run migrate` before `docker compose up -d pixelbattle`. Provide the key files in this directory. The loopback ports are 8080 and 4080. Terminate TLS at ingress.
+- For the Compose application set `DATABASE` in .env to a PostgreSQL host reachable **from the container**. Use `host.docker.internal` for a host service or `postgres` for the development profile on the same network. Set `REDIS_URL` only when available. Run `docker compose build pixelbattle`, then `docker compose run --rm --no-deps pixelbattle bun run migrate` before `docker compose up -d pixelbattle`. Provide the key files in this directory. The loopback ports follow `LISTEN_PORT` and `SOCKET_PORT` and default to 8080 and 4080. Terminate TLS at ingress.
 - **Upgrade existing Compose installations before recreating the container.** Copy the previous container's recording and avatar data to the corresponding host directories, verify file ownership and the backup, and migrate any hard-coded database, Redis and worker settings to .env. An empty bind mount hides the old container data.
 
 ## Related repositories
