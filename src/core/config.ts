@@ -1,3 +1,4 @@
+import { networkConfig } from "./network";
 import type { Algorithm } from "fast-jwt";
 import { databaseConfig } from "@core/database/config";
 import { floatEnv, intEnv, TESTING } from "@core/env";
@@ -18,9 +19,16 @@ import { floatEnv, intEnv, TESTING } from "@core/env";
  */
 const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
 
+/** Login needs only OAuth credentials. Guild operations also need a bot. */
+export function discordGuild(id?: string, token?: string) {
+    id = id?.trim();
+    token = token?.trim();
+    return id && token ? { id, token } : undefined;
+}
+
 export const config = {
     trustCloudflare: import.meta.env.TRUST_CLOUDFLARE === "true",
-    cookieDomain: import.meta.env.COOKIE_DOMAIN,
+    ...networkConfig(import.meta.env),
     anticheatMode: import.meta.env.ANTICHEAT_MODE,
     isProd: import.meta.env.NODE_ENV === "production",
     isDev: import.meta.env.NODE_ENV === "development",
@@ -36,24 +44,20 @@ export const config = {
     },
     oauth2: {
         discord: {
-            bot: {
-                token: import.meta.env.DISCORD_BOT_TOKEN!,
-                id: import.meta.env.DISCORD_BOT_ID!,
-                secret: import.meta.env.DISCORD_BOT_SECRET!,
-            },
-            guildId: import.meta.env.DISCORD_GUILD_ID!,
+            id: import.meta.env.DISCORD_BOT_ID ?? "",
+            secret: import.meta.env.DISCORD_BOT_SECRET ?? "",
         },
         google: {
-            id: import.meta.env.GOOGLE_CLIENT_ID!,
-            secret: import.meta.env.GOOGLE_CLIENT_SECRET!,
+            id: import.meta.env.GOOGLE_CLIENT_ID ?? "",
+            secret: import.meta.env.GOOGLE_CLIENT_SECRET ?? "",
         },
         twitch: {
-            id: import.meta.env.TWITCH_CLIENT_ID!,
-            secret: import.meta.env.TWITCH_CLIENT_SECRET!,
+            id: import.meta.env.TWITCH_CLIENT_ID ?? "",
+            secret: import.meta.env.TWITCH_CLIENT_SECRET ?? "",
         },
         github: {
-            id: import.meta.env.GITHUB_CLIENT_ID!,
-            secret: import.meta.env.GITHUB_CLIENT_SECRET!,
+            id: import.meta.env.GITHUB_CLIENT_ID ?? "",
+            secret: import.meta.env.GITHUB_CLIENT_SECRET ?? "",
         },
     },
     game: {
@@ -251,6 +255,10 @@ export const config = {
         },
     },
     discord: {
+        guild: discordGuild(
+            import.meta.env.DISCORD_GUILD_ID,
+            import.meta.env.DISCORD_BOT_TOKEN,
+        ),
         // Mirrors each scheduled game as a guild scheduled event. Needs the
         // bot to have "Manage Events" in DISCORD_GUILD_ID. Off by default so
         // local dev doesn't create events on the real server.
@@ -588,13 +596,6 @@ export const config = {
             15000,
         ),
     },
-    /* The WebSocket listens on its own port, served by Bun rather than by
-     * Fastify: `Bun.serve` can only upgrade a request that arrived at its own
-     * fetch handler, and its native topic publish is 15x cheaper per client
-     * than writing to sockets one at a time (BENCHMARKS.md §8). The ingress
-     * routes socket.<domain> here and everything else to LISTEN_PORT. */
-    socketPort: intEnv("SOCKET_PORT", import.meta.env.SOCKET_PORT, 4080),
-
     expiresIn: 30000,
     syncTime: 15000,
 
@@ -625,7 +626,4 @@ export const config = {
     metrics: {
         token: import.meta.env.METRICS_TOKEN || null,
     },
-
-    frontend: new URL(import.meta.env.FRONTEND_URL!),
-    backend: new URL(import.meta.env.BACKEND_URL!),
 };

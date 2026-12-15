@@ -55,6 +55,7 @@ export function intEnv(
     raw: string | undefined,
     fallback: number,
     min = -Infinity,
+    max = Infinity,
 ) {
     if (!raw?.trim()) return fallback;
 
@@ -63,7 +64,7 @@ export function intEnv(
      * where 15 s was meant. `min` is for the knobs something divides by or
      * steps with, where a 0 or a negative is not a setting but a hang. */
     const parsed = Number(raw.trim());
-    if (!Number.isInteger(parsed) || parsed < min) {
+    if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
         bootLogger.warn({ name, raw, fallback }, "config.invalid_env_value");
         return fallback;
     }

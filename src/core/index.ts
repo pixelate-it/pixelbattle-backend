@@ -31,22 +31,21 @@ import { stats } from "@modules/stats/plugin";
 import "./hello";
 
 const app = fastify({
-    logger:
-        process.env.NODE_ENV === "development"
-            ? { transport: { target: "pino-pretty" } }
-            : {
-                  level: process.env.LOG_LEVEL ?? "info",
-                  timestamp: pino.stdTimeFunctions.isoTime,
-                  serializers: {
-                      req(req) {
-                          return {
-                              method: req.method,
-                              url: req.url?.split("?", 1)[0],
-                              ip: getIpAddress(req),
-                          };
-                      },
+    logger: config.isDev
+        ? { transport: { target: "pino-pretty" } }
+        : {
+              level: process.env.LOG_LEVEL ?? "info",
+              timestamp: pino.stdTimeFunctions.isoTime,
+              serializers: {
+                  req(req) {
+                      return {
+                          method: req.method,
+                          url: req.url?.split("?", 1)[0],
+                          ip: getIpAddress(req),
+                      };
                   },
               },
+          },
     pluginTimeout: 120000,
     /* Fastify 5 mirrors every GET as a HEAD route, and `@fastify/rate-limit`
      * gives each route a counter of its own: switching method after a 429
@@ -187,8 +186,6 @@ async function boot() {
      * its own. Repeating it would be the third line saying the same thing. */
     await app.listen({
         host: "0.0.0.0",
-        port: process.env.LISTEN_PORT
-            ? parseInt(process.env.LISTEN_PORT)
-            : 8080,
+        port: config.listenPort,
     });
 }

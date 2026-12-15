@@ -4,33 +4,21 @@ import type { TwitchUser } from "@types";
 import { config } from "@core/config";
 
 export class TwitchAuthHelper extends AuthHelper<TwitchUser> {
-    protected API_URL = "https://api.twitch.tv/helix";
+    protected readonly userInfoUrl = "https://api.twitch.tv/helix/users";
 
-    protected getUserInfoEndpoint(): string {
-        return "/users";
+    protected username(user: TwitchUser): string {
+        return user.display_name || user.login;
     }
 
-    protected getAuthHeaders(token: Token): Record<string, string> {
-        // Same guard as the GitHub helper; see the note there.
-        const tokenType =
-            (token.token_type[0]?.toUpperCase() ?? "") +
-            token.token_type.slice(1);
+    protected headers(token: Token) {
         return {
-            "Content-Type": "application/json",
-            Authorization: `${tokenType} ${token.access_token}`,
+            ...super.headers(token),
             "Client-Id": config.oauth2.twitch.id,
         };
     }
 
-    // Helix wraps the account in a one-element `data` array.
-    protected accountId(data: unknown): unknown {
-        return (data as { data?: { id?: unknown }[] } | null)?.data?.[0]?.id;
-    }
-
-    async getUserInfo(token: Token): Promise<TwitchUser> {
-        const response = await super.getUserInfo(token);
-        const data = response as unknown as { data: [TwitchUser] };
-        this.userId = data.data[0].id;
-        return data.data[0];
+    // Helix wraps the account in a one-element data array.
+    protected account(data: unknown) {
+        return (data as { data: TwitchUser[] }).data[0]!;
     }
 }

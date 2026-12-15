@@ -64,11 +64,7 @@ export class GameEvents {
     constructor(private readonly logger: FastifyBaseLogger) {}
 
     private get enabled() {
-        return (
-            config.discord.events.enabled &&
-            !!config.oauth2.discord.bot.token &&
-            !!config.oauth2.discord.guildId
-        );
+        return config.discord.events.enabled && !!config.discord.guild;
     }
 
     /**
@@ -106,7 +102,7 @@ export class GameEvents {
 
         const { data: event } = await this.request<{ id: string }>(
             "POST",
-            `/guilds/${config.oauth2.discord.guildId}/scheduled-events`,
+            "",
             this.payload(game),
         );
 
@@ -130,7 +126,7 @@ export class GameEvents {
 
         await this.request(
             "PATCH",
-            `/guilds/${config.oauth2.discord.guildId}/scheduled-events/${game.discordEventId}`,
+            `/${game.discordEventId}`,
             status
                 ? { ...this.payload(game, times), status }
                 : this.payload(game, times),
@@ -151,7 +147,7 @@ export class GameEvents {
 
         const { ok, status } = await this.request(
             "DELETE",
-            `/guilds/${config.oauth2.discord.guildId}/scheduled-events/${game.discordEventId}`,
+            `/${game.discordEventId}`,
         );
 
         /* A 404 is an event that is already gone - deleted by hand in the
@@ -170,16 +166,19 @@ export class GameEvents {
      */
     private async request<T>(
         method: string,
-        path: string,
+        suffix: string,
         body?: unknown,
         attempt = 0,
     ): Promise<{ ok: boolean; data: T | null; status: number | null }> {
+        const { guild } = config.discord;
+        if (!guild) return { ok: false, data: null, status: null };
+        const path = `/guilds/${guild.id}/scheduled-events${suffix}`;
         try {
             const response = await fetch(`${API_URL}${path}`, {
                 method,
                 headers: {
                     "Content-Type": "application/json",
-                    Authorization: `Bot ${config.oauth2.discord.bot.token}`,
+                    Authorization: `Bot ${guild.token}`,
                 },
                 body: body ? JSON.stringify(body) : undefined,
                 signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -196,7 +195,7 @@ export class GameEvents {
 
                 await Bun.sleep(Math.min((retryAfter ?? 1) * 1000, 10_000));
 
-                return this.request<T>(method, path, body, attempt + 1);
+                return this.request<T>(method, suffix, body, attempt + 1);
             }
 
             if (!response.ok) {

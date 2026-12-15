@@ -6,21 +6,23 @@ import type { SocialAccount } from "./types";
 export const PROVIDER_TIMEOUT_MS = 5_000;
 
 export abstract class AuthHelper<T extends SocialAccount> {
-    protected abstract API_URL: string;
-    public userId!: string;
+    protected abstract readonly userInfoUrl: string;
+    protected abstract username(user: T): string;
+    postLoginAction?(token: Token, userId: string): Promise<void>;
 
-    protected abstract getUserInfoEndpoint(): string;
-    protected abstract getAuthHeaders(token: Token): Record<string, string>;
+    protected headers(token: Token): Record<string, string> {
+        return { Authorization: `Bearer ${token.access_token}` };
+    }
 
-    async getUserInfo(token: Token): Promise<T> {
-        const response = await fetch(
-            `${this.API_URL}${this.getUserInfoEndpoint()}`,
-            {
-                method: "GET",
-                headers: this.getAuthHeaders(token),
-                signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-            },
-        );
+    protected account(data: unknown): T {
+        return data as T;
+    }
+
+    async profile(token: Token) {
+        const response = await fetch(this.userInfoUrl, {
+            headers: this.headers(token),
+            signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
+        });
 
         /* A provider answering with an error - GitHub's 403 rate limit, a 5xx
          * - still sends JSON, just not an account. Read as one, its missing id
@@ -33,18 +35,10 @@ export abstract class AuthHelper<T extends SocialAccount> {
                 `userinfo request failed with status ${response.status}`,
             );
 
-        const data = (await response.json()) as T;
-
-        const id = this.accountId(data);
-        if (id === undefined || id === null || id === "")
+        const user = this.account(await response.json());
+        if (user?.id === undefined || user.id === null || user.id === "")
             throw new Error("userinfo response carries no account id");
 
-        this.userId = String(id);
-        return data;
-    }
-
-    /** Where the provider's response keeps the account id. */
-    protected accountId(data: unknown): unknown {
-        return (data as { id?: unknown } | null)?.id;
+        return { id: String(user.id), username: this.username(user) };
     }
 }

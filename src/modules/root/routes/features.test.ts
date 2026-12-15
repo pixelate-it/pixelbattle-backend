@@ -4,18 +4,10 @@ import { config } from "@core/config";
 import { enabledFeatures, features } from "./features.route";
 
 const { oauth2 } = config;
-const original = {
-    discord: oauth2.discord.bot.id,
-    google: oauth2.google.id,
-    twitch: oauth2.twitch.id,
-    github: oauth2.github.id,
-};
+const original = structuredClone(oauth2);
 
 afterEach(() => {
-    oauth2.discord.bot.id = original.discord;
-    oauth2.google.id = original.google;
-    oauth2.twitch.id = original.twitch;
-    oauth2.github.id = original.github;
+    Object.assign(oauth2, structuredClone(original));
 });
 
 async function fetchFeatures() {
@@ -36,9 +28,9 @@ describe("GET /features", () => {
     });
 
     it("lists exactly the login providers this deployment configured", async () => {
-        oauth2.discord.bot.id = "discord-id";
-        oauth2.github.id = "github-id";
-        oauth2.google.id = "";
+        oauth2.discord = { id: "discord-id", secret: "secret" };
+        oauth2.github = { id: "github-id", secret: "secret" };
+        oauth2.google = { id: "incomplete", secret: "" };
         oauth2.twitch.id = "";
 
         const response = await fetchFeatures();
@@ -50,7 +42,7 @@ describe("GET /features", () => {
     });
 
     it("answers an empty list rather than nothing when none is configured", async () => {
-        oauth2.discord.bot.id = "";
+        oauth2.discord.id = "";
         oauth2.github.id = "";
         oauth2.google.id = "";
         oauth2.twitch.id = "";

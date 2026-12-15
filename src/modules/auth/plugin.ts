@@ -3,23 +3,19 @@ import { fastifyOauth2, type OAuth2Namespace } from "@fastify/oauth2";
 import { config } from "@core/config";
 import { SessionCleanupService } from "./service";
 import { isProd } from "./constants";
-import { isProviderConfigured, OAUTH_PROVIDERS } from "./providers";
-import { callbackErrorHandler } from "./routes/login/base-callback";
-
 import {
-    discordCallback,
-    googleCallback,
-    twitchCallback,
-    githubCallback,
-} from "./routes/login";
+    configuredProviders,
+    loginPath,
+    callbackPath,
+    type OAuthProvider,
+} from "./providers";
+import { callbackErrorHandler } from "./routes/login/base-callback";
+import { providers } from "./registration";
+
+type OAuthDecorators = Record<`${OAuthProvider}Oauth2`, OAuth2Namespace>;
 
 declare module "fastify" {
-    interface FastifyInstance {
-        discordOauth2: OAuth2Namespace;
-        googleOauth2: OAuth2Namespace;
-        twitchOauth2: OAuth2Namespace;
-        githubOauth2: OAuth2Namespace;
-    }
+    interface FastifyInstance extends OAuthDecorators {}
 }
 
 export const oauth2 = fp(
@@ -27,109 +23,37 @@ export const oauth2 = fp(
         /* The start routes are registered by `@fastify/oauth2`, which takes
          * no route options, and the browser navigates to them like it does to
          * a callback - so a 429 there was a JSON page too. */
-        const starts = new Set(
-            OAUTH_PROVIDERS.map((provider) => `/auth/login/${provider}`),
-        );
+        const enabled = configuredProviders();
+        const startPath = (provider: OAuthProvider) =>
+            "/auth" + loginPath(provider);
+        const starts = new Set(enabled.map(startPath));
         app.addHook("onRoute", (route) => {
             if (starts.has(route.url) && !route.errorHandler)
                 route.errorHandler = callbackErrorHandler;
         });
 
-        if (isProviderConfigured("discord"))
+        for (const provider of enabled) {
+            const { auth, scope } = providers[provider];
+            const client = config.oauth2[provider];
             app.register(fastifyOauth2, {
-                name: "discordOauth2",
-                scope: ["identify", "guilds.join", "email"],
-                credentials: {
-                    auth: fastifyOauth2.DISCORD_CONFIGURATION,
-                    client: {
-                        id: config.oauth2.discord.bot.id,
-                        secret: config.oauth2.discord.bot.secret,
-                    },
-                },
-                cookie: {
-                    secure: isProd,
-                    sameSite: "lax",
-                },
+                name: `${provider}Oauth2`,
+                scope,
+                credentials: { auth, client },
+                cookie: { secure: isProd, sameSite: "lax" },
                 hostPrefixedCookies: true,
-                startRedirectPath: "/auth/login/discord",
+                startRedirectPath: startPath(provider),
                 callbackUri: new URL(
-                    "/auth/login" + discordCallback.url,
+                    "/auth" + callbackPath(provider),
                     config.backend,
                 ).href,
-            });
-
-        if (isProviderConfigured("google"))
-            app.register(fastifyOauth2, {
-                name: "googleOauth2",
-                scope: ["profile", "email"],
-                credentials: {
-                    client: {
-                        id: config.oauth2.google.id,
-                        secret: config.oauth2.google.secret,
+                ...(provider === "twitch" && {
+                    tokenRequestParams: {
+                        client_id: client.id,
+                        client_secret: client.secret,
                     },
-                    auth: fastifyOauth2.GOOGLE_CONFIGURATION,
-                },
-                cookie: {
-                    secure: isProd,
-                    sameSite: "lax",
-                },
-                hostPrefixedCookies: true,
-                startRedirectPath: "/auth/login/google",
-                callbackUri: new URL(
-                    "/auth/login" + googleCallback.url,
-                    config.backend,
-                ).href,
+                }),
             });
-
-        if (isProviderConfigured("twitch"))
-            app.register(fastifyOauth2, {
-                name: "twitchOauth2",
-                scope: ["user:read:email"],
-                credentials: {
-                    client: {
-                        id: config.oauth2.twitch.id,
-                        secret: config.oauth2.twitch.secret,
-                    },
-                    auth: fastifyOauth2.TWITCH_CONFIGURATION,
-                },
-                cookie: {
-                    secure: isProd,
-                    sameSite: "lax",
-                },
-                hostPrefixedCookies: true,
-                startRedirectPath: "/auth/login/twitch",
-                callbackUri: new URL(
-                    "/auth/login" + twitchCallback.url,
-                    config.backend,
-                ).href,
-                tokenRequestParams: {
-                    client_id: config.oauth2.twitch.id,
-                    client_secret: config.oauth2.twitch.secret,
-                },
-            });
-
-        if (isProviderConfigured("github"))
-            app.register(fastifyOauth2, {
-                name: "githubOauth2",
-                scope: ["user:email"],
-                credentials: {
-                    client: {
-                        id: config.oauth2.github.id,
-                        secret: config.oauth2.github.secret,
-                    },
-                    auth: fastifyOauth2.GITHUB_CONFIGURATION,
-                },
-                cookie: {
-                    secure: isProd,
-                    sameSite: "lax",
-                },
-                hostPrefixedCookies: true,
-                startRedirectPath: "/auth/login/github",
-                callbackUri: new URL(
-                    "/auth/login" + githubCallback.url,
-                    config.backend,
-                ).href,
-            });
+        }
 
         // Postgres has no TTL index for `sessions` - this is the sweep that
         // replaces the one Mongo's `expireAfterSeconds` used to run on its

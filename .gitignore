@@ -36,3 +36,5 @@ dist/
 *.log
 /anticheat/
 /pixelbattle-anticheat/
+
+/workspace.env

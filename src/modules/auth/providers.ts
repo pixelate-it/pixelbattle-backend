@@ -1,14 +1,7 @@
 import { config } from "@core/config";
 
-/** Every OAuth2 provider this server knows how to log a player in through. */
-export const OAUTH_PROVIDERS = [
-    "discord",
-    "google",
-    "twitch",
-    "github",
-] as const;
-
-export type OAuthProvider = (typeof OAUTH_PROVIDERS)[number];
+export type OAuthProvider = keyof typeof config.oauth2;
+export const OAUTH_PROVIDERS = Object.keys(config.oauth2) as OAuthProvider[];
 
 /**
  * Whether this deployment configured `provider` at all.
@@ -19,17 +12,13 @@ export type OAuthProvider = (typeof OAUTH_PROVIDERS)[number];
  * like the rest of `config`, so a test can switch a provider on and off.
  */
 export function isProviderConfigured(provider: OAuthProvider): boolean {
-    switch (provider) {
-        case "discord":
-            return !!config.oauth2.discord.bot.id;
-        case "google":
-            return !!config.oauth2.google.id;
-        case "twitch":
-            return !!config.oauth2.twitch.id;
-        case "github":
-            return !!config.oauth2.github.id;
-    }
+    const { id, secret } = config.oauth2[provider];
+    return !!id.trim() && !!secret.trim();
 }
 
 export const configuredProviders = (): OAuthProvider[] =>
     OAUTH_PROVIDERS.filter(isProviderConfigured);
+
+export const loginPath = (provider: OAuthProvider) => `/login/${provider}`;
+export const callbackPath = (provider: OAuthProvider) =>
+    `${loginPath(provider)}/callback`;

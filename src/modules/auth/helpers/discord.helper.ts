@@ -1,36 +1,31 @@
+import { NotVerifiedEmailError } from "../errors";
 import type { Token } from "@fastify/oauth2";
 import { AuthHelper, PROVIDER_TIMEOUT_MS } from "./base.helper";
 import type { DiscordUser } from "@types";
 import { config } from "@core/config";
 
+const API_URL = "https://discord.com/api";
+
 export class DiscordAuthHelper extends AuthHelper<DiscordUser> {
-    protected API_URL = "https://discord.com/api";
+    protected readonly userInfoUrl = `${API_URL}/users/@me`;
 
-    protected getUserInfoEndpoint(): string {
-        return "/users/@me";
+    protected username(user: DiscordUser): string {
+        if (!user.email || !user.verified) throw new NotVerifiedEmailError();
+        return user.username;
     }
 
-    protected getAuthHeaders(token: Token): Record<string, string> {
-        return {
-            "Content-Type": "application/json",
-            Authorization: `${token.token_type} ${token.access_token}`,
-        };
-    }
+    async postLoginAction({ access_token }: Token, userId: string) {
+        const { guild } = config.discord;
+        if (!guild) return;
 
-    // Named to match BaseOAuthHandler's `postLoginAction?` - a differently
-    // named method here is structurally optional too, so it silently never
-    // ran instead of failing to compile.
-    async postLoginAction({ access_token }: Token) {
-        // void, matching BaseOAuthHandler's `postLoginAction?` - now that the
-        // name lines up, its return type is actually held to that interface.
         const response = await fetch(
-            `${this.API_URL}/guilds/${config.oauth2.discord.guildId}/members/${this.userId}`,
+            `${API_URL}/guilds/${guild.id}/members/${userId}`,
             {
                 method: "PUT",
                 body: JSON.stringify({ access_token }),
                 headers: {
                     "Content-Type": "application/json",
-                    Authorization: `Bot ${config.oauth2.discord.bot.token}`,
+                    Authorization: `Bot ${guild.token}`,
                 },
                 signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
             },

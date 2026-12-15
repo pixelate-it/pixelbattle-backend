@@ -3,18 +3,8 @@ import type { CookieSerializeOptions } from "@fastify/cookie";
 
 export const isProd = config.isProd;
 
-const hostnameParts = config.backend.hostname.split(".");
-const legacyDomain =
-    hostnameParts.length > 2
-        ? `.${hostnameParts.slice(-2).join(".")}`
-        : undefined;
-
 const baseOptions: CookieSerializeOptions = {
-    // Omitted on existing deployments. A blank value selects host-only cookies.
-    domain:
-        config.cookieDomain === undefined
-            ? legacyDomain
-            : config.cookieDomain.trim() || undefined,
+    domain: config.cookieDomain,
     path: "/",
     httpOnly: true,
     secure: isProd,

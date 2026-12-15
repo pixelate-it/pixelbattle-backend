@@ -6,10 +6,10 @@ services:
     restart: always
     # Keep both ports on loopback behind the deployment's ingress.
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${LISTEN_PORT:-8080}:8080"
       # The WebSocket listener (SOCKET_PORT) - its own Bun.serve, not a
       # Fastify route, so the HTTP port does not carry it.
-      - "127.0.0.1:4080:4080"
+      - "127.0.0.1:${SOCKET_PORT:-4080}:4080"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -21,6 +21,9 @@ services:
       - .env
     environment:
       - NODE_ENV=production
+      - FRONTEND_URL=${FRONTEND_URL:-}
+      - BACKEND_URL=${BACKEND_URL:-}
+      # Only the published ports are configurable. Keep container ports stable.
       - LISTEN_PORT=8080
       - SOCKET_PORT=4080
       - RECORDING_DIR=./recordings
