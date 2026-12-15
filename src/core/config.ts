@@ -19,13 +19,9 @@ import { floatEnv, intEnv, TESTING } from "@core/env";
 const webhookUrl = (url: string | undefined) => (TESTING ? "" : (url ?? ""));
 
 export const config = {
-    /**
-     * `NODE_ENV === "production"`/`"development"`, read once here rather than
-     * as `process.env.NODE_ENV` at each call site - the single source of
-     * truth CLAUDE.md's import rule already asks for everywhere else in this
-     * file, and a security-relevant setting (whether an OAuth cookie is
-     * marked `secure`) is exactly the kind of thing that should have one.
-     */
+    trustCloudflare: import.meta.env.TRUST_CLOUDFLARE === "true",
+    cookieDomain: import.meta.env.COOKIE_DOMAIN,
+    anticheatMode: import.meta.env.ANTICHEAT_MODE,
     isProd: import.meta.env.NODE_ENV === "production",
     isDev: import.meta.env.NODE_ENV === "development",
 
@@ -33,7 +29,7 @@ export const config = {
     databasePool: databaseConfig.databasePool,
     webhook: {
         moderation: webhookUrl(import.meta.env.DISCORD_MODERATION_WEBHOOK_URL),
-        // Optional - anti-bot telemetry (lockouts, suspicious timing) posts
+        // Optional - anti-bot telemetry posts
         // here, separate from the human-actioned moderation channel. Unset =
         // the security webhook silently no-ops (see DiscordWebhook.send).
         security: webhookUrl(import.meta.env.DISCORD_SECURITY_WEBHOOK_URL),
@@ -140,94 +136,6 @@ export const config = {
             import.meta.env.STATS_HEATMAP_TTL_MS,
             2_000,
         ),
-        /* How soon a reclaimed pixel (taken back from whoever just took it)
-         * counts as *fast* - see AuthorTally.fastReclaimCount in
-         * aggregate.ts. Still a placeholder, and Phase 5's calibration run
-         * (plans/unsteady-hand-plan.md) explains why it stays one: the one
-         * real season available to calibrate against has no per-pixel
-         * offset at all, so every reclaim's latency is quantised to the 15s
-         * flush window it was recorded in and fastReclaimCount reads 0 for
-         * every account regardless of this value. Needs a season recorded
-         * under the current format (which does write offsets) before this
-         * number means anything. */
-        reclaimFastThresholdMs: intEnv(
-            "STATS_RECLAIM_FAST_THRESHOLD_MS",
-            import.meta.env.STATS_RECLAIM_FAST_THRESHOLD_MS,
-            3_000,
-        ),
-        /* SPRT (behavior.ts's sprtBehavior/sprtVerdict) - the only verdict
-         * this module still produces, for `LiveStats` rather than a
-         * persisted season row (see the "пост-план" note in
-         * plans/unsteady-hand-plan.md for why the persisted, Wilson-interval
-         * side was retired rather than kept alongside it).
-         *
-         * **What decides a verdict is the break-even rate, not p0 or p1.**
-         * The ratio drifts by n × (expected per-trial term), so for the
-         * accounts that matter - thousands of placements - it crosses a bound
-         * on whichever side of break-even the true rate sits, however close.
-         * The first calibration put p0 at the population's middle (reclaim
-         * p75 0.046, run median 0.947): break-even landed at 0.076 and 0.69,
-         * inside the honest population, and replaying "Summer 2026" flagged
-         * 13 of its 79 active accounts on reclaims and 4 on runs - three of
-         * those the season's biggest multi-colour artists.
-         *
-         * Recalibrated on that replay (`aggregateSeason` over
-         * 1782531159516.v11.mltn, 97 authors, 79 with n >= 50) so that
-         * break-even sits in the gap between the honest population and the
-         * two outliers plans/unsteady-hand-plan.md names:
-         *
-         * - reclaim 0.15/0.35, break-even 0.240. Honest max 0.232, outlier
-         *   0.265. **The gap is thin** - revisit with a second season.
-         * - run 0.40/0.15, break-even 0.262. Lowest artist 0.369, outlier
-         *   0.101 - comfortable.
-         *
-         * On that replay exactly the two outliers come out "suspicious".
-         * alpha/beta (false-positive/false-negative rate) are the standard
-         * 0.05 each - convention, not measurement. */
-        sprt: {
-            reclaimRateP0: floatEnv(
-                "STATS_SPRT_RECLAIM_RATE_P0",
-                import.meta.env.STATS_SPRT_RECLAIM_RATE_P0,
-                0.15,
-            ),
-            reclaimRateP1: floatEnv(
-                "STATS_SPRT_RECLAIM_RATE_P1",
-                import.meta.env.STATS_SPRT_RECLAIM_RATE_P1,
-                0.35,
-            ),
-            runRateP0: floatEnv(
-                "STATS_SPRT_RUN_RATE_P0",
-                import.meta.env.STATS_SPRT_RUN_RATE_P0,
-                0.4,
-            ),
-            runRateP1: floatEnv(
-                "STATS_SPRT_RUN_RATE_P1",
-                import.meta.env.STATS_SPRT_RUN_RATE_P1,
-                0.15,
-            ),
-            alpha: floatEnv(
-                "STATS_SPRT_ALPHA",
-                import.meta.env.STATS_SPRT_ALPHA,
-                0.05,
-            ),
-            beta: floatEnv(
-                "STATS_SPRT_BETA",
-                import.meta.env.STATS_SPRT_BETA,
-                0.05,
-            ),
-            /* Trials below which a verdict is "undecided" whatever the ratio
-             * says. Under the first calibration one trial moved the ratio by
-             * ~2.6 against a bound of ~2.9, so two colour changes in a
-             * player's first three placements put a newcomer on the
-             * Academy's list. The p0/p1 above move it far less per trial,
-             * but a verdict on a handful of placements is a verdict on
-             * nothing either way. */
-            minTrials: intEnv(
-                "STATS_SPRT_MIN_TRIALS",
-                import.meta.env.STATS_SPRT_MIN_TRIALS,
-                50,
-            ),
-        },
     },
     /* The tag war's territories - see plans/territories-plan.md and
      * `TerritoryLedger`. */
@@ -560,29 +468,6 @@ export const config = {
                 import.meta.env.POW_LOCKOUT_TIER_THRESHOLD,
                 1,
             ),
-        },
-        timing: {
-            jitterToleranceMs: intEnv(
-                "PIXEL_TIMING_JITTER_MS",
-                import.meta.env.PIXEL_TIMING_JITTER_MS,
-                30,
-            ),
-            streakThreshold: intEnv(
-                "PIXEL_TIMING_STREAK_THRESHOLD",
-                import.meta.env.PIXEL_TIMING_STREAK_THRESHOLD,
-                5,
-            ),
-            basePenaltyMs: intEnv(
-                "PIXEL_TIMING_BASE_PENALTY_MS",
-                import.meta.env.PIXEL_TIMING_BASE_PENALTY_MS,
-                150,
-            ),
-            maxPenaltyMs: intEnv(
-                "PIXEL_TIMING_MAX_PENALTY_MS",
-                import.meta.env.PIXEL_TIMING_MAX_PENALTY_MS,
-                2000,
-            ),
-            enforcePenalty: import.meta.env.PIXEL_TIMING_ENFORCE === "true",
         },
         /* The ceiling over one address across every HTTP route
          * (the `rateLimit` plugin, `app/rate-limit.ts`, keyed by `getClientKey()`).

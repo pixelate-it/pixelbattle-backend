@@ -7,7 +7,6 @@ import { CanvasService } from "./service";
 import { RecordingService } from "./record";
 import { PlacementPublisher } from "./publisher";
 import { placementCooldown } from "./cooldown";
-import { disposeTimingSweeper } from "./operations/timing";
 
 declare module "fastify" {
     interface FastifyInstance {
@@ -59,12 +58,6 @@ export const canvas = fp(
         publisher.logger = app.log;
 
         app.addHook("onClose", async () => {
-            /* Module-level singletons with sweeps of their own, armed at import
-             * time. Unref'd now, so neither can hold the process open, but this
-             * plugin is the closest thing either has to an owner and a shutdown
-             * that leaves timers running is how `app.close()` came to be a
-             * promise that resolved into a process that would not exit. */
-            disposeTimingSweeper();
             placementCooldown.dispose();
 
             /* The game scheduler first. Its own plugin closes after this one,

@@ -1,4 +1,7 @@
 import "./extends";
+import { loadAnticheat } from "./anticheat";
+import { config } from "./config";
+import { TESTING } from "./env";
 
 import fastify from "fastify";
 import pino from "pino";
@@ -11,7 +14,7 @@ import {
     routes,
 } from "@core/app";
 import { websocket } from "@core/websocket/plugin";
-import { webhook } from "@utils";
+import { getIpAddress, webhook } from "@utils";
 
 /* Each domain registers itself, and this is the one file allowed to reach for
  * a plugin: a plugin is wiring, not part of what a module offers other
@@ -38,8 +41,8 @@ const app = fastify({
                       req(req) {
                           return {
                               method: req.method,
-                              url: req.url,
-                              ip: req.headers["cf-connecting-ip"] ?? req.ip,
+                              url: req.url?.split("?", 1)[0],
+                              ip: getIpAddress(req),
                           };
                       },
                   },
@@ -127,6 +130,14 @@ process.on("SIGINT", shutdown);
 })();
 
 async function boot() {
+    const anticheat = await loadAnticheat(
+        config.anticheatMode,
+        !config.isDev && !TESTING,
+    );
+    app.decorate("anticheat", anticheat);
+    if (anticheat) app.addHook("onClose", async () => anticheat.close());
+    app.log.info({ enabled: !!anticheat }, "anticheat.ready");
+
     const startedAt = Date.now();
     const timings: { plugin: string; ms: number }[] = [];
 

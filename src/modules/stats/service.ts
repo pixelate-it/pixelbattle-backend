@@ -9,12 +9,7 @@ import { broadcast } from "@core/websocket";
 import { Envelope } from "@proto";
 import { toLong } from "@utils";
 import { lifetimeAchievements, seasonAchievements } from "./achievements";
-import {
-    aggregateSeason,
-    colorEntropy,
-    stdDev,
-    trajectoryCorrelation,
-} from "./aggregate";
+import { aggregateSeason } from "./aggregate";
 import {
     rulesFor,
     standingFrom,
@@ -56,9 +51,15 @@ export class StatsService {
     private readonly disbanded = new Map<bigint, number>();
     private sampling = false;
 
-    public readonly live = new LiveStats();
+    public readonly live: LiveStats;
 
-    private constructor(private readonly app: FastifyInstance) {}
+    private constructor(private readonly app: FastifyInstance) {
+        const extension = app.anticheat;
+        this.live = new LiveStats(
+            extension ? () => extension.createLive() : undefined,
+            (err) => app.log.error({ err }, "anticheat.observe_failed"),
+        );
+    }
 
     static async create(app: FastifyInstance) {
         const service = new StatsService(app);
@@ -456,6 +457,7 @@ export class StatsService {
          * neither. The season is stamped without `territoriesComputedAt`,
          * which the route reports as unavailable. */
         const events = readRecordingEvents(filepath);
+        const detector = this.app.anticheat?.createSeason();
         const result = await aggregateSeason(
             territory
                 ? tap(events, (event) => {
@@ -469,6 +471,7 @@ export class StatsService {
                       }
                   })
                 : events,
+            detector,
         );
 
         /* Ties broken deterministically, or a re-run would hand the same data
@@ -509,28 +512,7 @@ export class StatsService {
                  * anything this player did. */
                 timed: tally.firstAt > 0 && tally.lastAt > 0,
             }),
-            /* Signal, not verdict - see the field's own doc comment on why
-             * none of this is compared to a threshold here. */
-            behavior: {
-                colorEntropy: colorEntropy(tally.behavior.colorCounts),
-                distinctColors: tally.behavior.colorCounts.size,
-                sameColorRuns: tally.behavior.sameColorRuns,
-                runOpportunities: Math.max(
-                    0,
-                    tally.behavior.placementCount - 1,
-                ),
-                intervalStdDevMs: stdDev(
-                    tally.behavior.intervalCount,
-                    tally.behavior.intervalM2,
-                ),
-                reclaimCount: tally.behavior.reclaimCount,
-                fastReclaimCount: tally.behavior.fastReclaimCount,
-                reclaimLatencyMeanMs:
-                    tally.behavior.reclaimLatencyCount > 0
-                        ? tally.behavior.reclaimLatencyMean
-                        : null,
-                trajectoryCorrelation: trajectoryCorrelation(tally.behavior),
-            },
+            behavior: detector?.result(user) ?? null,
         }));
 
         await this.app.repository.seasonStats.writeSeason(game.id, rows);

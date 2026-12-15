@@ -17,6 +17,8 @@ FROM oven/bun:1.4-alpine
 
 RUN apk add --no-cache libstdc++ libgcc tini
 
+ENV NODE_ENV=production
+
 WORKDIR /app
 
 COPY package.json bun.lock tsconfig.json ./
@@ -28,6 +30,9 @@ COPY --from=builder /app/src ./src
 COPY assets ./assets
 COPY shared ./shared
 COPY proto ./proto
+
+# The same image serves both modes. Protected deployments mount the pinned
+# module read-only at /app/anticheat/src and set ANTICHEAT_MODE=required.
 
 # Without an init, bun runs as PID 1 - and the kernel does not apply a
 # signal's default disposition to PID 1 unless it explicitly handles that

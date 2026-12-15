@@ -110,6 +110,51 @@ const socket: AppSocket = {
 };
 
 describe("pixel handler", () => {
+    test("an extension can only add to the charge sent in the correlated ACK", async () => {
+        const canvas = makeCanvas(4, 4);
+        const user = makeUser();
+        const { connection } = makeConnection(canvas, undefined, user);
+        const calls: number[] = [];
+        connection.app.anticheat = {
+            penalty(_id: bigint, _name: string, base: number) {
+                calls.push(base);
+                return 123;
+            },
+            createLive() {
+                throw new Error("unexpected");
+            },
+            createSeason() {
+                throw new Error("unexpected");
+            },
+            close() {},
+        };
+        const sent: (string | Uint8Array)[] = [];
+        const place = () =>
+            pixel.handler({
+                message: {
+                    id: 4,
+                    client: { pixel: { x: 1, y: 1, color: 1 } },
+                } as Parameters<typeof pixel.handler>[0]["message"],
+                socket: { ...socket, send: (frame) => void sent.push(frame) },
+                connection,
+                tid: new TemporaryId(),
+            });
+        const before = Date.now();
+        await place();
+        const until = placementCooldown.get(user.id)!;
+        expect(until).toBeGreaterThanOrEqual(before + 15123);
+        expect(until).toBeLessThanOrEqual(Date.now() + 15123);
+        const ack = Envelope.decode(sent[0] as Uint8Array);
+        expect(ack.correlationId).toBe(4);
+        expect(Number(ack.server?.cooldown?.until)).toBe(until);
+        user.role = UserRole.Academy;
+        await place();
+        expect(calls).toEqual([15000]);
+        expect(
+            Envelope.decode(sent[1] as Uint8Array).server?.cooldown,
+        ).toBeFalsy();
+    });
+
     /* Regression: `expandPlacement` names a coordinate with nothing else
      * validating it, unlike the primary pixel checked against `contains`.
      * `CanvasService.setPixel`/`setColor` do not bounds-check - callers must,

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import Fastify from "fastify";
 import { config } from "@core/config";
-import { features } from "./features.route";
+import { enabledFeatures, features } from "./features.route";
 
 const { oauth2 } = config;
 const original = {
@@ -27,6 +27,14 @@ async function fetchFeatures() {
 }
 
 describe("GET /features", () => {
+    it("lists moderation only for an active extension", () => {
+        expect(enabledFeatures()).not.toContain("moderation.flagged");
+        expect(enabledFeatures(true)).toEqual([
+            ...enabledFeatures(),
+            "moderation.flagged",
+        ]);
+    });
+
     it("lists exactly the login providers this deployment configured", async () => {
         oauth2.discord.bot.id = "discord-id";
         oauth2.github.id = "github-id";

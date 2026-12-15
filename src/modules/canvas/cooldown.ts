@@ -9,8 +9,7 @@ import { Cooldown } from "@utils/cooldown";
  * reloaded does not have to discover the wait by being refused.
  *
  * The constructor argument is only the sweep interval for expired entries - the
- * duration of any given cooldown comes from `game.cooldown` at `set()` time,
- * plus whatever penalty the timing heuristic added.
+ * duration of each charge is set by the placement operation.
  */
 export const placementCooldown = new Cooldown<bigint>(15000);
 

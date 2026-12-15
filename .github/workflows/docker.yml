@@ -13,8 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
-          token: ${{ secrets.PAT_TOKEN }}
+          persist-credentials: false
+      - run: git submodule update --init -- proto shared molten
 
       - uses: docker/login-action@v4
         with:

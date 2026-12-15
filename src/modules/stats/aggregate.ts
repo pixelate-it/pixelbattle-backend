@@ -1,21 +1,7 @@
 import type { PixelData } from "@proto";
 import { pixelPlacedAt, type RecordingEvent } from "@modules/canvas";
 import { isSystemAuthor } from "@modules/modes";
-import {
-    emptyBehavior,
-    recordColor,
-    recordInterval,
-    recordReclaim,
-    recordTrajectory,
-    type BehaviorAccumulator,
-} from "./behavior";
-
-export {
-    colorEntropy,
-    stdDev,
-    trajectoryCorrelation,
-    type BehaviorAccumulator,
-} from "./behavior";
+import type { SeasonDetector } from "@core/anticheat";
 
 export interface AuthorTally {
     placed: number;
@@ -26,9 +12,6 @@ export interface AuthorTally {
     lastAt: number;
     /** Tag carried by their most recent placement - see MongoUserSeasonStats. */
     lastTag: bigint | null;
-
-    /** The bot-detection accumulators - see `./behavior`. */
-    behavior: BehaviorAccumulator;
 }
 
 /** A freshly-seen author's tally, every accumulator at its neutral start. */
@@ -39,7 +22,6 @@ function emptyTally(): AuthorTally {
         firstAt: 0,
         lastAt: 0,
         lastTag: null,
-        behavior: emptyBehavior(),
     };
 }
 
@@ -76,6 +58,7 @@ const NONE = 0n;
  */
 export async function aggregateSeason(
     events: AsyncIterable<RecordingEvent>,
+    detector?: SeasonDetector,
 ): Promise<SeasonAggregate> {
     const authors = new Map<bigint, AuthorTally>();
     const tags = new Map<bigint, TagTally>();
@@ -92,14 +75,6 @@ export async function aggregateSeason(
      * 8 bytes per pixel instead of an object plus a Map entry. */
     let owner = new BigUint64Array(0);
     let ownerTag = new BigUint64Array(0);
-
-    /* Who owned this pixel just before its current owner, and when the
-     * current owner took it - together these are what let a later placement
-     * be recognised as a *reclaim* rather than an ordinary paint. Same
-     * flat-array reasoning as `owner`/`ownerTag`: one more Map here would be
-     * an object and a Map entry per contested pixel instead of 16 bytes. */
-    let previousOwner = new BigUint64Array(0);
-    let takenAt = new Float64Array(0);
 
     let width = 0;
     let height = 0;
@@ -124,36 +99,6 @@ export async function aggregateSeason(
         return y * width + x;
     };
 
-    /**
-     * Records ownership only - placements are counted separately.
-     *
-     * Runs for every change regardless of authorship, same as before: the
-     * ownership arrays have to reflect reality (including a moderator fill)
-     * whether or not this pixel ends up in anyone's reclaim statistics.
-     */
-    const own = (
-        id: number,
-        pixel: PixelData,
-        author: bigint,
-        at: number | null,
-    ) => {
-        const oldOwner = owner[id]!;
-
-        if (author !== oldOwner) {
-            previousOwner[id] = oldOwner;
-            /* NaN, not left alone - `at === null` here means this specific
-             * ownership change has no known time, and leaving takenAt[id] at
-             * whatever it held before would silently keep a timestamp from a
-             * completely different, earlier change of ownership. A later
-             * reclaim reads this value expecting it to belong to `oldOwner`;
-             * NaN is what tells it that pairing does not exist. */
-            takenAt[id] = at ?? NaN;
-        }
-
-        owner[id] = author;
-        ownerTag[id] = pixel.tag == null ? NONE : toBig(pixel.tag);
-    };
-
     for await (const event of events) {
         if (event.type === "resize") {
             /* Moved onto the new window, not rebuilt into it. A Resize chunk
@@ -161,10 +106,7 @@ export async function aggregateSeason(
              * coordinate - only the rectangle it is recorded in moves. */
             const nextOwner = new BigUint64Array(event.width * event.height);
             const nextTag = new BigUint64Array(event.width * event.height);
-            const nextPreviousOwner = new BigUint64Array(
-                event.width * event.height,
-            );
-            const nextTakenAt = new Float64Array(event.width * event.height);
+            const move = detector?.resize(nextOwner.length);
 
             const shiftX = minX - event.minX;
             const shiftY = minY - event.minY;
@@ -186,10 +128,7 @@ export async function aggregateSeason(
                     const to = movedRow * event.width + movedColumn;
                     nextOwner[to] = owner[from]!;
                     nextTag[to] = ownerTag[from]!;
-                    // Carried alongside owner/ownerTag for the same reason -
-                    // a reclaim across a resize is still a reclaim.
-                    nextPreviousOwner[to] = previousOwner[from]!;
-                    nextTakenAt[to] = takenAt[from]!;
+                    move?.(from, to);
                 }
             }
 
@@ -199,8 +138,6 @@ export async function aggregateSeason(
             minY = event.minY;
             owner = nextOwner;
             ownerTag = nextTag;
-            previousOwner = nextPreviousOwner;
-            takenAt = nextTakenAt;
 
             continue;
         }
@@ -212,30 +149,24 @@ export async function aggregateSeason(
             if (id == null) continue;
 
             const author = pixel.author == null ? NONE : toBig(pixel.author);
-            /* Per pixel, not per chunk: the delta's own timestamp is the
-             * flush, so without the offset every placement in a 15s window
-             * would share one instant and firstAt/lastAt would quantise to
-             * it. Also what a reclaim's latency is measured against, so it
-             * is read once here rather than once per signal below. */
+            // Each placement can have its own offset from the flush time.
             const at = pixelPlacedAt(event.at, pixel);
 
-            /* Peeked before own() overwrites them - a reclaim is judged
-             * against what this pixel's ownership was a moment ago. */
-            const oldOwner = owner[id]!;
-            const oldPreviousOwner = previousOwner[id]!;
-            const oldTakenAt = takenAt[id]!;
-
-            own(id, pixel, author, at);
-
-            /* An unauthored change is a moderator fill or a legacy record -
-             * it still owns the pixel, but belongs to nobody's total. */
-            if (author === NONE) continue;
-            /* A mode's pixels are not a player's. Left out of every tally: a
-             * season's Infection out-places every human on the canvas, and it
-             * is the weather, not a contender. */
-            if (isSystemAuthor(author)) continue;
-
+            const player = author !== NONE && !isSystemAuthor(author);
+            detector?.record(
+                id,
+                owner[id]!,
+                author,
+                pixel.x!,
+                pixel.y!,
+                pixel.color,
+                at,
+                player,
+            );
+            owner[id] = author;
             const tag = pixel.tag == null ? null : toBig(pixel.tag);
+            ownerTag[id] = tag ?? NONE;
+            if (!player) continue;
 
             totalPlaced++;
 
@@ -252,40 +183,6 @@ export async function aggregateSeason(
                 if (!tally.firstAt) tally.firstAt = at;
                 tally.lastAt = at;
             }
-
-            // Behaviour signals (plans/unsteady-hand-plan.md Phase 1-3) - the
-            // math lives in ./behavior, shared with live.ts's incremental
-            // mirror. Only the reclaim detection stays here: it needs the
-            // per-pixel ownership state above, which the two replays keep in
-            // different shapes (flat rectangle arrays here, a packed-key Map
-            // in live.ts) and so cannot share.
-            recordColor(tally.behavior, pixel.color);
-            recordInterval(tally.behavior, at);
-
-            /* This author owned the pixel, a DIFFERENT real author took it,
-             * and now this author has it back. A moderator fill sitting in
-             * the middle does not count - every player it painted over would
-             * "reclaim" the instant they repainted, which is everyone doing
-             * the same ordinary thing at once, not a tell about any one of
-             * them. */
-            if (
-                at !== null &&
-                author !== oldOwner &&
-                author === oldPreviousOwner &&
-                oldOwner !== NONE &&
-                !isSystemAuthor(oldOwner)
-            ) {
-                // oldTakenAt belongs to oldOwner's own acquisition - NaN
-                // means own() never learned when that happened. Still a
-                // reclaim (recordReclaim counts it regardless), just one
-                // whose latency nothing here can compute.
-                recordReclaim(
-                    tally.behavior,
-                    Number.isNaN(oldTakenAt) ? null : at - oldTakenAt,
-                );
-            }
-
-            recordTrajectory(tally.behavior, pixel.x!, pixel.y!);
 
             if (tag !== null) {
                 const current = tags.get(tag);

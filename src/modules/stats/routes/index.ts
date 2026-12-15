@@ -19,9 +19,8 @@ export async function statsRoutes(app: FastifyInstance) {
         app.route(heatmap);
     });
 
-    /* Academy+: read-only triage over the bot-detection signals, not a
-     * moderation action - see flagged.route.ts's own doc comment for why
-     * this sits below Moderator, unlike every other gated route here. */
+    if (!app.anticheat) return;
+
     await app.register(async (app) => {
         await app.register(bindUser);
         await app.register(authRequired);

@@ -4,11 +4,7 @@ services:
     hostname: pixelbattle
     build: .
     restart: always
-    # Loopback only. Both listeners trust `cf-connecting-ip` outright, which
-    # is sound only while cloudflared is the one way in - published on every
-    # interface, anybody reaching the port directly could name any address
-    # they liked and spend its lockout strikes, connection cap and rate
-    # limits. Docker-published ports also bypass the host firewall.
+    # Keep both ports on loopback behind the deployment's ingress.
     ports:
       - "127.0.0.1:8080:8080"
       # The WebSocket listener (SOCKET_PORT) - its own Bun.serve, not a
@@ -17,20 +13,20 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - ./ec-private.pem:/app/ec-private.pem
-      - ./ec-public.pem:/app/ec-public.pem
+      - ./ec-private.pem:/app/ec-private.pem:ro
+      - ./ec-public.pem:/app/ec-public.pem:ro
+      - ./recordings:/app/recordings
+      - ./avatars:/app/avatars
     env_file:
       - .env
     environment:
       - NODE_ENV=production
-      - WORKER_ID=1234
-      - DATABASE=postgres://user:pass@host.docker.internal:5432/pixelbattle
-      # Optional - unset means lockouts stay in-memory only, exactly as
-      # before. Same story as DATABASE above: production Redis is an
-      # external connection, not something this file provisions - see the
-      # dev-only `redis` service below.
-      - REDIS_URL=redis://host.docker.internal:6379
-
+      - LISTEN_PORT=8080
+      - SOCKET_PORT=4080
+      - RECORDING_DIR=./recordings
+      - AVATARS_DIR=./avatars
+      # DATABASE, WORKER_ID and optional REDIS_URL come from .env.
+      # Use host.docker.internal for services on the host.
       - JWT_PRIVATE_KEY=./ec-private.pem
       - JWT_PUBLIC_KEY=./ec-public.pem
       - JWT_ALGORITHM=ES256
@@ -43,6 +39,11 @@ services:
   # external connection string rather than something this file provisions.
   postgres:
     image: postgres:18-alpine
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "pixelbattle"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
     container_name: pixelbattle-postgres
     profiles: ["dev"]
     restart: unless-stopped

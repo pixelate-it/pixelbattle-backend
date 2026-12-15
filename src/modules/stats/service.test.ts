@@ -298,6 +298,7 @@ describe("StatsService.runPending", () => {
 
         expect(seasonRows).toHaveLength(2);
 
+        expect(seasonRows.every((row) => row.behavior === null)).toBe(true);
         const eight = seasonRows.find((row) => row.user === who(8n))!;
         const seven = seasonRows.find((row) => row.user === who(7n))!;
 

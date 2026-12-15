@@ -5,16 +5,10 @@ import { GameStatus } from "@modules/game";
 import type { PlayerRef } from "./serialize";
 import { limit } from "@core/rate-limit";
 import { SNOWFLAKE_PARAM } from "@core/schemas";
-
-interface FlaggedEntry {
-    user: bigint;
-}
+import type { FlaggedEntry } from "@core/anticheat";
 
 /** One batched lookup, same idiom as `season.route.ts`'s `hydrate`. */
-async function hydrate<T extends FlaggedEntry>(
-    app: FastifyInstance,
-    entries: T[],
-) {
+async function hydrate(app: FastifyInstance, entries: FlaggedEntry[]) {
     const players: PlayerRef[] = await app.repository.users.findByIds(
         entries.map((entry) => entry.user),
     );
@@ -38,22 +32,7 @@ async function hydrate<T extends FlaggedEntry>(
     });
 }
 
-/**
- * Every account the running season's calibrated SPRT read calls
- * `"suspicious"` on (`LiveStats.flaggedLive()`) - read-only triage, not a
- * moderation action. Gated at Academy+ rather than Moderator+: a list to
- * look at is not the same privilege as banning or rolling one back, both of
- * which still require Moderator+ (`canvas/routes/rollback.route.ts`,
- * `ProfileView`'s ban form).
- *
- * Live-only, deliberately: a moderator can only ever act on the season
- * still running (`POST /pixels/rollback` refuses anything else), so a
- * verdict for one already over had nowhere left to be acted on. A
- * persisted, Wilson-interval equivalent for a finished season used to be
- * exposed here and on a player's profile - both were retired together
- * (plans/unsteady-hand-plan.md) once that was the only thing either
- * surface still did.
- */
+/** Academy+ read-only triage for the running season. */
 export const flagged: RouteOptions<
     Server,
     IncomingMessage,
@@ -86,6 +65,7 @@ export const flagged: RouteOptions<
     },
     config: { rateLimit: limit("staff") },
     async handler(request, response) {
+        response.header("cache-control", "private, no-store");
         const app = request.server;
         const { limit = 25, skip = 0 } = request.query;
 
@@ -113,12 +93,7 @@ export const flagged: RouteOptions<
             });
         }
 
-        /* Builds the *full* flagged set before paging - the SPRT verdict is
-         * computed at read time from LiveStats, not stored, so there is no
-         * query that returns "page 3 of the flagged ones" directly. Paging
-         * is what keeps `hydrate`'s $in down to one page of players rather
-         * than the whole flagged set every time; a thousands-strong list
-         * rendered in full is what made the frontend slow to begin with. */
+        // Page before hydrating so the user lookup stays bounded.
         const all = app.stats.live.flaggedLive();
 
         return response.code(200).send({

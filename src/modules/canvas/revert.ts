@@ -306,8 +306,7 @@ export async function revertPixels(
                     /* Uncompacted path: `setPixel` just marked this dirty, so
                      * it flushes as an ordinary delta crediting `pixel.author`
                      * - stats/aggregate.ts's season-end replay will read it
-                     * back and count it as a genuine placement (and possibly
-                     * a reclaim) toward that author's totals, the same as any
+                     * back and count it toward that author's totals, like any
                      * other delta. `recordSystemWrite` alone never told the
                      * live mirror that, leaving it permanently disagreeing
                      * with the aggregate for this placement - `record()` here
@@ -323,10 +322,7 @@ export async function revertPixels(
                     // Ownership only, never a placement - either this went
                     // through `restore` (the compacted file already says the
                     // canvas looks like this; no delta will ever credit
-                    // anyone for it) or there is no author to credit. The map
-                    // still has to agree with what the canvas now shows, or
-                    // the next real placement on this pixel reads its reclaim
-                    // against a stale prior owner.
+                    // anyone for it) or there is no author to credit.
                     app.stats?.live.recordSystemWrite(
                         pixel.author,
                         pixel.x,

@@ -8,7 +8,7 @@ import { limit } from "@core/rate-limit";
  * A closed set, written out here: the client switches UI on these names, so
  * one that appears or changes spelling is a contract change, not a detail.
  */
-export type Feature = `auth.${OAuthProvider}`;
+export type Feature = "moderation.flagged" | `auth.${OAuthProvider}`;
 
 /**
  * What this deployment has switched on.
@@ -17,8 +17,12 @@ export type Feature = `auth.${OAuthProvider}`;
  * list of its own - a feature listed here and not mounted is a button that
  * ends in a 404, and that is the one thing this endpoint exists to prevent.
  */
-export function enabledFeatures(): Feature[] {
-    return configuredProviders().map((provider) => `auth.${provider}` as const);
+export function enabledFeatures(flagged = false): Feature[] {
+    const result: Feature[] = configuredProviders().map(
+        (provider) => `auth.${provider}` as const,
+    );
+    if (flagged) result.push("moderation.flagged");
+    return result;
 }
 
 /**
@@ -37,6 +41,6 @@ export const features: RouteOptions = {
     async handler(_request, response) {
         return response
             .header("cache-control", "public, max-age=300")
-            .send({ features: enabledFeatures() });
+            .send({ features: enabledFeatures(!!_request.server.anticheat) });
     },
 };

@@ -1,3 +1,5 @@
 src/proto/**/*
 !src/proto/index.ts
 bun.lock
+anticheat/
+proto/

@@ -216,9 +216,7 @@ describe("composePlacement", () => {
      * placement for it, and so does the season-end replay that reads the
      * recording back. Everything that counted list entries instead of
      * coordinates disagreed: `pixelsPlaced` per entry, and `live.record()` per
-     * entry, giving the account an extra placement, an extra same-colour run and
-     * an extra zero-interval sample in the behaviour accumulators the SPRT
-     * judges.
+     * entry, counting the same placement twice.
      */
     test("two modes naming one coordinate produce one extra", () => {
         const left = mode({

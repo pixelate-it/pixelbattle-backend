@@ -169,10 +169,6 @@ describe("Painter", () => {
         );
     });
 
-    /* LiveStats.ownership has to agree with what the canvas now shows after a
-     * mode's overwrite, or the next real placement on that pixel reads its
-     * reclaim against a stale prior owner - see revert.ts's own
-     * recordSystemWrite call for the same reasoning on a different write path. */
     describe("system-write recording", () => {
         function stubRecorder() {
             const calls: { author: bigint | null; x: number; y: number }[] = [];

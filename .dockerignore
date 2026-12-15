@@ -1,17 +1,35 @@
-/node_modules
-/dist
-/.vscode
-/.idea
-tsconfig.tsbuildinfo
-
+# Allow only the runtime source and build inputs.
+*
+!Dockerfile
+!package.json
+!bun.lock
+!tsconfig.json
+!src/
+!src/**
+!assets/
+!assets/**
+!proto/
+!proto/**
+!shared/
+!shared/**
+!molten/
+!molten/ore/
+!molten/ore/*.proto
+**/.git
+**/.git/**
+**/.env*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.mltn
+**/*.dump
+**/*.log
+**/*.test.ts
+**/*.fixture.ts
+**/.codex-progress.md
 src/proto/*
 !src/proto/index.ts
 
-# Secrets and data: the Dockerfile copies selectively, so none of these reach
-# an image layer, but the build context is still shipped to the daemon whole.
-.env
-*.pem
-/recordings
-/avatars
-*.mltn
-/review
+# The private submodule is a runtime mount, even in a trusted checkout.
+anticheat/

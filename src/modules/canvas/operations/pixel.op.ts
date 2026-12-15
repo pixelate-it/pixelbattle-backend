@@ -25,7 +25,6 @@ import type { TemporaryId } from "@utils";
 import { pack } from "../coordinates";
 import { placementCooldown as cooldown } from "../cooldown";
 import { composePlacement } from "@modules/modes";
-import { expectCooldown, timingPenalty } from "./timing";
 
 /**
  * The player behind this socket, or a `WebSocketError` explaining why there
@@ -95,9 +94,7 @@ async function authorize(connection: SocketConnection): Promise<MongoUser> {
 /**
  * Charges this placement's cooldown and returns the deadline to hand back.
  *
- * Staff are exempt, which is why nothing here runs for them - including the
- * timing heuristic, whose whole premise is a cooldown to be suspiciously
- * punctual about.
+ * Staff are exempt from the complete charge.
  */
 function charge(
     user: MongoUser,
@@ -108,14 +105,16 @@ function charge(
      * before a promotion, which the client would show as a cooldown. */
     if (user.role >= UserRole.Academy) return undefined;
 
-    const penalty = timingPenalty(user, connection);
-    const effective = base + penalty;
-
-    cooldown.set(user.id, effective);
-
-    // What the next interval is measured against - see TimingState.expected.
-    expectCooldown(user.id, effective);
-
+    const penalty =
+        connection.app.anticheat?.penalty(
+            user.id,
+            user.username,
+            base,
+            connection.log,
+        ) ?? 0;
+    if (!Number.isFinite(penalty) || penalty < 0)
+        throw new Error("Invalid cooldown penalty");
+    cooldown.set(user.id, base + penalty);
     return cooldown.get(user.id);
 }
 
@@ -194,8 +193,7 @@ function announce({
  *
  * Shared by the meter above and the live stats mirror below, because those two
  * and the season-end replay of the recording all have to arrive at the same
- * number for an account - the behaviour signals the SPRT judges are built from
- * exactly these counts.
+ * number for an account.
  */
 function countExtras(
     pixel: { x: number; y: number },
@@ -274,14 +272,7 @@ export const pixel: WebSocketOperation = {
         )
             throw new Error("Invalid pixel data");
 
-        /* 24 bits, once, here. The wire field is a uint32 and the canvas keeps
-         * only the low 24 bits of it, but this value went on to the ack, the
-         * log and the live behaviour accumulators unmasked - so one visible
-         * colour could arrive as 256 distinct ones, the live colour entropy
-         * and run rate the moderators' flagged list is built on could be
-         * pushed around at will, and both disagreed with the season-end
-         * replay, which reads the canvas' 24 bits. `POST /pixels/fill` already
-         * caps its colour at 0xffffff. */
+        // Use the same RGB value on the canvas, in the ACK and in the recording.
         const color = wire & 0xffffff;
         if (!connection.app.canvas.contains(x, y))
             throw new PixelOutOfBoundsError({
@@ -398,26 +389,10 @@ export const pixel: WebSocketOperation = {
                 connection.log.error({ err }, "pixel.listener_failed");
             }
 
-            /* Live season totals, and the live mirror of the bot-detection
-             * signals (plans/unsteady-hand-plan.md) - both keyed off this same
-             * placement. Counted here because an overwritten pixel leaves no
-             * trace on the canvas, so neither has any other live source. The
-             * heat map is deliberately *not* counted here - it follows flushes, so
-             * that it matches a replay of the recording (see LiveStats). Optional
-             * chaining: the operation must keep working without the stats plugin.
-             * Every extra is its own delta on disk and its own placement to
-             * aggregate.ts's replay, so it gets its own record() call here too -
-             * otherwise the live mirror undercounts an account using a mode that
-             * produces extras, disagreeing with the season-end totals for
-             * exactly the accounts this exists to flag. */
+            // Count each distinct placement here. Heat is counted at flush time.
             connection.app.stats?.live.record(user.id, x, y, composed.color);
             for (const extra of composed.extra) {
-                /* Already recorded, just above: a mode may name the coordinate the
-                 * player aimed at in order to override its colour, and that is still
-                 * one placement. Recording it twice gave the account an extra
-                 * placement, an extra same-colour run and an extra zero-interval
-                 * sample - which the season-end replay of the recording, where it is
-                 * one delta, never sees. */
+                // A colour override at the original coordinate is one placement.
                 if (extra.x === x && extra.y === y) continue;
 
                 connection.app.stats?.live.record(

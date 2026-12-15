@@ -1,13 +1,10 @@
 import { DiscordWebhook, safe } from "./discord";
 import { config } from "@core/config";
-import type { MongoUser } from "@modules/users";
-import { snowflake } from "../generator";
 
 // Warning-amber palette, deliberately distinct from the moderation webhook's
 // red/green/yellow so automated anti-bot telemetry reads differently at a
 // glance from human-actioned moderation events.
 const COLOR_LOCKOUT = 0xe67e22;
-const COLOR_TIMING = 0xf1c40f;
 
 // Keyed by `ViolationReason` (see the websocket plugin). A reason with no
 // entry still renders - the raw slug is printed either way - so adding one
@@ -91,38 +88,6 @@ class SecurityWebhook extends DiscordWebhook {
                 },
             ],
             color: COLOR_LOCKOUT,
-            timestamp: new Date().toISOString(),
-        });
-    }
-
-    suspiciousTiming({
-        player,
-        streak,
-        driftMs,
-    }: {
-        player: MongoUser;
-        streak: number;
-        driftMs: number;
-    }) {
-        return this.send({
-            title: safe`Подозрительный тайминг размещения`,
-            fields: [
-                {
-                    name: safe`Игрок`,
-                    value: safe`ID: \`${player.id}\`\nНик: \`${player.username}\`\nДата регистрации: <t:${Math.ceil(snowflake.decode(player.id).timestamp / 1000)}>`,
-                },
-                {
-                    name: safe`Серия`,
-                    value: safe`${streak} подряд`,
-                    inline: true,
-                },
-                {
-                    name: safe`Отклонение`,
-                    value: safe`±${driftMs} мс от кулдауна`,
-                    inline: true,
-                },
-            ],
-            color: COLOR_TIMING,
             timestamp: new Date().toISOString(),
         });
     }

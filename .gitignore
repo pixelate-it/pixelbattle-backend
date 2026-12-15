@@ -26,3 +26,13 @@ dist/
 # Scratch artefacts that land in the repo root while poking at a canvas.
 /*.png
 /*.mltn
+
+.env.*
+!.env.example
+*.key
+*.p12
+*.pfx
+*.dump
+*.log
+/anticheat/
+/pixelbattle-anticheat/

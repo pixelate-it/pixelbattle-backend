@@ -106,12 +106,7 @@ export class Painter {
                 tag: null,
             });
 
-            // Ownership only, never a placement - a mode's overwrite is not
-            // the previous owner placing again, but LiveStats.ownership
-            // still has to agree with what the canvas now shows, or the
-            // next real placement on this pixel reads its reclaim against a
-            // stale prior owner. Mirrors revert.ts's own recordSystemWrite
-            // call for exactly the same reason.
+            // System writes never increment player totals.
             this.stats?.recordSystemWrite(this.author, pixel.x, pixel.y);
 
             this.written.add(pack(pixel.x, pixel.y));

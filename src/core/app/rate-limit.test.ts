@@ -15,6 +15,7 @@ import { ApiError } from "@core/errors/api";
  * part of `bindUser`, and `x-ip` of the tunnel's `cf-connecting-ip`.
  */
 async function build() {
+    config.trustCloudflare = true;
     const app = Fastify();
 
     // What the real errorHandler does with an ApiError, without the plugin.
@@ -74,9 +75,11 @@ const guarded = (
         },
     });
 
+const originalTrust = config.trustCloudflare;
 const ceiling = { ...config.security.rateLimit };
 
 afterEach(() => {
+    config.trustCloudflare = originalTrust;
     Object.assign(config.security.rateLimit, ceiling);
 });
 

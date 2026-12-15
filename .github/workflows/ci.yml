@@ -16,8 +16,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
-          token: ${{ secrets.PAT_TOKEN }}
+          persist-credentials: false
+      - run: git submodule update --init -- proto shared molten
+      - name: Check standalone checkout
+        run: test ! -e anticheat/src
 
       - uses: oven-sh/setup-bun@v2
         with:

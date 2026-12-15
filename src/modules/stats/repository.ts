@@ -101,7 +101,11 @@ export class SeasonStatsRepository extends BaseRepository<
                             tag: eb.ref("excluded.tag"),
                             rank: eb.ref("excluded.rank"),
                             achievements: eb.ref("excluded.achievements"),
-                            behavior: eb.ref("excluded.behavior"),
+                            // An open re-run has no replacement for extension data.
+                            behavior: eb.fn.coalesce(
+                                "excluded.behavior",
+                                "user_season_stats.behavior",
+                            ),
                         })),
                     )
                     .returning(["id"])

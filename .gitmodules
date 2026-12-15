@@ -7,3 +7,7 @@
 [submodule "molten"]
 	path = molten
 	url = https://github.com/pixelate-it/molten.git
+[submodule "anticheat"]
+	path = anticheat
+	url = https://github.com/pixelate-it/pixelbattle-anticheat.git
+	update = none

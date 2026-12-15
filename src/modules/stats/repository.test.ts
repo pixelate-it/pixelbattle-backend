@@ -56,10 +56,14 @@ async function makeRepo() {
             placed: row.placed,
         }));
 
-    return { repo: SeasonStatsRepository.init(db), rows };
+    return { repo: SeasonStatsRepository.init(db), rows, db };
 }
 
-const row = (user: bigint | null, placed: number) =>
+const row = (
+    user: bigint | null,
+    placed: number,
+    behavior: Record<string, number> | null = null,
+) =>
     ({
         user,
         placed,
@@ -69,10 +73,28 @@ const row = (user: bigint | null, placed: number) =>
         tag: null,
         rank: 1,
         achievements: "0",
-        behavior: null,
+        behavior,
     }) as never;
 
 describe("SeasonStatsRepository.writeSeason", () => {
+    it("preserves extension data when re-running without the extension", async () => {
+        const { repo, db } = await makeRepo();
+        await repo.writeSeason(1n, [row(10n, 5, { sample: 1 })]);
+        await repo.writeSeason(1n, [row(10n, 6)]);
+        const stored = () =>
+            db
+                .selectFrom("user_season_stats")
+                .select("behavior")
+                .executeTakeFirstOrThrow();
+        expect((await stored()).behavior as unknown).toEqual(
+            JSON.stringify({ sample: 1 }),
+        );
+        await repo.writeSeason(1n, [row(10n, 7, { sample: 2 })]);
+        expect((await stored()).behavior as unknown).toEqual(
+            JSON.stringify({ sample: 2 }),
+        );
+    });
+
     it("drops a player a re-run no longer writes, and keeps the others' ids", async () => {
         const { repo, rows } = await makeRepo();
 

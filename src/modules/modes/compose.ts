@@ -134,11 +134,7 @@ export function composePlacement(
      * that reads the recording back. Everything counting the list rather than
      * the canvas did not: `pixelsPlaced` was incremented per entry, and
      * `live.record()` was called per entry, giving that account an extra
-     * placement, an extra same-colour run and an extra zero-interval sample in
-     * the behaviour accumulators. Those are exactly the numbers the SPRT judges,
-     * so the live mirror could flag an account the replay of the same recording
-     * scores as ordinary - the live-versus-replay disagreement `colorEntropy`
-     * was bitten by before.
+     * placement. The replay would only count one.
      *
      * Last writer wins for a duplicated coordinate, which is what the canvas
      * would have shown anyway after both writes - so the final canvas is
@@ -194,8 +190,7 @@ function safeCall<T>(
  *
  * The line is "a season could have been configured this way by hand". Without
  * it, three modes at half each turn a 15s season into 1.9s - not a discount
- * but a different game, and one the timing heuristics were not written
- * against.
+ * but a different game.
  */
 function clamp(cooldown: number) {
     /* Closed, not open: `Math.max(NaN, ...)` is NaN, and a NaN deadline is
