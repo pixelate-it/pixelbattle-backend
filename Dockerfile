@@ -1,4 +1,4 @@
-FROM oven/bun:1.4-alpine AS builder
+FROM oven/bun:1.5-alpine AS builder
 
 WORKDIR /app
 
@@ -13,7 +13,7 @@ COPY proto ./proto
 RUN bun run proto:generate:build
 
 
-FROM oven/bun:1.4-alpine
+FROM oven/bun:1.5-alpine
 
 LABEL org.opencontainers.image.licenses="MPL-2.0"
 
