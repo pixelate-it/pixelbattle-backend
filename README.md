@@ -1,7 +1,7 @@
 <div align="center">
 
 [![CI](https://github.com/pixelate-it/pixelbattle-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/pixelate-it/pixelbattle-backend/actions/workflows/ci.yml)
-![Bun](https://img.shields.io/badge/bun-1.4-black?logo=bun)
+![Bun](https://img.shields.io/badge/bun-1.5-black?logo=bun)
 
 <h3>Backend for <a href="https://pixelbattle.fun">pixelbattle.fun</a></h3>
 
@@ -51,7 +51,7 @@ The canvas itself is never in Postgres — it's a `Uint8ClampedArray` held in me
 
 ## Getting started
 
-Use Bun 1.4, PostgreSQL 18, and OpenSSL. On NixOS enter `nix develop` first so sharp can load libstdc++. Release source bundles already include the dependencies under `proto/`, `shared/` and `molten/ore/`. In a development checkout with a .gitmodules file, initialize its submodules before building.
+Docker and CI use Bun 1.5. Local development also requires PostgreSQL 18 and OpenSSL. On NixOS enter `nix develop` first so sharp can load libstdc++. The devshell takes its Bun version from the pinned nixpkgs snapshot. Release source bundles already include the dependencies under `proto/`, `shared/` and `molten/ore/`. In a development checkout with a .gitmodules file, initialize its submodules before building.
 
 1. Generate a unique key pair on a fresh installation only. Keep both existing key files and your .env when upgrading.
 

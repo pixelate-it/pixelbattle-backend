@@ -28,7 +28,7 @@ updates:
     schedule:
       interval: "weekly"
 
-  # oven/bun:1.4-alpine in Dockerfile - separate from the bun.lock version
+  # oven/bun:1.5-alpine in Dockerfile - separate from the bun.lock version
   # above, and from flake.nix's own pin for the local devshell.
   - package-ecosystem: "docker"
     directory: "/"
